@@ -9,6 +9,8 @@ const api = createApi({ db, auth, acl, payments, content, notices, reports, guar
 // Bun.serve({ fetch: withPeerAddress(api) }) — without it the sign-in limiter counts by identifier only, not by address
 ```
 
+`createDefaultApi({ db, authSecret, receiptSecret, trustedOrigins, secureCookie?, trustProxy?, jobs? })` builds every service on one database and returns the same app (secrets 32 characters or more; `jobs: { services, secret }` mounts `/internal/jobs`). `apps/admin` serves it at `/api/v1` and reads `AUTH_SECRET`, `RECEIPT_SECRET`, `APP_ORIGIN` and `TRUST_PROXY` from the environment (see `apps/admin/src/server/api.ts`).
+
 `config`: `trustedOrigins` (required, at least one; each entry must be an http(s) origin, scheme + host + optional port, and is compared in serialized form, so `https://admin.example.com:443` and `https://admin.example.com` are the same while another port is a different origin; an invalid entry stops start-up and names itself; the CSRF guard refuses every write from another origin), `cookieName` (default `sms_session`), `secureCookie` (default true; false only for local http), `trustProxy` (read the client address from `X-Forwarded-For`; only behind a proxy you control). Without a proxy, serve with `Bun.serve({ fetch: withPeerAddress(api) })` so the sign-in address limit uses the socket's peer address (forwarded headers are ignored unless `trustProxy` is true). `trustedOrigins` also drives CORS: preflights from those origins are answered with credentials allowed, before the CSRF guard; other origins get no CORS headers. Unmatched routes return a JSON `not_found` envelope.
 
 ## Rules
@@ -24,7 +26,7 @@ const api = createApi({ db, auth, acl, payments, content, notices, reports, guar
 
 | Mount | Routes |
 |---|---|
-| `/auth` | `POST sign-in`, `first-login`, `set-password`, `mfa/verify`, `mfa/begin`, `mfa/confirm`, `change-password` (a fully signed-in session only: 403 `password_setup_required`, `mfa_required` or `mfa_setup_required` while the session is half signed in), `sign-out`; `GET me` |
+| `/auth` | `POST sign-in`, `first-login`, `set-password`, `mfa/verify`, `mfa/begin`, `mfa/confirm`, `change-password` (a fully signed-in session only: 403 `password_setup_required` or `mfa_setup_required` while the session is half signed in), `sign-out`; `GET me`. `sign-in` for an account with an authenticator answers `{ mfaRequired: true }` and sets only the short-lived `sms_session_mfa` cookie; `mfa/verify` (the code) turns it into the session. `mfa/begin` needs `{ password }` and returns the key, link and recovery codes (show the codes after `mfa/confirm` succeeded); `mfa/confirm` replaces the session cookie and ends the account's other sessions |
 | `/admin` | `GET payments?status=` (scoped to your branches); `POST payments/:id/verify`, `payments/:id/reject`, `payments/:id/void`, `payments/cash`; `POST roles/assign`, `roles/revoke`; `POST users/:id/status`, `users/:id/reset-mfa`, `guardians/:id/reset-password` |
 | `/admin` (students) | `POST students` (needs `students.create` in the given branch), `GET students?q=&limit=&offset=` (your branches only), `GET students/:id`, `PATCH students/:id` (a student is reachable through any of their branches) |
 | `/admin` (enrolments, invoices) | `POST enrollments` and `POST enrollments/:id/drop` (the course's branch), `GET students/:id/invoices` (only invoices of branches you may read), `GET invoices/:id` |

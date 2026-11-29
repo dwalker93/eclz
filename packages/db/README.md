@@ -6,7 +6,7 @@ where every rule says whether it is enforced by the database, a transaction, app
 
 The business rules that need a transaction or a job are in the service layer, `@workspace/domain` (`packages/domain`), not here.
 
-**All five phases are done** (69 tables), plus three sign-in tables (`auth_session`, `user_two_factor`, `auth_rate_limit`) used by `@workspace/auth`: 72 tables. Two optional extras need no tables (see phase 5 below).
+**All five phases are done** (69 tables), plus the sign-in tables used by `@workspace/auth`: Better Auth's `session`, `account`, `verification` and `two_factor`, and our `auth_rate_limit`: 74 tables. Two optional extras need no tables (see phase 5 below).
 
 ## What is in phase 1
 
@@ -64,7 +64,8 @@ certificate-signed PDF receipts use `receipt`'s `content_hash`, `signature` and 
 2. `bun run db:migrate` runs the pending migrations, each in its own transaction (`scripts/migrate.ts`, same history table as drizzle). `0000_init` needs the `btree_gist` extension, which the database owner can create. Do not use `drizzle-kit migrate` for a deployment: it puts every pending migration in one transaction (see "Migrations from here on").
 3. `ORG_NAME="..." ORG_TYPE=institution bun run db:seed` creates the one organization, its default branch,
    receipt counter, payment methods (bank transfer is the default), starter permissions, the built-in roles and grades 1 to 13.
-4. Use the app: `import { createDb } from "@workspace/db/client"` for the connection and `@workspace/domain` for the services.
+4. Create the first administrator (the seed makes no accounts): from `packages/auth`, `ADMIN_EMAIL=... ADMIN_PASSWORD='...' bun run create-admin`. It refuses when an administrator already exists.
+5. Use the app: `import { createDb } from "@workspace/db/client"` for the connection and `@workspace/domain` for the services.
 
 ### Migrations from here on
 

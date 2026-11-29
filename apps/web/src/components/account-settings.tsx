@@ -47,7 +47,7 @@ import {
 } from "lucide-react"
 
 import { PortalPageHeader } from "@/components/portal-page-header"
-import type { PortalRole } from "@/components/portal-shell"
+import type { PortalRole } from "@/lib/portal-role"
 import { lecturer } from "@/lib/lecturer-portal-data"
 import { parent, parentChildren } from "@/lib/parent-portal-data"
 import {

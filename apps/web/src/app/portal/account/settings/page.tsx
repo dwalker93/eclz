@@ -1,34 +1,30 @@
 import type { Metadata } from "next"
+import { cookies } from "next/headers"
 
 import { AccountSettings } from "@/components/account-settings"
 import { ParentChildProvider } from "@/components/parent-child-context"
-import { PortalShell, type PortalRole } from "@/components/portal-shell"
+import { PortalShell } from "@/components/portal-shell"
+import { PORTAL_ROLE_COOKIE, resolvePortalRole } from "@/lib/portal-role"
 
 export const metadata: Metadata = {
   title: "Account Settings",
 }
 
-const PORTAL_ROLES: PortalRole[] = ["student", "lecturer", "parent"]
-
 /**
- * Account settings is shared by every role, so the menu links here with the
- * active role. The route lives outside the role folders, so it renders the
- * matching portal shell itself; each role's layout is not inherited.
+ * Account settings is shared by every role. It sits outside the proxied role
+ * tree (`/portal/account/...` is excluded from the rewrite), so it resolves the
+ * active role from the demo cookie, with a `?role=` fallback for direct links.
  */
-function resolveRole(value: string | string[] | undefined): PortalRole {
-  const candidate = Array.isArray(value) ? value[0] : value
-
-  return PORTAL_ROLES.includes(candidate as PortalRole)
-    ? (candidate as PortalRole)
-    : "student"
-}
-
 export default async function AccountSettingsPage({
   searchParams,
 }: {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>
 }) {
-  const role = resolveRole((await searchParams).role)
+  const [params, cookieStore] = await Promise.all([searchParams, cookies()])
+  const queryRole = Array.isArray(params.role) ? params.role[0] : params.role
+  const role = resolvePortalRole(
+    cookieStore.get(PORTAL_ROLE_COOKIE)?.value ?? queryRole
+  )
 
   if (role === "parent") {
     return (

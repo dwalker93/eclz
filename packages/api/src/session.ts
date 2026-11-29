@@ -1,4 +1,4 @@
-import type { AuthService, Principal } from "@workspace/auth";
+import type { AuthService as AuthService, Principal } from "@workspace/auth";
 import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 
@@ -18,6 +18,16 @@ export const setSessionCookie = (c: Context, cfg: SessionConfig, token: string, 
   setCookie(c, cfg.cookieName, token, { httpOnly: true, secure: cfg.secureCookie, sameSite: "Lax", path: "/", expires: expiresAt });
 
 export const clearSessionCookie = (c: Context, cfg: SessionConfig) => deleteCookie(c, cfg.cookieName, { path: "/", secure: cfg.secureCookie });
+
+/**
+ * The cookie that holds the second-step challenge between sign-in and the code. It is a credential too (with the right code it gives a session), so it is
+ * httpOnly, short-lived (Better Auth ends a challenge after ten minutes) and covered by the same CSRF guard as the session cookie.
+ */
+export const challengeCookieName = (cfg: Pick<SessionConfig, "cookieName">) => `${cfg.cookieName}_mfa`;
+export const setChallengeCookie = (c: Context, cfg: SessionConfig, challenge: string) =>
+  setCookie(c, challengeCookieName(cfg), challenge, { httpOnly: true, secure: cfg.secureCookie, sameSite: "Lax", path: "/", maxAge: 600 });
+export const clearChallengeCookie = (c: Context, cfg: SessionConfig) => deleteCookie(c, challengeCookieName(cfg), { path: "/", secure: cfg.secureCookie });
+export const challengeToken = (c: Context, cfg: SessionConfig) => getCookie(c, challengeCookieName(cfg)) ?? null;
 
 export const sessionToken = (c: Context, cfg: SessionConfig) => getCookie(c, cfg.cookieName) ?? null;
 

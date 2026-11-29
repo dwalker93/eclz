@@ -183,7 +183,7 @@ export function ParentDashboard() {
                   </Button>
                 ))}
                 <Link
-                  href="/portal/parent/children"
+                  href="/portal/children"
                   className={buttonVariants({ variant: "ghost", size: "sm" })}
                 >
                   All children
@@ -227,7 +227,7 @@ export function ParentDashboard() {
                   Viewing {selectedChild.preferredName}
                 </Badge>
                 <Link
-                  href="/portal/parent/courses"
+                  href="/portal/courses"
                   className={buttonVariants({ variant: "outline", size: "sm" })}
                 >
                   <BookOpenIcon data-icon="inline-start" aria-hidden="true" />
@@ -331,7 +331,7 @@ function NextClassCard({ child }: { child: ParentChild }) {
           rescheduled here.
         </span>
         <Link
-          href="/portal/parent/timetable"
+          href="/portal/timetable"
           className={buttonVariants({ variant: "ghost", size: "xs" })}
         >
           View timetable
@@ -418,7 +418,7 @@ function AttendanceCard({ child }: { child: ParentChild }) {
           parent portal.
         </span>
         <Link
-          href="/portal/parent/attendance"
+          href="/portal/attendance"
           className={buttonVariants({ variant: "ghost", size: "xs" })}
         >
           View attendance
@@ -537,7 +537,7 @@ function ExamResultCard({ child }: { child: ParentChild }) {
           action, and only released results are shown.
         </span>
         <Link
-          href="/portal/parent/exams"
+          href="/portal/exams"
           className={buttonVariants({ variant: "ghost", size: "xs" })}
         >
           View exams &amp; results

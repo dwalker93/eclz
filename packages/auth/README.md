@@ -1,39 +1,48 @@
 # @workspace/auth
 
-Sign-in for the student management system, on the `user` table of `@workspace/db` and the rules of `@workspace/domain`. Server only. No third-party auth library: a parent may have only a phone number and no email, and the password stays in `user.password_hash`.
+Sign-in for the student management system, on [Better Auth](https://www.better-auth.com) (Drizzle adapter, plugins `username` and `twoFactor`) with our own rules around it. Server only. Better Auth's HTTP router is never mounted: the API layer calls `auth.api.*` through `createAuthService` and keeps its own cookies.
 
 ```ts
-const auth = createAuthService(db, { secretKey: process.env.AUTH_SECRET! }); // at least 16 characters, never committed
+const betterAuth = createBetterAuth(db, { secret: process.env.AUTH_SECRET!, baseURL: "https://admin.example.com", trustedOrigins: [...] }); // secret: 32+ characters, never committed
+const auth = createAuthService(db, betterAuth);
 ```
+
+`createBetterAuth` is the Better Auth instance (tables `user`, `session`, `account`, `verification`, `two_factor`; options in `BetterAuthOptions`). It adds three things of ours: `signInIdentifier` (email, username or a parent's phone, with the limits below), `signInFirstLogin` (a parent's first sign-in by phone) and the session rules (staff 12 hours, others 30 days, fixed: using a session never extends it). `createAuthService` is what the API calls.
 
 ## Flows
 
 | Call | What it does |
 |---|---|
-| `signIn({ identifier, password, ip?, userAgent? })` | Email, username or a parent's phone plus password. Every failure is `invalid_credentials` and costs the same time. Returns `{ token, expiresAt, principal }`. |
-| `firstLogin({ phone })` | A parent's first sign-in with the phone number alone, only while the account has no password. The session is restricted to `set_password`. The lookup runs before the session transaction, so the conditions (same phone, active, no password, portal on, module on, no staff or lecturer role) are checked again under the user lock; if any changed, no session is issued. |
+| `signIn({ identifier, password, ip?, userAgent? })` | Email, username or a parent's phone plus password. Every failure is `invalid_credentials` and costs the same number of password checks. Returns a session `{ token, expiresAt, principal }`, or `{ mfaRequired: true, challenge }` for a user with an authenticator. |
+| `verifyMfa({ challenge, code })` | Finishes that sign-in with an authenticator code or a one-time recovery code and gives the session. Five wrong codes end a challenge; ten in a row lock the account's second step for 15 minutes (Better Auth's counters). |
+| `firstLogin({ phone })` | A parent's first sign-in with the phone number alone, only while the account has no password. The session is restricted to `set_password`. The lookup runs before the session is made, so the conditions (same phone, active, no password, portal on, module on, no staff or lecturer role) are checked again under the user lock; if any changed, no session is issued. |
 | `setPassword({ token, newPassword })` | Ends the first login. Signs out the account's other sessions. |
 | `authenticate(token)` | The `Principal` for a token, or `unauthenticated`. Read `principal.restriction` and `principal.portals`. |
-| `verifyMfa({ token, code })` | Authenticator code or a one-time recovery code. |
-| `beginMfaEnrollment` / `confirmMfaEnrollment` | Staff enrolment: returns the secret and otpauth link, then the 8 recovery codes (shown once). |
-| `changePassword`, `signOut`, `signOutEverywhere` | As named. Changing a password ends the other sessions. |
-| `resetParentPassword({ guardianId, actor })` | Needs `guardians.manage`. Clears the password so the parent uses the phone number again. Refused for parents who are also staff or lecturers. |
+| `beginMfaEnrollment({ token, password })` / `confirmMfaEnrollment({ token, code })` | Enrolment: the password, then the secret, otpauth link and 10 recovery codes (show the codes only after the confirmation succeeded); then the first code turns it on. Confirming replaces the session (new token) and ends the account's other sessions. |
+| `changePassword`, `signOut`, `signOutEverywhere` | As named. Changing a password needs the current one and ends the other sessions. |
+| `resetParentPassword({ guardianId, actor })` | Needs `guardians.manage` in a branch of one of the parent's students (or all branches). Clears the password so the parent uses the phone number again. Refused for parents who are also staff or lecturers. |
 | `resetMfa({ userId, actor })` | Root administrator only, never for themselves. The user enrols again at the next sign-in. |
 | `assertReady(principal)`, `requirePortal(principal, portal)` | Guards for the API layer. |
-| `purgeExpired()` | Housekeeping job for expired sessions and old counters. |
+| `purgeExpired()` | Housekeeping job for expired sessions, expired challenges and old counters. |
 
-`principal.restriction` is `set_password`, `mfa` (enter the code), `mfa_setup` (staff must enrol) or `null`. While it is set, every portal in `principal.portals` is false.
+A session token is the value of the session cookie as Better Auth set it. `principal.restriction` is `set_password` (first parent login), `mfa_setup` (staff must enrol an authenticator) or `null`; while it is set, every portal in `principal.portals` is false. A user with an authenticator never has a session before the code, so a session that exists is fully verified.
 
 ## Rules
 
-Passwords: argon2id, 10 to 200 characters. Sessions: token stored as a SHA-256 hash, 12 hours for staff, 30 days for everyone else, ended at once when the user is disabled. Second step: required for any staff role other than `lecturer`, optional for others and then required; authenticator secrets are stored encrypted with `secretKey`. Limits per 15 minutes: sign-in 10 per identifier (phone spellings count together), 10 per account (whichever identifier reached it: email, username or phone; a success clears only that account, and clears the identifier's count only when it named one account) and 60 per address; first login 5 per phone and 30 per address; codes 8 per 10 minutes. Audited (J3): password set, changed and reset, authenticator on and reset.
+- **Limits** (`auth_rate_limit`, kept in the database so they work across servers): 10 failures per identifier and 10 per account per 15 minutes (an account has one budget across its email, username and phone; a locked account is skipped so it cannot stop another account's owner), 60 per client address, 5 first logins per phone number and 30 per address. The client address is read from our own header only.
+- **First administrator:** `createFirstAdmin(db, { email, password })` (script: `bun run create-admin` with `DATABASE_URL`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`) makes a user, its credential account and the all-branches `root_admin` role, and refuses when one already exists; the account enrols an authenticator at its first sign-in.
+- **Passwords** are hashed by Better Auth (scrypt, stored in `account.password` of the `credential` account); `checkPassword` is our length and guessability rule.
+- **Credential changes** (first password, change, reset, enrolment) run under a lock on the user row and commit with their audit row and the end of the other sessions, or not at all. Disabling a user or changing a parent's phone ends their sessions in the same transaction (the domain does this).
+
+## Known differences from a hand-written sign-in
+
+- An authenticator code can be used again within its 30-second window (Better Auth does not refuse a reused code; the password is still needed).
+- A session is made by Better Auth after the password check, not under the user-row lock: a password change or a disable in the same instant can still let one session through. The new-session hook refuses a user who is not active, which closes all but that instant.
 
 ## Not in this package
 
-Cookies and request handling (the API layer sets the cookie from `token` and passes the client address), sending the one-time SMS code on first login (a possible extra), and a staff "set temporary password" screen.
+Cookies and request handling (the API layer sets the cookie from `token` and passes the client address), sending the one-time SMS code on first login (a possible extra), password reset by email, and a staff "set temporary password" screen.
 
 ## Tests
 
-`bun test --timeout 60000` runs `test/auth.test.ts` on PGlite (every migration applied): TOTP against the RFC vector, sign-in, limits, sessions, staff second step, first login, resets.
-
-Hardening notes: sessions are issued under a lock on the user row and re-check the verified password; disabling a user deletes their sessions (re-enabling needs a new sign-in); numeric usernames sign in; the sign-in counter uses the canonical phone number; password changes commit with their audit row and session revocation; a parent reset needs `guardians.manage` in all branches or in a branch of one of the parent's children (the guardian service rule); each TOTP step is accepted once; recovery-code use commits with the session's verified mark.
+`bun test --timeout 60000` runs `test/service.test.ts` (the service, 32 tests), `better-auth.test.ts` (the sign-in endpoint and its limits) and `better-auth-schema.test.ts` (Better Auth on our schema) on PGlite with every migration applied.

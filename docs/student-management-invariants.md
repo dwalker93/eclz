@@ -572,3 +572,50 @@ These were recorded as judgment calls during the reviews and are accepted for de
 - Fixed: the dispatch time budget now also bounds a push row's devices: after the first device (always tried), no further device is tried once its timeout plus the 3 s settle time would pass the budget. Devices not tried are reported as such; the delivery rules for the ones that were tried are unchanged.
 - Deferred (owed, same item as the overdue job's scale): `/daily` restarts the overdue job from the earliest students on every run, so a run that is cut short never reaches the later ones. This needs a cursor or a per-run bound plus matching Worker timeout and retry rules; with no data and no users yet it is not worth building now. Measure first; do it before launch.
 
+### 2026-11-28 — Password hashing runs on Node
+- `@workspace/auth` used `Bun.password`, which does not exist on Vercel's Node runtime, so sign-in could not have run there. It now uses `@node-rs/argon2` (argon2id, 64 MiB, 2 passes, 1 lane, the settings `Bun.password` used). The stored text is the same standard `$argon2id$v=19$m=65536,t=2,p=1$...` form, so a hash made either way verifies with the other and no password needs a reset. Checked under Node 22 as well as Bun.
+- `apps/admin/next.config.ts` lists `@node-rs/argon2` in `serverExternalPackages` (native module; Next also lists it by default).
+- Tests: format and settings, verification both ways with `Bun.password`, junk stored values never verify or throw; the existing password-check count test now spies on `verifyPassword`. Mutation check: changing the algorithm was caught.
+- Not checked here: a real Vercel deployment (the native binary for its platform is installed by the package manager at build).
+
+### 2026-11-28 — The API is mounted in the admin app; sign-in and the student list are real
+- `createDefaultApi` (`packages/api/src/default.ts`) builds every service on one database. `apps/admin` serves it at `/api/v1` (`src/app/api/v1/[...path]/route.ts`); the browser calls it on its own origin. Settings: `DATABASE_URL`, `AUTH_SECRET`, `RECEIPT_SECRET` (32+ characters each), `APP_ORIGIN`, `TRUST_PROXY=1` on Vercel. A missing one gives 503 and a log line that names it, never its value. The API and the job routes share one database client.
+- A new deployment had no way to sign in: the seed makes no accounts. `createFirstAdmin` and `bun run create-admin` (in `packages/auth`) make the first all-branches `root_admin` and refuse when one exists.
+- `/login` (password, authenticator code, recovery codes, forced password set) and a `proxy.ts` that sends a visitor with no session cookie there. The proxy only checks that the cookie exists; every API call checks the session, and a 401 sends the browser to `/login`. `next` is followed only if it is a path on this site. Logout in the profile menu ends the session.
+- `/students` reads `GET /admin/students` (search and paging by the server, your branches only). The older mock `student-directory.tsx` and its detail sheet stay in the tree, unused, until the detail and add-student screens are connected. Every other admin screen is still mock data.
+- Tests: `createDefaultApi` (first admin signs in, enrols, lists and registers a student; short secrets; jobs mount), `createFirstAdmin` (once only, bad input writes nothing; the guard's removal was caught), admin settings and prefix stripping, `safeNext`. Run against a real PostgreSQL: migrate, seed, `create-admin` and the route handlers (sign-in, authenticator, student list, origin refusal, sign-out).
+- Not checked here: `next build` and the pages in a browser (the sandbox cannot fetch Google Fonts), and a deployed Vercel run.
+
+### 2026-11-28 — Better Auth, step 2 (schema only)
+- Migration `0001_better_auth` adds the tables Better Auth needs (`session`, `account`, `verification`, `two_factor`, all with foreign keys to `user` and delete cascade) and six defaulted columns on `user`. Nothing reads or writes them yet; the old `auth_session` and `user_two_factor` stay in use until step 4 of `docs/better-auth-migration.md`. Only new tables and constant-default columns, so no NOT VALID step was needed.
+- Tests (`packages/auth/test/better-auth-schema.test.ts`, run on the migrated schema): username sign-in; enrolling an authenticator and the challenge that follows (no session until the code); a session issued by our own code; a user with no email; deleting a user removes its Better Auth rows. Mutation checks: a removed cascade and a removed `two_factor_enabled` column were each caught.
+
+### 2026-11-28 — Better Auth, step 3 (sign-in setup)
+- `createBetterAuth` (`packages/auth/src/better-auth.ts`) is not used by the API yet. Sign-in by email, username or a parent's phone goes through our `/sign-in/identifier`, which keeps the old rules: counters per address (60), identifier (10) and account (10, shared by every way of naming the account), a locked account does not stop the owner of the other account a phone-like identifier names, one `INVALID_CREDENTIALS` answer for every failure, equal password work (a throwaway hash for unused checks). The address is read only from `x-sms-client-ip`, never `x-forwarded-for`.
+- Staff sessions last 12 hours, others 30 days; a session is only created for an active user (`resolveIdentity(...).active`).
+- Usernames stay case-sensitive and unrestricted (any non-blank text up to 200 characters), as the domain stores them.
+- Tests (`better-auth.test.ts`, 8): each identifier kind, uniform failure, the two-step challenge, the three limits, session length, disabled user. Mutation checks: no account counter, disabled candidates allowed, no active check in the session hook, lower-cased usernames, trusting `x-forwarded-for`, staff hours changed, identifier counter never cleared: all caught (three of them only after the tests were tightened).
+
+
+### 2026-11-29 — Better Auth, step 4a (domain reads both)
+- A password exists if `user.password_hash` is set or a credential account holds one. First login (lookup and re-check under lock), `resolveIdentity.needsPasswordSetup` and the first-password write all use this one rule; `setInitialCredentialIn` refuses when either already holds a password.
+- `revokeSessionsIn` ends sessions in both `auth_session` and Better Auth's `session`; disabling a user and changing a guardian's phone use it.
+- Tests: credential counts as a password everywhere and is stored once; disabling ends Better Auth sessions; phone change removes a `session` row. Five mutation checks caught. Full suites: domain 424, auth 59, api 74, all passing.
+
+### 2026-11-29 — Better Auth, step 4b (the service)
+- A user with an authenticator never gets a session before the code: `signIn` returns a challenge, `verifyMfa` the session. Staff without one get a session that opens nothing (`mfa_setup`) until enrolment is confirmed; confirming replaces that session and ends the account's others.
+- Enrolment needs the password; sessions keep the length they were made with (staff 12 hours, others 30 days) however often they are used.
+- Known difference: an authenticator code can be reused inside its window (see docs/better-auth-migration.md, decisions).
+- Tests (`better-auth-service.test.ts`, 19; all auth tests 78): sign-in kinds and uniform failure, the three limits, session lengths and endings, enrolment and the challenge, recovery codes once, five-wrong-codes, reset by another root, first login and first password, change and reset of passwords, races on the same session, purge. Seven mutation checks caught (session refresh on, enrolment keeping other sessions, first-login counter off, first password keeping other sessions, password change without re-check, reset leaving the flag, staff without `mfa_setup`).
+
+### 2026-11-29 — Better Auth, step 4c (the API switches)
+- The API signs in through Better Auth. An account with an authenticator gets only a challenge cookie (`sms_session_mfa`, httpOnly, 10 minutes) until the code is accepted; the CSRF guard treats that cookie like the session cookie.
+- Starting the authenticator setup needs the password; confirming it replaces the session cookie and ends the account's other sessions.
+- `createFirstAdmin` stores the password only as a credential account.
+- Tests: api 77 (new: second step over HTTP, challenge cookie and CSRF, setup needs the password and ends other sessions), auth 78, admin 6. Mutation checks caught: challenge cookie missing from the CSRF guard; challenge cookie not cleared after the code.
+
+### 2026-11-29 — Better Auth, step 5 (the old sign-in is gone)
+- A user has a password if a credential account holds one; `user.password_hash`, `auth_session` and `user_two_factor` no longer exist (migration `0002_drop_old_sign_in`). Sessions end by deleting rows of `session` only (`revokeSessionsIn`).
+- The auth package is Better Auth plus our rules: `createBetterAuth` (instance), `createAuthService` (what the API calls), `createFirstAdmin`, `checkPassword`, `signInKey`/`accountSignInKey`. `@node-rs/argon2` is no longer a dependency.
+- Known differences are listed in packages/auth/README.md: a reused authenticator code is accepted inside its window; a session is made after the password check, not under the user-row lock.
+- Tests: auth 43 (service 32 + RFC check, endpoint 8, schema 3), api 77, domain 423, db 270, admin 6.

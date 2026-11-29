@@ -22,7 +22,7 @@ Cloudflare Cron Trigger -> apps/cron (Worker) -> POST {API_URL}/api/internal/job
 
 ## Setup
 
-1. Admin app environment (Vercel project settings): `DATABASE_URL`, `JOB_SECRET`, and optionally `TEXT_LK_API_TOKEN` and `TEXT_LK_SENDER_ID` for SMS. Without a provider for a channel, its queued rows are marked failed with a "no provider" reason (use `retryFailed` after adding one).
+1. Admin app environment (Vercel project settings): `DATABASE_URL`, `JOB_SECRET`, and for the API and sign-in `AUTH_SECRET`, `RECEIPT_SECRET` (32 characters or more each, kept for good), `APP_ORIGIN` (the app's address) and `TRUST_PROXY=1`, and optionally `TEXT_LK_API_TOKEN` and `TEXT_LK_SENDER_ID` for SMS. Without a provider for a channel, its queued rows are marked failed with a "no provider" reason (use `retryFailed` after adding one).
 2. Worker: `cd apps/cron && bunx wrangler deploy`, then `bunx wrangler secret put API_URL` (the admin app's address, for example `https://admin.example.com`) and `bunx wrangler secret put JOB_SECRET` (the same value as in step 1).
 3. Check: in Cloudflare, open the Worker's Logs after a minute; a successful run shows no error. To test by hand: `curl -X POST -H "Authorization: Bearer $JOB_SECRET" https://admin.example.com/api/internal/jobs/dispatch`.
 
