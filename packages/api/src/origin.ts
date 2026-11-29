@@ -42,7 +42,9 @@ function allowedSet(trusted: readonly string[] | undefined) {
 export const requireTrustedOrigin = (trusted: readonly string[] | undefined, opts: { cookieName?: string } = {}): MiddlewareHandler => {
   const allowed = allowedSet(trusted);
   const cookieName = opts.cookieName ?? "sms_session";
-  const hasSessionCookie = (header: string | undefined) => (header ?? "").split(";").some((p) => p.trim().startsWith(`${cookieName}=`));
+  // The session cookie and the second-step challenge cookie are both credentials a browser would send.
+  const names = [cookieName, `${cookieName}_mfa`];
+  const hasSessionCookie = (header: string | undefined) => (header ?? "").split(";").some((p) => names.some((n) => p.trim().startsWith(`${n}=`)));
   return async (c, next) => {
     if (c.req.method === "GET" || c.req.method === "HEAD" || c.req.method === "OPTIONS") return next();
     const origin = c.req.header("origin");

@@ -1,3 +1,5 @@
-export * from "./service";
-export { checkPassword, hashPassword, verifyPassword, MIN_PASSWORD_LENGTH } from "./password";
-export { totp, verifyTotp, newTotpSecret, otpauthUri } from "./totp";
+export { createAuthService, type AuthService, type Principal, type Restriction, type SignedIn, type SignInResult } from "./service";
+export { checkPassword, MIN_PASSWORD_LENGTH } from "./password";
+export { totp } from "./totp";
+export { createFirstAdmin } from "./bootstrap";
+export { createBetterAuth, accountSignInKey, signInKey, type BetterAuthOptions, type SmsAuth } from "./better-auth";

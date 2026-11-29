@@ -26,6 +26,8 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
+import { api } from "@/lib/api-client"
+
 type Props = {
   trigger: ReactElement
   defaultOpen?: boolean
@@ -36,6 +38,7 @@ type ProfileMenuItem = {
   icon: LucideIcon
   label: string
   variant?: "destructive"
+  action?: "sign-out"
 }
 
 const profileMenuSections: { id: string; items: ProfileMenuItem[] }[] = [
@@ -57,9 +60,19 @@ const profileMenuSections: { id: string; items: ProfileMenuItem[] }[] = [
   },
   {
     id: "session",
-    items: [{ icon: LogOutIcon, label: "Logout", variant: "destructive" }],
+    items: [{ icon: LogOutIcon, label: "Logout", variant: "destructive", action: "sign-out" }],
   },
 ]
+
+/** Ends the session on the server, then goes to the sign-in page whether or not the call worked (the cookie is cleared by the answer). */
+async function signOut() {
+  try {
+    await api("/auth/sign-out", { method: "POST" })
+  } catch {
+    // The page below asks for a sign-in anyway.
+  }
+  window.location.assign("/login")
+}
 
 const ProfileDropdown = ({
   trigger,
@@ -97,11 +110,12 @@ const ProfileDropdown = ({
           <Fragment key={section.id}>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
-              {section.items.map(({ icon: Icon, label, variant }) => (
+              {section.items.map(({ icon: Icon, label, variant, action }) => (
                 <DropdownMenuItem
                   key={label}
                   variant={variant}
                   className="gap-2 px-4 py-2.5 text-base"
+                  onClick={action === "sign-out" ? signOut : undefined}
                 >
                   <Icon
                     className={

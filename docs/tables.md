@@ -1,4 +1,4 @@
-# Table guide (72 tables)
+# Table guide (74 tables)
 
 What each table stores, grouped by area. "Phase" is the build phase that added it. Almost every table has an `id` (uuid) and many have `created_at`, which are not repeated below.
 
@@ -135,8 +135,7 @@ What each table stores, grouped by area. "Phase" is the build phase that added i
 
 | Table | What it stores |
 |---|---|
-| `auth_session` | A signed-in browser or device: a hash of the session token (never the token), expiry, last use, when the second step was passed, address and browser. |
-| `user_two_factor` | A user's authenticator-app setup: the secret (encrypted), when it was turned on, and hashes of the unused recovery codes. |
+| `session`, `account`, `verification`, `two_factor` | Better Auth's own tables (migration `0001_better_auth`; the app signs in through them; they replaced the earlier hand-written `auth_session` and `user_two_factor`, dropped in migration `0002_drop_old_sign_in`). A session, how a user signs in (the password hash sits in the `credential` account), one-time values, and the authenticator secret with backup codes. |
 | `auth_rate_limit` | Attempt counters for sign-in, first login and code entry, one row per key and time window. |
 
 ## How the main flow connects

@@ -1,7 +1,7 @@
 import { and, asc, eq, ne, or } from "drizzle-orm";
-import { authSession, guardian, student, studentGuardian, user } from "@workspace/db/schema";
+import { guardian, student, studentGuardian, user } from "@workspace/db/schema";
 import { writeAudit } from "./audit";
-import { branchScope, guardianInScope, requireStudent } from "./authorization";
+import { branchScope, guardianInScope, requireStudent, revokeSessionsIn } from "./authorization";
 import { ageOn } from "./dates";
 import { ServiceError } from "./errors";
 import { loadOrganization, todayFor } from "./lookups";
@@ -81,7 +81,7 @@ export function createGuardianService(db: Db, opts: { now?: () => Date } = {}) {
           const [u] = await tx.select().from(user).where(eq(user.id, cur.userId)).for("update");
           if (u) {
             await tx.update(user).set({ phone, ...(u.username?.startsWith("parent-") ? { username } : {}) }).where(eq(user.id, u.id));
-            await tx.delete(authSession).where(eq(authSession.userId, u.id));
+            await revokeSessionsIn(tx, u.id);
           }
         }
         const [row] = await tx.update(guardian).set({ phone }).where(eq(guardian.id, cur.id)).returning();

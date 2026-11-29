@@ -285,35 +285,50 @@ describe("questions belong to their lecturer; root admin can change them", () =>
 });
 
 describe("parent first login by phone, then set a password", () => {
-  test("the phone number alone finds the account while it has no password; then the password is set once", async () => {
+  test("the phone number alone finds the account while it has no password; then the password is set once, in the credential account", async () => {
     const u = await id(`INSERT INTO "user" (username, phone) VALUES ('parent-94771110001', '94771110001')`);
     await q(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('First Login', '94771110001', $1, true)`, [u]);
     eq(await acl.findFirstLoginUser({ phone: "077 111 0001" }), { userId: u });
     eq(await acl.findFirstLoginUser({ phone: "0771110001" }), { userId: u });
     eq((await resolveIdentity(db, u))!.needsPasswordSetup, true);
-    await acl.setInitialPassword({ userId: u, passwordHash: "hash-1" });
-    eq((await resolveIdentity(db, u))!.needsPasswordSetup, false);
-    eq(await acl.findFirstLoginUser({ phone: "0771110001" }), null);
-    await fails("forbidden", () => acl.setInitialPassword({ userId: u, passwordHash: "hash-2" }));
-    eq(String((await q(`SELECT password_hash FROM "user" WHERE id = $1`, [u]))[0]!.password_hash), "hash-1");
-    eq(Number((await q(`SELECT count(*)::int AS c FROM audit_log WHERE action = 'user.password_set' AND entity_id = $1`, [u]))[0]!.c), 1);
+    await acl.setInitialCredential({ userId: u, passwordHash: "hash-1" });
+    eq(await q(`SELECT provider_id, account_id, password FROM account WHERE user_id = $1`, [u]), [{ provider_id: "credential", account_id: u, password: "hash-1" }], "stored in the credential account");
+    eq((await resolveIdentity(db, u))!.needsPasswordSetup, false, "identity sees it");
+    eq(await acl.findFirstLoginUser({ phone: "0771110001" }), null, "phone-only sign-in is closed");
+    eq(await db.transaction((tx) => firstLoginStillValidIn(tx, u, "94771110001")), false, "and so is the re-check");
+    await fails("forbidden", () => acl.setInitialCredential({ userId: u, passwordHash: "hash-2" }));
+    eq(Number((await q(`SELECT count(*)::int AS c FROM account WHERE user_id = $1`, [u]))[0]!.c), 1, "still one account row");
+    eq(Number((await q(`SELECT count(*)::int AS c FROM audit_log WHERE action = 'user.password_set' AND entity_id = $1`, [u]))[0]!.c), 1, "audited once");
   });
 
-  test("setInitialPassword refuses an account that became staff or a lecturer after the phone-only session opened", async () => {
+  test("disabling or re-enabling a user ends their Better Auth sessions too", async () => {
+    const u = await newUser();
+    const other = await newUser();
+    const future = "now() + interval '1 day'";
+    await q(`INSERT INTO session (user_id, token, expires_at) VALUES ($1, 'tok-a', ${future}), ($2, 'tok-b', ${future})`, [u, other]);
+    await acl.setUserStatus({ userId: u, status: "disabled", actor: root });
+    eq(Number((await q(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [u]))[0]!.c), 0, "disabled: gone");
+    eq(Number((await q(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [other]))[0]!.c), 1, "someone else's stays");
+    await q(`INSERT INTO session (user_id, token, expires_at) VALUES ($1, 'tok-c', ${future})`, [u]);
+    await acl.setUserStatus({ userId: u, status: "active", actor: root });
+    eq(Number((await q(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [u]))[0]!.c), 0, "re-enabled: none revived");
+  });
+
+  test("setInitialCredential refuses an account that became staff or a lecturer after the phone-only session opened", async () => {
     const mk = async (phone: string) => {
       const u = await id(`INSERT INTO "user" (username, phone) VALUES ('late-${phone}', '${phone}')`);
       await q(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('Late', '${phone}', $1, true)`, [u]);
       return u;
     };
-    const hash = async (u: string) => (await q(`SELECT password_hash FROM "user" WHERE id = $1`, [u]))[0]!.password_hash;
+    const accounts = async (u: string) => Number((await q(`SELECT count(*)::int AS c FROM account WHERE user_id = $1`, [u]))[0]!.c);
     const s = await mk("94771110091");
     await q(`INSERT INTO staff_role_assignment (user_id, role_id, branch_id) VALUES ($1, (SELECT id FROM role WHERE name = 'root_admin'), NULL)`, [s]);
-    await fails("forbidden", () => acl.setInitialPassword({ userId: s, passwordHash: "x" }));
-    eq(await hash(s), null, "staff: nothing stored");
+    await fails("forbidden", () => acl.setInitialCredential({ userId: s, passwordHash: "x" }));
+    eq(await accounts(s), 0, "staff: nothing stored");
     const l = await mk("94771110092");
     await q(`INSERT INTO lecturer (full_name, user_id) VALUES ('Late Lec', $1)`, [l]);
-    await fails("forbidden", () => acl.setInitialPassword({ userId: l, passwordHash: "x" }));
-    eq(await hash(l), null, "lecturer: nothing stored");
+    await fails("forbidden", () => acl.setInitialCredential({ userId: l, passwordHash: "x" }));
+    eq(await accounts(l), 0, "lecturer: nothing stored");
   });
 
   test("firstLoginStillValidIn reads the organisation's modules under FOR SHARE, before the user checks, and is false when parent_portal is off", async () => {

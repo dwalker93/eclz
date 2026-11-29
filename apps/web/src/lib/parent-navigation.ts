@@ -22,7 +22,7 @@ import type { PortalNavGroup } from "@/lib/student-navigation"
  */
 export const parentNav: PortalNavGroup[] = [
   {
-    items: [{ title: "Dashboard", icon: HouseIcon, url: "/portal/parent" }],
+    items: [{ title: "Dashboard", icon: HouseIcon, url: "/portal" }],
   },
   {
     label: "Family",
@@ -30,23 +30,23 @@ export const parentNav: PortalNavGroup[] = [
       {
         title: "My Children",
         icon: UsersRoundIcon,
-        url: "/portal/parent/children",
+        url: "/portal/children",
       },
-      { title: "Courses", icon: BookOpenIcon, url: "/portal/parent/courses" },
+      { title: "Courses", icon: BookOpenIcon, url: "/portal/courses" },
       {
         title: "Timetable",
         icon: CalendarClockIcon,
-        url: "/portal/parent/timetable",
+        url: "/portal/timetable",
       },
       {
         title: "Attendance",
         icon: ClipboardCheckIcon,
-        url: "/portal/parent/attendance",
+        url: "/portal/attendance",
       },
       {
         title: "Exams & Results",
         icon: AwardIcon,
-        url: "/portal/parent/exams",
+        url: "/portal/exams",
       },
     ],
   },
@@ -56,12 +56,12 @@ export const parentNav: PortalNavGroup[] = [
       {
         title: "Invoices & Payments",
         icon: WalletCardsIcon,
-        url: "/portal/parent/billing",
+        url: "/portal/billing",
       },
       {
         title: "Receipts",
         icon: ReceiptTextIcon,
-        url: "/portal/parent/receipts",
+        url: "/portal/receipts",
       },
     ],
   },
@@ -71,17 +71,17 @@ export const parentNav: PortalNavGroup[] = [
       {
         title: "Notices",
         icon: MegaphoneIcon,
-        url: "/portal/parent/notices",
+        url: "/portal/notices",
       },
       {
         title: "Messages",
         icon: MessagesSquareIcon,
-        url: "/portal/parent/messages",
+        url: "/portal/messages",
       },
       {
         title: "Notifications",
         icon: BellIcon,
-        url: "/portal/parent/notifications",
+        url: "/portal/notifications",
       },
     ],
   },
@@ -91,7 +91,7 @@ export const parentNav: PortalNavGroup[] = [
       {
         title: "My Profile",
         icon: UserRoundIcon,
-        url: "/portal/parent/profile",
+        url: "/portal/profile",
       },
     ],
   },

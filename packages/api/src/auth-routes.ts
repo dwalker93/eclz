@@ -2,7 +2,7 @@ import type { AuthService } from "@workspace/auth";
 import { Hono } from "hono";
 import { z } from "zod";
 import { jsonBody } from "./http";
-import { clearSessionCookie, clientIp, sessionToken, setSessionCookie, summary, withPrincipal, type Env, type SessionConfig } from "./session";
+import { challengeToken, clearChallengeCookie, clearSessionCookie, clientIp, sessionToken, setChallengeCookie, setSessionCookie, summary, withPrincipal, type Env, type SessionConfig } from "./session";
 import { HttpError } from "./http";
 
 const code = z.string().min(6).max(20);
@@ -20,6 +20,11 @@ export function createAuthRoutes(auth: AuthService, cfg: SessionConfig) {
   app.post("/sign-in", async (c) => {
     const b = await jsonBody(c, z.object({ identifier: z.string().min(1).max(200), password: z.string().min(1).max(200) }));
     const r = await auth.signIn({ ...b, ...meta(c) });
+    // An account with an authenticator gets no session yet: only a challenge, which `/mfa/verify` turns into one.
+    if ("mfaRequired" in r) {
+      setChallengeCookie(c, cfg, r.challenge);
+      return c.json({ mfaRequired: true });
+    }
     setSessionCookie(c, cfg, r.token, r.expiresAt);
     return c.json(summary(r.principal));
   });
@@ -38,12 +43,24 @@ export function createAuthRoutes(auth: AuthService, cfg: SessionConfig) {
 
   app.post("/mfa/verify", async (c) => {
     const b = await jsonBody(c, z.object({ code }));
-    return c.json(summary(await auth.verifyMfa({ token: needToken(c), ...b })));
+    const challenge = challengeToken(c, cfg);
+    if (!challenge) throw new HttpError(401, "unauthenticated", "Please sign in.");
+    const r = await auth.verifyMfa({ challenge, ...b });
+    clearChallengeCookie(c, cfg);
+    setSessionCookie(c, cfg, r.token, r.expiresAt);
+    return c.json(summary(r.principal));
   });
-  app.post("/mfa/begin", async (c) => c.json(await auth.beginMfaEnrollment({ token: needToken(c) })));
+  // Starting the setup needs the account's password; the recovery codes come back with the key and are shown only after `/mfa/confirm` succeeds.
+  app.post("/mfa/begin", async (c) => {
+    const b = await jsonBody(c, z.object({ password: z.string().min(1).max(200) }));
+    return c.json(await auth.beginMfaEnrollment({ token: needToken(c), ...b }));
+  });
+  // Confirming replaces the session: the answer sets the new cookie.
   app.post("/mfa/confirm", async (c) => {
     const b = await jsonBody(c, z.object({ code }));
-    return c.json(await auth.confirmMfaEnrollment({ token: needToken(c), ...b }));
+    const r = await auth.confirmMfaEnrollment({ token: needToken(c), ...b });
+    setSessionCookie(c, cfg, r.token, r.expiresAt);
+    return c.json(summary(r.principal));
   });
 
   app.post("/change-password", async (c) => {
@@ -56,6 +73,7 @@ export function createAuthRoutes(auth: AuthService, cfg: SessionConfig) {
     const t = sessionToken(c, cfg);
     if (t) await auth.signOut(t);
     clearSessionCookie(c, cfg);
+    clearChallengeCookie(c, cfg);
     return c.json({ ok: true });
   });
 

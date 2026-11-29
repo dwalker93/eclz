@@ -105,14 +105,14 @@ describe("guardian details", () => {
     const kid = await mkStudent(b1);
     const g = await guardians.link({ studentId: kid, actor: root, fullName: "Phone", phone: "0775550001" });
     const other = await guardians.link({ studentId: kid, actor: root, fullName: "Other", phone: "0775550002" });
-    await q(`INSERT INTO auth_session (user_id, token_hash, expires_at) VALUES ($1, 'h1', now() + interval '1 day')`, [g.userId]);
+    await q(`INSERT INTO session (user_id, token, expires_at) VALUES ($1, 'ba-h1', now() + interval '1 day')`, [g.userId]);
     await fails("phone_taken", () => guardians.changePhone({ guardianId: g.guardianId, actor: editor1, phone: "0775550002" }));
     await fails("invalid_input", () => guardians.changePhone({ guardianId: g.guardianId, actor: editor1, phone: "12" }));
     const row = await guardians.changePhone({ guardianId: g.guardianId, actor: editor1, phone: "077 555 0009" });
     eq(row.phone, "94775550009");
     const u = (await q(`SELECT username, phone FROM "user" WHERE id = $1`, [g.userId]))[0]!;
     eq([u.username, u.phone], ["parent-94775550009", "94775550009"]);
-    eq((await q(`SELECT count(*)::int AS c FROM auth_session WHERE user_id = $1`, [g.userId]))[0]!.c, 0);
+    eq((await q(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [g.userId]))[0]!.c, 0, "sessions end");
     eq((await guardians.changePhone({ guardianId: g.guardianId, actor: editor1, phone: "0775550009" })).phone, "94775550009"); // unchanged is a no-op
     eq((await q(`SELECT count(*)::int AS c FROM audit_log WHERE entity_id = $1 AND action = 'guardian.change_phone'`, [g.guardianId]))[0]!.c, 1);
     void other;

@@ -34,7 +34,7 @@ export type StudentNavGroup = {
  */
 export const studentNav: StudentNavGroup[] = [
   {
-    items: [{ title: "Dashboard", icon: HouseIcon, url: "/portal/student" }],
+    items: [{ title: "Dashboard", icon: HouseIcon, url: "/portal" }],
   },
   {
     label: "Learning",
@@ -42,27 +42,27 @@ export const studentNav: StudentNavGroup[] = [
       {
         title: "My Courses",
         icon: BookOpenIcon,
-        url: "/portal/student/courses",
+        url: "/portal/courses",
       },
       {
         title: "Timetable",
         icon: CalendarClockIcon,
-        url: "/portal/student/timetable",
+        url: "/portal/timetable",
       },
       {
         title: "Attendance",
         icon: ClipboardCheckIcon,
-        url: "/portal/student/attendance",
+        url: "/portal/attendance",
       },
       {
         title: "Learning Materials",
         icon: LibraryBigIcon,
-        url: "/portal/student/materials",
+        url: "/portal/materials",
       },
       {
         title: "Exams & Results",
         icon: FileCheck2Icon,
-        url: "/portal/student/exams",
+        url: "/portal/exams",
       },
     ],
   },
@@ -72,7 +72,7 @@ export const studentNav: StudentNavGroup[] = [
       {
         title: "Invoices & Payments",
         icon: WalletCardsIcon,
-        url: "/portal/student/billing",
+        url: "/portal/billing",
       },
       { title: "Receipts", icon: ReceiptTextIcon, disabled: true },
     ],
@@ -83,12 +83,12 @@ export const studentNav: StudentNavGroup[] = [
       {
         title: "Notices",
         icon: MegaphoneIcon,
-        url: "/portal/student/notices",
+        url: "/portal/notices",
       },
       {
         title: "Messages",
         icon: MessagesSquareIcon,
-        url: "/portal/student/messages",
+        url: "/portal/messages",
       },
       { title: "Notifications", icon: BellIcon, disabled: true },
     ],
@@ -96,7 +96,7 @@ export const studentNav: StudentNavGroup[] = [
   {
     label: "Account",
     items: [
-      { title: "My Profile", icon: UserRoundIcon, url: "/portal/student/profile" },
+      { title: "My Profile", icon: UserRoundIcon, url: "/portal/profile" },
     ],
   },
 ]

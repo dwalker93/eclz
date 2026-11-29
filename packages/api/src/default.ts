@@ -1,0 +1,75 @@
+import { createBetterAuth, createAuthService } from "@workspace/auth";
+import {
+  createAccessControlService, createAttendanceService, createCommissionRuleService, createContentService, createEnrollmentService, createExamService,
+  createFeeExceptionService, createGuardianService, createNoticeService, createPaymentService, createPayoutService, createPromotionService,
+  createReportService, createStudentService, hmacSigner, type Db,
+} from "@workspace/domain";
+import { createApi, type ApiConfig } from "./app";
+import type { JobServices } from "./jobs";
+
+export const MIN_SECRET_LENGTH = 32;
+
+export interface DefaultApiOptions {
+  db: Db;
+  /** Signs session cookies and encrypts authenticator secrets at rest. 32 characters or more. Changing it signs everyone out and makes enrolled authenticators unusable, so keep it. */
+  authSecret: string;
+  /** Signs receipts. 32 characters or more. Changing it makes earlier receipts fail verification. */
+  receiptSecret: string;
+  /** Origins of the web apps that call the API (at least one). */
+  trustedOrigins: string[];
+  /** Default true; false only for local http. */
+  secureCookie?: boolean;
+  /** Read the client address from `X-Forwarded-For`: only behind a proxy you control (Vercel is one). */
+  trustProxy?: boolean;
+  cookieName?: string;
+  /** The scheduled jobs, mounted at `/internal/jobs` when given with their bearer secret. */
+  jobs?: { services: JobServices; secret: string };
+  now?: () => Date;
+}
+
+/** Every service on one database, then the HTTP app over them. The one place that decides how the pieces are put together. */
+export function createDefaultApi(o: DefaultApiOptions) {
+  for (const [name, value] of [["authSecret", o.authSecret], ["receiptSecret", o.receiptSecret]] as const) {
+    if (typeof value !== "string" || value.length < MIN_SECRET_LENGTH) throw new Error(`${name} must be at least ${MIN_SECRET_LENGTH} characters`);
+  }
+  const { db } = o;
+  const opts = o.now ? { now: o.now } : {};
+  // Better Auth's own HTTP router is never mounted: the API calls it directly and keeps its own cookies (see `auth-routes.ts`). Its address and origins
+  // matter only for the checks it makes on the requests it is given, which carry our own trusted-origin guard already.
+  const betterAuth = createBetterAuth(db, {
+    secret: o.authSecret,
+    baseURL: o.trustedOrigins[0] ?? "http://localhost",
+    trustedOrigins: o.trustedOrigins,
+    ...(o.secureCookie === undefined ? {} : { secureCookie: o.secureCookie }),
+    ...opts,
+  });
+  const auth = createAuthService(db, betterAuth, opts);
+  const content = createContentService(db, opts);
+  const config: ApiConfig = {
+    trustedOrigins: o.trustedOrigins,
+    ...(o.secureCookie === undefined ? {} : { secureCookie: o.secureCookie }),
+    ...(o.trustProxy === undefined ? {} : { trustProxy: o.trustProxy }),
+    ...(o.cookieName === undefined ? {} : { cookieName: o.cookieName }),
+    ...(o.jobs ? { jobSecret: o.jobs.secret } : {}),
+  };
+  return createApi({
+    db,
+    auth,
+    acl: createAccessControlService(db),
+    payments: createPaymentService(db, { signer: hmacSigner(o.receiptSecret), hooks: content.hooks, ...opts }),
+    content,
+    notices: createNoticeService(db, opts),
+    reports: createReportService(db, opts),
+    guardians: createGuardianService(db, opts),
+    commissionRules: createCommissionRuleService(db, opts),
+    students: createStudentService(db, opts),
+    enrollment: createEnrollmentService(db, opts),
+    attendance: createAttendanceService(db, opts),
+    exams: createExamService(db, opts),
+    feeExceptions: createFeeExceptionService(db, opts),
+    promotion: createPromotionService(db, opts),
+    payouts: createPayoutService(db, opts),
+    ...(o.jobs ? { jobs: o.jobs.services } : {}),
+    config,
+  });
+}

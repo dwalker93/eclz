@@ -3,7 +3,7 @@
  */
 import { afterAll, describe, test } from "bun:test";
 import { createApi, withPeerAddress } from "../src";
-import { createAuthService, hashPassword, totp } from "@workspace/auth";
+import { createBetterAuth, createAuthService, totp } from "@workspace/auth";
 import { createAccessService, createNotificationService, createAccessControlService, createContentService, createAttendanceService, createEnrollmentService, createExamService, createFeeExceptionService, createCommissionRuleService, createGuardianService, createNoticeService, createPayoutService, createReportService, createPromotionService, createPaymentService, createStudentService, hmacSigner } from "@workspace/domain";
 import { eq } from "./helpers";
 import { createScenarioDb } from "./setup";
@@ -15,10 +15,10 @@ afterAll(async () => {
 
 const now = () => new Date("2027-03-10T10:00:00Z");
 await q(`UPDATE organization SET timezone = 'UTC', enabled_modules = '{"parent_portal": true, "content_store": true, "online_exams": true, "commissions": true, "lecturer_portal": true}'::jsonb`);
-// The auth clock moves forward 30 s for each authenticator code, because a code is accepted only once per 30-second step.
-let authAt = now();
-const authNow = () => authAt;
-const auth = createAuthService(db, { secretKey: "test-secret-key-0123456789", now: authNow });
+// Better Auth checks authenticator codes against the real clock, so codes here are made for `new Date()`.
+const betterAuth = createBetterAuth(db, { secret: "s".repeat(40), baseURL: "https://admin.example.test", secureCookie: false, now });
+const auth = createAuthService(db, betterAuth, { now });
+const authCtx = await betterAuth.$context;
 const acl = createAccessControlService(db);
 const content = createContentService(db, { now });
 const notices = createNoticeService(db, { now });
@@ -43,17 +43,24 @@ async function call(method: string, path: string, opts: { body?: unknown; cookie
   if (opts.cookie) headers.cookie = opts.cookie;
   if (opts.body !== undefined || opts.raw !== undefined) headers["content-type"] = "application/json";
   const res = await app.request(path, { method, headers, body: opts.raw ?? (opts.body === undefined ? undefined : JSON.stringify(opts.body)) });
-  const set = res.headers.get("set-cookie");
-  return { status: res.status, json: await res.json().catch(() => null), cookie: set ? set.split(";")[0]! : null };
+  // The cookies this answer leaves in the browser (a cleared one is gone), as one Cookie header value.
+  const live = res.headers
+    .getSetCookie()
+    .filter((c) => !/;\s*max-age=0/i.test(c) && !/expires=thu, 01 jan 1970/i.test(c) && !/^[^=]+=;/.test(c))
+    .map((c) => c.split(";")[0]!);
+  return { status: res.status, json: await res.json().catch(() => null), cookie: live.length ? live.join("; ") : null };
 }
 const get = (path: string, cookie?: string | null) => call("GET", path, { cookie });
 const post = (path: string, body?: unknown, cookie?: string | null) => call("POST", path, { body, cookie });
 
 const GOOD = "correct horse battery";
-const goodHash = await hashPassword(GOOD);
+const goodHash = await authCtx.password.hash(GOOD);
 let n = 0;
-const newUser = (extra: { phone?: string; username?: string; password?: boolean } = {}) =>
-  id(`INSERT INTO "user" (email, username, phone, password_hash) VALUES ($1,$2,$3,$4)`, [extra.username ? null : `api${++n}@example.com`, extra.username ?? null, extra.phone ?? null, extra.password === false ? null : goodHash]);
+const newUser = async (extra: { phone?: string; username?: string; password?: boolean } = {}) => {
+  const userId = await id(`INSERT INTO "user" (email, username, phone) VALUES ($1,$2,$3)`, [extra.username ? null : `api${++n}@example.com`, extra.username ?? null, extra.phone ?? null]);
+  if (extra.password !== false) await q(`INSERT INTO account (account_id, provider_id, user_id, password) VALUES ($1::text,'credential',$1::uuid,$2)`, [userId, goodHash]);
+  return userId;
+};
 const emailOf = async (userId: string) => String((await q(`SELECT email FROM "user" WHERE id = $1`, [userId]))[0]!.email);
 
 const b1 = String((await q(`SELECT id FROM branch LIMIT 1`))[0]!.id);
@@ -65,17 +72,20 @@ await acl.assignRole({ userId: root, roleName: "root_admin", actor: root });
 const secrets = new Map<string, string>();
 async function staffCookie(userId: string): Promise<string> {
   const s = await post("/auth/sign-in", { identifier: await emailOf(userId), password: GOOD });
-  const cookie = s.cookie!;
   const known = secrets.get(userId);
   if (known) {
-    authAt = new Date(authAt.getTime() + 30_000);
-    eq((await post("/auth/mfa/verify", { code: totp(known, authNow()) }, cookie)).status, 200);
-    return cookie;
+    // An account with an authenticator gets a challenge cookie, not a session: the code turns it into one.
+    eq(s.json, { mfaRequired: true });
+    const done = await post("/auth/mfa/verify", { code: totp(known, new Date()) }, s.cookie);
+    eq(done.status, 200);
+    return done.cookie!;
   }
-  const { secret } = (await post("/auth/mfa/begin", undefined, cookie)).json;
+  const { secret } = (await post("/auth/mfa/begin", { password: GOOD }, s.cookie)).json;
   secrets.set(userId, secret);
-  eq((await post("/auth/mfa/confirm", { code: totp(secret, authNow()) }, cookie)).status, 200);
-  return cookie;
+  // Confirming replaces the session: the new cookie is the one that opens the portal.
+  const done = await post("/auth/mfa/confirm", { code: totp(secret, new Date()) }, s.cookie);
+  eq(done.status, 200);
+  return done.cookie!;
 }
 const plainCookie = async (userId: string) => (await post("/auth/sign-in", { identifier: await emailOf(userId), password: GOOD })).cookie!;
 
@@ -152,6 +162,57 @@ describe("sign-in over HTTP", () => {
   });
 });
 
+describe("second step over HTTP", () => {
+  test("an account with an authenticator gets a challenge cookie, never a session, until the right code", async () => {
+    const u = await newUser();
+    await acl.assignRole({ userId: u, roleName: "payment_handler", branchId: b1, actor: root });
+    await staffCookie(u); // enrols
+    const s = await post("/auth/sign-in", { identifier: await emailOf(u), password: GOOD });
+    eq([s.status, s.json], [200, { mfaRequired: true }]);
+    eq(/^sms_session_mfa=/.test(s.cookie ?? ""), true, "only the challenge cookie");
+    eq(/(^|; )sms_session=/.test(s.cookie ?? ""), false, "no session cookie");
+    eq((await get("/admin/payments", s.cookie)).status, 401, "the challenge opens nothing");
+    eq((await get("/auth/me", s.cookie)).status, 401);
+    // No challenge: nothing to verify. Wrong code: 400 and the challenge stays usable.
+    eq((await post("/auth/mfa/verify", { code: "123456" })).status, 401);
+    const wrong = await post("/auth/mfa/verify", { code: "000000" }, s.cookie);
+    eq([wrong.status, wrong.json.error.code], [400, "invalid_code"]);
+    const ok = await post("/auth/mfa/verify", { code: totp(secrets.get(u)!, new Date()) }, s.cookie);
+    eq(ok.status, 200);
+    eq(/(^|; )sms_session=/.test(ok.cookie ?? ""), true, "the session cookie");
+    // The challenge cookie is told to go (the helper above hides cleared cookies, so look at the raw answer once).
+    const again = await post("/auth/sign-in", { identifier: await emailOf(u), password: GOOD });
+    const raw = await app.request("/auth/mfa/verify", { method: "POST", headers: { origin: ORIGIN, cookie: again.cookie!, "content-type": "application/json" }, body: JSON.stringify({ code: totp(secrets.get(u)!, new Date()) }) });
+    const cleared = raw.headers.getSetCookie().find((c) => c.startsWith("sms_session_mfa="));
+    eq(/max-age=0|expires=thu, 01 jan 1970/i.test(cleared ?? ""), true, "challenge cookie cleared");
+    eq((await get("/admin/payments", ok.cookie)).status, 200);
+    // The challenge is spent.
+    eq((await post("/auth/mfa/verify", { code: totp(secrets.get(u)!, new Date()) }, s.cookie)).status, 401);
+  });
+
+  test("the challenge cookie is covered by the CSRF guard like the session cookie", async () => {
+    const res = await app.request("/auth/mfa/verify", { method: "POST", headers: { cookie: "sms_session_mfa=x", "content-type": "application/json" }, body: JSON.stringify({ code: "123456" }) });
+    eq(res.status, 403);
+    eq(((await res.json()) as { error: { code: string } }).error.code, "bad_origin");
+  });
+
+  test("starting the setup needs the password; confirming ends the other sessions of the account", async () => {
+    const u = await newUser();
+    await acl.assignRole({ userId: u, roleName: "payment_handler", branchId: b1, actor: root });
+    const a = await post("/auth/sign-in", { identifier: await emailOf(u), password: GOOD });
+    const other = await post("/auth/sign-in", { identifier: await emailOf(u), password: GOOD });
+    eq((await post("/auth/mfa/begin", {}, a.cookie)).status, 400, "no password");
+    const wrongPw = await post("/auth/mfa/begin", { password: "not the password" }, a.cookie);
+    eq([wrongPw.status, wrongPw.json.error.code], [401, "invalid_credentials"]);
+    const begun = await post("/auth/mfa/begin", { password: GOOD }, a.cookie);
+    const done = await post("/auth/mfa/confirm", { code: totp(begun.json.secret, new Date()) }, a.cookie);
+    eq(done.status, 200);
+    eq((await get("/auth/me", other.cookie)).status, 401, "the other session ended");
+    eq((await get("/auth/me", a.cookie)).status, 401, "so did the one that asked");
+    eq((await get("/auth/me", done.cookie)).json.restriction, null);
+  });
+});
+
 describe("admin portal", () => {
   test("staff need the second step before anything opens; people who are not staff never get in", async () => {
     const u = await newUser();
@@ -163,7 +224,7 @@ describe("admin portal", () => {
     // Half signed in: the password cannot be changed yet, but the enrolment route stays open.
     const early2 = await post("/auth/change-password", { currentPassword: GOOD, newPassword: "a brand new password" }, s.cookie);
     eq([early2.status, early2.json.error.code], [403, "mfa_setup_required"]);
-    eq((await post("/auth/mfa/begin", {}, s.cookie)).status, 200);
+    eq((await post("/auth/mfa/begin", { password: GOOD }, s.cookie)).status, 200);
     const cookie = await staffCookie(u);
     eq((await get("/admin/payments", cookie)).status, 200);
     eq((await get("/admin/payments")).status, 401);

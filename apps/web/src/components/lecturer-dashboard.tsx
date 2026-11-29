@@ -315,7 +315,7 @@ export function LecturerDashboard() {
                   ))}
                 </ul>
                 <Link
-                  href="/portal/lecturer/timetable"
+                  href="/portal/timetable"
                   className={buttonVariants({
                     variant: "ghost",
                     size: "xs",
@@ -346,7 +346,7 @@ export function LecturerDashboard() {
                   </CardDescription>
                 </div>
                 <Link
-                  href="/portal/lecturer/attendance"
+                  href="/portal/attendance"
                   className={buttonVariants({ variant: "ghost", size: "xs" })}
                 >
                   Open attendance
@@ -429,7 +429,7 @@ export function LecturerDashboard() {
                   </CardDescription>
                 </div>
                 <Link
-                  href="/portal/lecturer/courses"
+                  href="/portal/courses"
                   className={buttonVariants({ variant: "ghost", size: "xs" })}
                 >
                   View courses
@@ -522,7 +522,7 @@ export function LecturerDashboard() {
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
                   <Link
-                    href="/portal/lecturer/results"
+                    href="/portal/results"
                     className={buttonVariants({
                       variant: "ghost",
                       size: "xs",
@@ -535,7 +535,7 @@ export function LecturerDashboard() {
                     />
                   </Link>
                   <Link
-                    href="/portal/lecturer/exams"
+                    href="/portal/exams"
                     className={buttonVariants({
                       variant: "ghost",
                       size: "xs",
@@ -647,7 +647,7 @@ export function LecturerDashboard() {
                     {unreadNoticeCount} unread
                   </Badge>
                   <Link
-                    href="/portal/lecturer/notices"
+                    href="/portal/notices"
                     className={buttonVariants({
                       variant: "ghost",
                       size: "xs",
@@ -723,7 +723,7 @@ export function LecturerDashboard() {
                   </CardDescription>
                 </div>
                 <Link
-                  href="/portal/lecturer/messages"
+                  href="/portal/messages"
                   className={buttonVariants({ variant: "ghost", size: "xs" })}
                 >
                   Open messages
@@ -826,7 +826,7 @@ export function LecturerDashboard() {
                 </label>
                 {commissionsEnabled ? (
                   <Link
-                    href="/portal/lecturer/earnings"
+                    href="/portal/earnings"
                     className={buttonVariants({
                       variant: "ghost",
                       size: "xs",

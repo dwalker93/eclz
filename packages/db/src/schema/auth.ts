@@ -1,42 +1,7 @@
 import { sql } from "drizzle-orm";
-import { bigint, check, index, integer, jsonb, pgTable, text, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { boolean, check, index, integer, pgTable, text, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { user } from "./core";
 import { createdAt, pk, tstz } from "./helpers";
-
-/**
- * A signed-in browser or device. Only a SHA-256 hash of the session token is stored, so a leaked table cannot be used to sign in.
- * `mfa_verified_at` is set after the second step; staff sessions without it do not open the admin portal.
- */
-export const authSession = pgTable(
-  "auth_session",
-  {
-    id: pk(),
-    userId: uuid("user_id")
-      .notNull()
-      .references((): AnyPgColumn => user.id),
-    tokenHash: text("token_hash").notNull().unique(),
-    createdAt: createdAt(),
-    expiresAt: tstz("expires_at").notNull(),
-    lastSeenAt: tstz("last_seen_at").notNull().defaultNow(),
-    mfaVerifiedAt: tstz("mfa_verified_at"),
-    ip: text("ip"),
-    userAgent: text("user_agent"),
-  },
-  (t) => [index("auth_session_user_idx").on(t.userId), index("auth_session_expires_idx").on(t.expiresAt)],
-);
-
-/** Authenticator-app (TOTP) setup of a user. Pending until `enabled_at` is set. The secret is stored encrypted; recovery codes as hashes. */
-export const userTwoFactor = pgTable("user_two_factor", {
-  userId: uuid("user_id")
-    .primaryKey()
-    .references((): AnyPgColumn => user.id),
-  secretCipher: text("secret_cipher").notNull(),
-  enabledAt: tstz("enabled_at"),
-  recoveryHashes: jsonb("recovery_hashes").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
-  /** The newest 30-second TOTP step already accepted. A code for this step or an older one is refused, so each code works once (RFC 6238). */
-  lastUsedStep: bigint("last_used_step", { mode: "number" }),
-  createdAt: createdAt(),
-});
 
 /** Fixed-window counters for sign-in, first-login and code attempts, kept in the database so they work across servers. */
 export const authRateLimit = pgTable(
@@ -47,4 +12,78 @@ export const authRateLimit = pgTable(
     windowStart: tstz("window_start").notNull(),
   },
   (t) => [check("auth_rate_limit_count_check", sql`${t.count} >= 0`)],
+);
+
+// ---- Better Auth tables (the library owns what is in them; the table and column names are its defaults in snake_case) ----
+
+/** A signed-in browser or device (Better Auth). */
+export const baSession = pgTable(
+  "session",
+  {
+    id: pk(),
+    userId: uuid("user_id")
+      .notNull()
+      .references((): AnyPgColumn => user.id, { onDelete: "cascade" }),
+    token: text("token").notNull().unique(),
+    expiresAt: tstz("expires_at").notNull(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    createdAt: createdAt(),
+    updatedAt: tstz("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("session_user_idx").on(t.userId), index("session_expires_idx").on(t.expiresAt)],
+);
+
+/** How a user signs in (Better Auth): `provider_id = 'credential'` holds the password hash in `password`. */
+export const baAccount = pgTable(
+  "account",
+  {
+    id: pk(),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references((): AnyPgColumn => user.id, { onDelete: "cascade" }),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: tstz("access_token_expires_at"),
+    refreshTokenExpiresAt: tstz("refresh_token_expires_at"),
+    scope: text("scope"),
+    password: text("password"),
+    createdAt: createdAt(),
+    updatedAt: tstz("updated_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("account_provider_account_uq").on(t.providerId, t.accountId), index("account_user_idx").on(t.userId)],
+);
+
+/** One-time values Better Auth checks later (reset links, codes). */
+export const baVerification = pgTable(
+  "verification",
+  {
+    id: pk(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: tstz("expires_at").notNull(),
+    createdAt: createdAt(),
+    updatedAt: tstz("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("verification_identifier_idx").on(t.identifier)],
+);
+
+/** Authenticator-app (TOTP) setup and backup codes (Better Auth two-factor plugin). The secret and the codes are stored encrypted by the library. */
+export const baTwoFactor = pgTable(
+  "two_factor",
+  {
+    id: pk(),
+    secret: text("secret").notNull(),
+    backupCodes: text("backup_codes").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references((): AnyPgColumn => user.id, { onDelete: "cascade" }),
+    verified: boolean("verified").default(true),
+    failedVerificationCount: integer("failed_verification_count").default(0),
+    lockedUntil: tstz("locked_until"),
+  },
+  (t) => [index("two_factor_user_idx").on(t.userId)],
 );

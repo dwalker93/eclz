@@ -98,10 +98,16 @@ export const user = pgTable(
     email: text("email").unique(),
     username: text("username").unique(),
     phone: text("phone"),
-    passwordHash: text("password_hash"),
     status: text("status").notNull().default("active"),
     lastLoginAt: tstz("last_login_at"),
     createdAt: createdAt(),
+    // Better Auth's fields. `name` is the display name (empty until set), `display_username` the username as typed (`username` is stored normalised).
+    name: text("name").notNull().default(""),
+    emailVerified: boolean("email_verified").notNull().default(false),
+    image: text("image"),
+    updatedAt: tstz("updated_at").notNull().defaultNow(),
+    displayUsername: text("display_username"),
+    twoFactorEnabled: boolean("two_factor_enabled").default(false),
   },
   (t) => [
     oneOf("user_status_check", t.status, USER_STATUSES),

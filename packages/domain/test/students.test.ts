@@ -65,8 +65,9 @@ describe("guardians and logins", () => {
     const r = await students.register({ fullName: "Nimal", dateOfBirth: "2015-05-01", guardians: [parent({ email: "Kamala@Example.com" })] });
     const g = r.guardians[0]!;
     eq([g.created, g.userId !== null], [true, true], "created with login");
-    const [u] = await q(`SELECT username, email, phone, password_hash FROM "user" WHERE id = $1`, [g.userId!]);
-    eq([u!.username, u!.email, u!.phone, u!.password_hash], ["parent-94771234567", "kamala@example.com", "94771234567", null], "login record");
+    const [u] = await q(`SELECT username, email, phone FROM "user" WHERE id = $1`, [g.userId!]);
+    eq([u!.username, u!.email, u!.phone], ["parent-94771234567", "kamala@example.com", "94771234567"], "login record");
+    eq((await q(`SELECT count(*)::int AS c FROM account WHERE user_id = $1`, [g.userId!]))[0]!.c, 0, "no password yet");
     const [gr] = await q(`SELECT portal_enabled, phone FROM guardian WHERE id = $1`, [g.guardianId]);
     eq([gr!.portal_enabled, gr!.phone], [true, "94771234567"], "guardian");
     eq((await q(`SELECT is_primary FROM student_guardian WHERE student_id = $1`, [r.student.id]))[0]!.is_primary, true, "primary");

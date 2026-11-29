@@ -1,6 +1,7 @@
-import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import {
-  authSession,
+  baAccount,
+  baSession,
   contentBranch,
   contentItem,
   course,
@@ -297,14 +298,23 @@ export interface Identity {
   portals: { admin: boolean; lecturer: boolean; student: boolean; parent: boolean };
 }
 
+/** True while the user has no password: no Better Auth `credential` account with one. The first login by phone is open only while this holds. */
+const hasNoPassword = () => sql`NOT EXISTS (SELECT 1 FROM account WHERE account.user_id = ${user.id} AND account.provider_id = 'credential' AND account.password IS NOT NULL)`;
+
+/** Ends every session of one user. Called with the change that must end them (a status change, a reset, a phone change), in the same transaction. */
+export async function revokeSessionsIn(tx: Q, userId: string): Promise<void> {
+  await tx.delete(baSession).where(eq(baSession.userId, userId));
+}
+
 /**
  * A1, A3: a user can be staff, lecturer, student and guardian at once. A portal is open when its flag or link is set:
  * admin needs a staff role other than `lecturer`; lecturer needs `portal_enabled` and the lecturer_portal module; student needs a linked,
  * active student; parent needs `guardian.portal_enabled` and the parent_portal module. A disabled user has no portal.
  */
 export async function resolveIdentity(q: Q, userId: string): Promise<Identity | null> {
-  const [u] = await q.select({ status: user.status, hash: user.passwordHash }).from(user).where(eq(user.id, userId));
+  const [u] = await q.select({ status: user.status }).from(user).where(eq(user.id, userId));
   if (!u) return null;
+  const [cred] = await q.select({ id: baAccount.id }).from(baAccount).where(and(eq(baAccount.userId, userId), eq(baAccount.providerId, "credential"), isNotNull(baAccount.password))).limit(1);
   const active = u.status === "active";
   const assignments = await q
     .select({ role: role.name, branchId: staffRoleAssignment.branchId })
@@ -320,7 +330,7 @@ export async function resolveIdentity(q: Q, userId: string): Promise<Identity | 
   return {
     userId,
     active,
-    needsPasswordSetup: u.hash === null,
+    needsPasswordSetup: !cred,
     staffAssignments: assignments,
     lecturerId: lec?.id ?? null,
     studentId: stu?.id ?? null,
@@ -356,20 +366,27 @@ export async function canAccessStudent(q: Q, userId: string, studentId: string):
 // ---- role management (A4, A7, J3, K)
 
 /**
- * The body of `setInitialPassword`, for callers that must commit more in the same transaction (the auth package also ends the other
- * sessions there). Locks the user row, so it serializes with sign-in and other credential changes.
+ * The body of `setInitialCredential`, for callers that must commit more in the same transaction (the auth package also ends the other sessions
+ * there). Locks the user row, so it serializes with sign-in and other credential changes. The hash goes into the user's `credential` account.
  */
-export async function setInitialPasswordIn(tx: Tx, input: { userId: string; passwordHash: string }) {
-  const [u] = await tx.select().from(user).where(eq(user.id, input.userId)).for("update");
+export async function setInitialCredentialIn(tx: Tx, input: { userId: string; passwordHash: string }) {
+  const u = await lockForFirstPassword(tx, input.userId);
+  await tx.insert(baAccount).values({ accountId: u.id, providerId: "credential", userId: u.id, password: input.passwordHash });
+  await writeAudit(tx, { actor: u.id, action: "user.password_set", entityType: "user", entityId: u.id });
+}
+
+/** Locks the user row and checks that a first password may still be stored: active, no password anywhere, not staff, not a lecturer. */
+async function lockForFirstPassword(tx: Tx, userId: string) {
+  const [u] = await tx.select().from(user).where(eq(user.id, userId)).for("update");
   if (!u) throw new ServiceError("not_found", "User not found.");
-  if (u.status !== "active" || u.passwordHash !== null) throw new ServiceError("forbidden", "A password is already set.");
+  const [cred] = await tx.select({ id: baAccount.id }).from(baAccount).where(and(eq(baAccount.userId, u.id), eq(baAccount.providerId, "credential"), isNotNull(baAccount.password))).limit(1);
+  if (u.status !== "active" || cred) throw new ServiceError("forbidden", "A password is already set.");
   // The same exclusion as findFirstLoginUser (A1), repeated after the row lock: a phone-only session opened before staff roles were assigned or a
   // lecturer record was linked still carries the set_password restriction, and must not store a password on the now-privileged account.
   const [staff] = await tx.select({ id: staffRoleAssignment.id }).from(staffRoleAssignment).where(eq(staffRoleAssignment.userId, u.id)).limit(1);
   const [lec] = await tx.select({ id: lecturer.id }).from(lecturer).where(eq(lecturer.userId, u.id)).limit(1);
   if (staff || lec) throw new ServiceError("forbidden", "This account cannot set a password with a phone number alone.");
-  await tx.update(user).set({ passwordHash: input.passwordHash }).where(eq(user.id, u.id));
-  await writeAudit(tx, { actor: u.id, action: "user.password_set", entityType: "user", entityId: u.id });
+  return u;
 }
 
 /**
@@ -388,7 +405,7 @@ export async function firstLoginStillValidIn(tx: Tx, userId: string, phone: stri
     .select({ id: user.id })
     .from(user)
     .innerJoin(guardian, eq(guardian.userId, user.id))
-    .where(and(eq(user.id, userId), eq(user.phone, phone), eq(user.status, "active"), isNull(user.passwordHash), eq(guardian.portalEnabled, true)))
+    .where(and(eq(user.id, userId), eq(user.phone, phone), eq(user.status, "active"), hasNoPassword(), eq(guardian.portalEnabled, true)))
     .limit(1);
   if (!row) return false;
   const [staff] = await tx.select({ id: staffRoleAssignment.id }).from(staffRoleAssignment).where(eq(staffRoleAssignment.userId, userId)).limit(1);
@@ -472,7 +489,7 @@ export function createAccessControlService(db: Db) {
         const [row] = await tx.update(user).set({ status: input.status }).where(eq(user.id, u.id)).returning();
         // Every status change ends every session: disabling ends them for good, and enabling clears any that survived from before sessions were
         // deleted on disable. Re-enabling must need a new sign-in, never revive an old token.
-        await tx.delete(authSession).where(eq(authSession.userId, u.id));
+        await revokeSessionsIn(tx, u.id);
         await writeAudit(tx, { actor: input.actor, action: input.status === "disabled" ? "user.disable" : "user.enable", entityType: "user", entityId: u.id, before: { status: u.status }, after: { status: input.status }, reason: input.reason });
         return row!;
       });
@@ -516,7 +533,7 @@ export function createAccessControlService(db: Db) {
         .select({ userId: user.id })
         .from(user)
         .innerJoin(guardian, eq(guardian.userId, user.id))
-        .where(and(eq(user.phone, phone), eq(user.status, "active"), isNull(user.passwordHash), eq(guardian.portalEnabled, true)))
+        .where(and(eq(user.phone, phone), eq(user.status, "active"), hasNoPassword(), eq(guardian.portalEnabled, true)))
         .limit(5);
       // Never for staff or lecturers (A1): their accounts must not be enterable with a phone number alone.
       for (const r of rows) {
@@ -527,8 +544,8 @@ export function createAccessControlService(db: Db) {
     },
 
     /** Saves the first password (already hashed by the auth layer). Only works while there is none; later changes go through the auth package. Audited (J3). */
-    async setInitialPassword(input: { userId: string; passwordHash: string }) {
-      return db.transaction((tx) => setInitialPasswordIn(tx, input));
+    async setInitialCredential(input: { userId: string; passwordHash: string }) {
+      return db.transaction((tx) => setInitialCredentialIn(tx, input));
     },
 
     async listAssignments(input: { userId: string }) {

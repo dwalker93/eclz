@@ -356,7 +356,7 @@ export function LecturerExams() {
               </Badge>
               {onlineExamsEnabled ? (
                 <Link
-                  href="/portal/lecturer/questions"
+                  href="/portal/questions"
                   className={buttonVariants({
                     variant: "outline",
                     size: "sm",

@@ -1,9 +1,9 @@
-import { StudentDirectory } from "@/components/students/student-directory"
+import { StudentList } from "@/components/students/student-list"
 
 export const metadata = {
   title: "Students",
 }
 
 export default function StudentsPage() {
-  return <StudentDirectory />
+  return <StudentList />
 }

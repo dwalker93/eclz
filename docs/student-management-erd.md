@@ -264,7 +264,6 @@ erDiagram
         text email UK "login, nullable for young students"
         text username UK "alternative login e.g. student_no"
         text phone
-        text password_hash
         text status "active | disabled"
         timestamptz last_login_at
     }
