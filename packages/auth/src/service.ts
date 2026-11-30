@@ -307,7 +307,7 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
     async confirmMfaEnrollment(input: { token: string; code: string }): Promise<SignedIn> {
       const { session } = await openSession(input.token);
       await hit(db, `code:${session.userId}`, CODE_TRIES, now());
-      const [tf] = await db.select({ verified: baTwoFactor.verified }).from(baTwoFactor).where(eq(baTwoFactor.userId, session.userId));
+      const [tf] = await db.select({ id: baTwoFactor.id, verified: baTwoFactor.verified }).from(baTwoFactor).where(eq(baTwoFactor.userId, session.userId));
       if (!tf || tf.verified) throw new ServiceError("forbidden", "Start the setup first.");
       // Better Auth turns the authenticator on and replaces the session in its own transaction, which we cannot join. So the other sessions are ended first
       // (a session made before the authenticator existed must not be alive when it turns on), and once more afterwards, with the audit row, in one transaction.
@@ -339,7 +339,8 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
           await db
             .transaction(async (tx) => {
               const [u] = await tx.select({ on: user.twoFactorEnabled }).from(user).where(eq(user.id, session.userId));
-              if (u?.on) await tx.update(baTwoFactor).set({ verified: true }).where(eq(baTwoFactor.userId, session.userId));
+              // Only the secret of this attempt: a reset and a new enrolment in the meantime made another row, which this must not mark verified.
+              if (u?.on) await tx.update(baTwoFactor).set({ verified: true }).where(and(eq(baTwoFactor.id, tf.id), eq(baTwoFactor.userId, session.userId)));
             })
             .catch(() => {});
         }
