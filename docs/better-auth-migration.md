@@ -1,6 +1,6 @@
 # Moving sign-in to Better Auth
 
-Status: plan agreed 2026-11-28; steps 1 (compatibility check), 2 (schema) and 3 (sign-in setup) done. The app does not use Better Auth yet. There are no real users or passwords, so nothing has to be converted: the old tables can be dropped at the end.
+Status: done. The API cutover is complete (steps 1 to 5): the app signs in through Better Auth and the old sign-in code and tables are removed. There were no real users or passwords, so nothing was converted. The sections below are the plan and the notes made along the way; they are historical, not pending work. Current behaviour is in `packages/auth/README.md`.
 
 ## What the compatibility check showed (Better Auth 1.7, Drizzle adapter, our real `user` table)
 - It works against our `user` table once the table has `name`, `email_verified`, `image`, `updated_at`, `display_username`, `two_factor_enabled` (all with defaults), plus its own `session`, `account`, `verification` and `two_factor` tables. UUID ids work (`advanced.database.generateId: "uuid"`).
@@ -11,7 +11,7 @@ Status: plan agreed 2026-11-28; steps 1 (compatibility check), 2 (schema) and 3 
 
 ## Design
 - Better Auth owns: credentials (`account.password`), sessions, TOTP and backup codes, password change and reset, lockout after failed codes.
-- We keep: `Principal` and `restriction`, computed from state, not from a flag on the session: no credential `account` row means `set_password`; staff with no verified authenticator means `mfa_setup`; an enrolled user never has a session before the code is verified. The `/api/v1/auth/*` routes keep their shapes, so the login page and every API route type stay as they are.
+- We keep: `Principal` and `restriction`, computed from state, not from a flag on the session: no credential `account` row means `set_password`; staff with no verified authenticator means `mfa_setup`; an enrolled user never has a session before the code is verified. The `/api/v1/auth/*` prefix is kept, but two shapes changed: sign-in for an account with an authenticator returns `{ mfaRequired: true }` (and sets a challenge cookie) instead of a session, finished by `POST /auth/mfa/verify`; and starting MFA enrolment (`POST /auth/mfa/begin`) now requires `{ password }`. Clients must use these.
 - Our code also keeps: identifier lookup (email, username, phone with two possible accounts), the parent first-login checks under the user-row lock (`firstLoginStillValidIn`), our identifier and address rate limits (as before-hooks), audit, disabled users (no new sessions; existing ones revoked).
 - Passwords use Better Auth's own hashing (scrypt, pure JavaScript). That removes the native `@node-rs/argon2` module from the build.
 
@@ -29,7 +29,7 @@ Status: plan agreed 2026-11-28; steps 1 (compatibility check), 2 (schema) and 3 
 - Better Auth types `email` as required, ours is nullable (phone-only parents): it works at runtime; the types need a cast where we create such users.
 
 ## Things the API layer has to do in step 4 (found in step 3)
-- Better Auth's HTTP router is not mounted; the API calls `auth.api`. The cookie is `sms.session_token` (`__Secure-sms.session_token` over https), so the sign-in gate in `apps/admin/src/proxy.ts` must look for either.
+- Better Auth's HTTP router is not mounted; the API calls `auth.api`. Better Auth's own cookie names are `sms.session_token` (`__Secure-sms.session_token` over https), but the Admin API sets its own cookie `sms_session` (holding Better Auth's signed value) and `sms_session_mfa` for the second-step challenge. The sign-in gate in `apps/admin/src/proxy.ts` checks `sms_session`; do not change it to look for the Better Auth names, or valid Admin sessions would be rejected.
 - The visitor's address reaches the limiter in the `x-sms-client-ip` header, which the API layer sets from the connection (the same peer-address and `trustProxy` rules as now) after removing any copy sent by the client.
 - `auth.api` calls made with `asResponse: true` return errors as 4xx responses, not exceptions: map `INVALID_CREDENTIALS` to `invalid_credentials` (401) and `RATE_LIMITED` to `rate_limited` (429).
 

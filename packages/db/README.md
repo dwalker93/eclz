@@ -61,15 +61,15 @@ certificate-signed PDF receipts use `receipt`'s `content_hash`, `signature` and 
 ## Setting up a customer deployment
 
 1. Create the customer's PostgreSQL database and set `DATABASE_URL` in that deployment's environment (never commit it).
-2. `bun run db:migrate` runs the pending migrations, each in its own transaction (`scripts/migrate.ts`, same history table as drizzle). `0000_init` needs the `btree_gist` extension, which the database owner can create. Do not use `drizzle-kit migrate` for a deployment: it puts every pending migration in one transaction (see "Migrations from here on").
+2. `bun run db:migrate` runs the pending migrations, each in its own transaction (`scripts/migrate.ts`, same history table as drizzle). A fresh install applies every pending migration, not only `0000_init`, which is just the baseline. `0000_init` needs the `btree_gist` extension, which the database owner can create. Do not use `drizzle-kit migrate` for a deployment: it puts every pending migration in one transaction (see "Migrations from here on").
 3. `ORG_NAME="..." ORG_TYPE=institution bun run db:seed` creates the one organization, its default branch,
    receipt counter, payment methods (bank transfer is the default), starter permissions, the built-in roles and grades 1 to 13.
-4. Create the first administrator (the seed makes no accounts): from `packages/auth`, `ADMIN_EMAIL=... ADMIN_PASSWORD='...' bun run create-admin`. It refuses when an administrator already exists.
+4. Create the first administrator (the seed makes no accounts): from `packages/auth`, run `bun run create-admin` with `DATABASE_URL` and `ADMIN_EMAIL` set and `ADMIN_PASSWORD` supplied from a hidden prompt (`read -rs ADMIN_PASSWORD; export ADMIN_PASSWORD`) or your secret manager, never typed into the command line (it would stay in shell history). It refuses when an administrator already exists.
 5. Use the app: `import { createDb } from "@workspace/db/client"` for the connection and `@workspace/domain` for the services.
 
 ### Migrations from here on
 
-`drizzle/0000_init.sql` is the whole schema in one migration (tables, constraints, triggers and functions, all validated), generated from the fully migrated database of the design review rounds, so a new database needs nothing else and there are no forward fixes to apply. It starts with `SET check_function_bodies = false` (some functions name a table's row type before the table exists) and resets it at the end. The seed data (institution, branch, grades, permissions, starter roles) is not in it: run `bun run db:seed`.
+`drizzle/0000_init.sql` is the whole schema as of the baseline (later migrations such as `0001_better_auth` and `0002_drop_old_sign_in` add to it; apply all of them). It is one migration (tables, constraints, triggers and functions, all validated), generated from the fully migrated database of the design review rounds, so a new database needs nothing else and there are no forward fixes to apply. It starts with `SET check_function_bodies = false` (some functions name a table's row type before the table exists) and resets it at the end. The seed data (institution, branch, grades, permissions, starter roles) is not in it: run `bun run db:seed`.
 
 Change the schema in `src/schema`, run `bun run db:generate` and commit the new `000N_*.sql` with its snapshot; hand-written SQL for what Drizzle cannot express (constraints, triggers, functions) goes in `drizzle-kit generate --custom` migrations. Rules for those, because the runner applies each migration in its own transaction and skips any migration not newer than the last one applied:
 

@@ -236,6 +236,9 @@ export function createBetterAuth(db: Db, o: BetterAuthOptions) {
     plugins: [
       // Usernames are what our own code stores: case-sensitive, trimmed, any non-blank text up to 200 characters (parent logins are `parent-<phone>`).
       username({
+        // Better Auth's own length check (default 3 to 30) runs before the validator below, so the contract is set on it too.
+        minUsernameLength: 1,
+        maxUsernameLength: 200,
         usernameNormalization: (u) => u.trim(),
         displayUsernameNormalization: false,
         usernameValidator: (u) => u.trim().length > 0 && u.length <= 200,

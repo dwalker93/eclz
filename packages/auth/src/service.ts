@@ -3,6 +3,7 @@ import { authRateLimit, baAccount, baSession, baTwoFactor, baVerification, guard
 import {
   authorizeAnywhere,
   canonicalUuid,
+  endChallengesIn,
   guardianInScope,
   isRootAdmin,
   resolveIdentity,
@@ -42,6 +43,18 @@ const PASSWORD_TRIES = { limit: 10, windowMs: 15 * MINUTE };
 
 /** What a sign-in gives: a session, or, for a user with an authenticator, a challenge that `verifyMfa` turns into a session. */
 export type SignInResult = SignedIn | { mfaRequired: true; challenge: string };
+
+/** An authenticator code as typed: apps show it grouped ("123 456"), so spaces are dropped. */
+const authenticatorCode = (raw: string) => raw.replace(/\s+/g, "");
+
+/**
+ * A recovery code as typed. Better Auth issues them as ten letters and digits with a hyphen in the middle ("ab3Dk-9xQpz") and compares them exactly, so
+ * case matters. What is forgiven is spacing and a missing hyphen: "ab3Dk 9xQpz" and "ab3Dk9xQpz" are read as the code that was shown.
+ */
+const recoveryCode = (raw: string) => {
+  const t = raw.replace(/\s+/g, "");
+  return /^[A-Za-z0-9]{10}$/.test(t) ? `${t.slice(0, 5)}-${t.slice(5)}` : t;
+};
 
 function assertReadyPrincipal(principal: Principal): void {
   if (principal.restriction === "set_password") throw new ServiceError("password_setup_required", "Set a password first.");
@@ -116,7 +129,11 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
     if (!u || !alive || alive.expiresAt <= now()) throw noSession();
     return u;
   }
-  const revokeOthers = (q: Db | Tx, userId: string, keepSessionId: string) => q.delete(baSession).where(and(eq(baSession.userId, userId), ne(baSession.id, keepSessionId)));
+  /** Ends the account's other sessions and its pending second-step challenges: nothing made before a credential change may finish a sign-in after it. */
+  const revokeOthers = async (q: Db | Tx, userId: string, keepSessionId: string) => {
+    await q.delete(baSession).where(and(eq(baSession.userId, userId), ne(baSession.id, keepSessionId)));
+    await endChallengesIn(q, userId);
+  };
   const credentialOf = async (q: Db | Tx, userId: string) => (await q.select().from(baAccount).where(and(eq(baAccount.userId, userId), eq(baAccount.providerId, "credential"))))[0] ?? null;
 
   /** Turns the response of a verified second step into a session. */
@@ -180,8 +197,13 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
       return found.principal;
     },
 
+    /**
+     * Ends the session behind a token. Already gone (or never valid) is fine, so a repeated sign-out succeeds; a failure of the storage is not swallowed, so the
+     * caller does not tell the person they are signed out while the session is still valid.
+     */
     async signOut(token: string): Promise<void> {
-      await auth.api.signOut({ headers: await cookieHeader("session", token) }).catch(() => {});
+      const found = await auth.api.getSession({ headers: await cookieHeader("session", token), query: { disableCookieCache: true } });
+      if (found) await db.delete(baSession).where(eq(baSession.id, found.session.id));
     },
 
     async signOutEverywhere(userId: string): Promise<void> {
@@ -236,6 +258,8 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
       await db.transaction(async (tx) => {
         const [g] = await tx.select({ userId: guardian.userId }).from(guardian).where(eq(guardian.id, input.guardianId));
         if (!g?.userId) throw new ServiceError("not_found", "That parent has no login.");
+        // The same row lock as setPassword, held to the end: the credential cannot be deleted while a first password is being stored, or the reverse.
+        await tx.select({ id: user.id }).from(user).where(eq(user.id, g.userId)).for("update");
         const identity = await resolveIdentity(tx, g.userId);
         if (!identity) throw new ServiceError("not_found", "That parent has no login.");
         if (identity.staffAssignments.length > 0 || identity.lecturerId) throw new ServiceError("forbidden", "This account is also staff or a lecturer; reset it another way.");
@@ -243,6 +267,10 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
         // children. A parent with no student in a branch can only be reset by an all-branches holder.
         if (!(await guardianInScope(tx, input.actor, input.guardianId))) throw new ServiceError("forbidden", "You may not reset this parent: none of their students is in your branches.");
         await tx.delete(baAccount).where(and(eq(baAccount.userId, g.userId), eq(baAccount.providerId, "credential")));
+        // Back to the first-login state, which has no authenticator: an account with one is not open to phone-only entry (and a reset by staff who verified the
+        // parent is the same trust as `resetMfa`).
+        await tx.delete(baTwoFactor).where(eq(baTwoFactor.userId, g.userId));
+        await tx.update(user).set({ twoFactorEnabled: false }).where(eq(user.id, g.userId));
         await revokeSessionsIn(tx, g.userId);
         await writeAudit(tx, { actor: input.actor, action: "user.password_reset", entityType: "user", entityId: g.userId });
       });
@@ -281,7 +309,10 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
       await hit(db, `code:${session.userId}`, CODE_TRIES, now());
       const [tf] = await db.select({ verified: baTwoFactor.verified }).from(baTwoFactor).where(eq(baTwoFactor.userId, session.userId));
       if (!tf || tf.verified) throw new ServiceError("forbidden", "Start the setup first.");
-      const res = (await auth.api.verifyTOTP({ body: { code: input.code }, headers: await cookieHeader("session", input.token), asResponse: true })) as Response;
+      // Better Auth turns the authenticator on and replaces the session in its own transaction, which we cannot join. So the other sessions are ended first
+      // (a session made before the authenticator existed must not be alive when it turns on), and once more afterwards, with the audit row, in one transaction.
+      await db.transaction((tx) => revokeOthers(tx, session.userId, session.id));
+      const res = (await auth.api.verifyTOTP({ body: { code: authenticatorCode(input.code) }, headers: await cookieHeader("session", input.token), asResponse: true })) as Response;
       if (!res.ok) {
         const code = await errorCode(res);
         if (code === "INVALID_CODE") throw new ServiceError("invalid_code", "That code is wrong or expired.");
@@ -290,11 +321,18 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
       const token = await cookieValue(res, "session");
       if (!token) throw new Error("no session was issued");
       const fresh = await signedIn(token);
-      await db.transaction(async (tx) => {
-        await revokeOthers(tx, session.userId, fresh.principal.sessionId);
-        await writeAudit(tx, { actor: session.userId, action: "user.mfa_enabled", entityType: "user", entityId: session.userId });
-        await clear(tx, `code:${session.userId}`);
-      });
+      try {
+        await db.transaction(async (tx) => {
+          await revokeOthers(tx, session.userId, fresh.principal.sessionId);
+          await writeAudit(tx, { actor: session.userId, action: "user.mfa_enabled", entityType: "user", entityId: session.userId });
+          await clear(tx, `code:${session.userId}`);
+        });
+      } catch (e) {
+        // The authenticator is on but the rest did not commit: leave no session open (also this one), so a session made in the gap cannot reach the portal
+        // without the code. The person signs in again, with the code. Best effort: if the storage is down this fails too, and the error below still surfaces.
+        await revokeSessionsIn(db, session.userId).catch(() => {});
+        throw e;
+      }
       return fresh;
     },
 
@@ -304,10 +342,11 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
      */
     async verifyMfa(input: { challenge: string; code: string }): Promise<SignedIn> {
       const headers = await cookieHeader("challenge", input.challenge);
-      const code = input.code.trim();
-      const res = (await (/^\d{6}$/.test(code)
-        ? auth.api.verifyTOTP({ body: { code }, headers, asResponse: true })
-        : auth.api.verifyBackupCode({ body: { code }, headers, asResponse: true }))) as Response;
+      // Six digits, however they are grouped ("123 456"), are an authenticator code; anything else is a recovery code.
+      const totpCode = authenticatorCode(input.code);
+      const res = (await (/^\d{6}$/.test(totpCode)
+        ? auth.api.verifyTOTP({ body: { code: totpCode }, headers, asResponse: true })
+        : auth.api.verifyBackupCode({ body: { code: recoveryCode(input.code) }, headers, asResponse: true }))) as Response;
       if (!res.ok) {
         const err = await errorCode(res);
         if (err === "INVALID_CODE" || err === "INVALID_BACKUP_CODE") throw new ServiceError("invalid_code", "That code is wrong or expired.");

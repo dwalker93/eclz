@@ -20,6 +20,7 @@ import {
   requireModule,
   requirePermission,
   resolveIdentity,
+  revokeSessionsIn,
 } from "../src";
 import { eq, fails } from "./helpers";
 import { createScenarioDb } from "./setup";
@@ -299,6 +300,24 @@ describe("parent first login by phone, then set a password", () => {
     await fails("forbidden", () => acl.setInitialCredential({ userId: u, passwordHash: "hash-2" }));
     eq(Number((await q(`SELECT count(*)::int AS c FROM account WHERE user_id = $1`, [u]))[0]!.c), 1, "still one account row");
     eq(Number((await q(`SELECT count(*)::int AS c FROM audit_log WHERE action = 'user.password_set' AND entity_id = $1`, [u]))[0]!.c), 1, "audited once");
+  });
+
+  test("an account with an authenticator is closed to phone-only first login, in the lookup, the re-check and the password write", async () => {
+    const u = await id(`INSERT INTO "user" (username, phone, two_factor_enabled) VALUES ('parent-94771110071', '94771110071', true)`);
+    await q(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('Enrolled', '94771110071', $1, true)`, [u]);
+    eq(await acl.findFirstLoginUser({ phone: "0771110071" }), null, "lookup");
+    eq(await db.transaction((tx) => firstLoginStillValidIn(tx, u, "94771110071")), false, "re-check");
+    await fails("forbidden", () => acl.setInitialCredential({ userId: u, passwordHash: "x" }));
+    eq(Number((await q(`SELECT count(*)::int AS c FROM account WHERE user_id = $1`, [u]))[0]!.c), 0, "nothing stored");
+  });
+
+  test("ending a user's sessions ends their pending second-step challenges too, and only theirs", async () => {
+    const a = await id(`INSERT INTO "user" (email) VALUES ('chal-a@example.com')`);
+    const b = await id(`INSERT INTO "user" (email) VALUES ('chal-b@example.com')`);
+    const exp = "now() + interval '10 minutes'";
+    await q(`INSERT INTO verification (identifier, value, expires_at) VALUES ('2fa-aaa', $1, ${exp}), ('2fa-attempts-2fa-aaa', '3', ${exp}), ('2fa-bbb', $2, ${exp}), ('2fa-attempts-2fa-bbb', '0', ${exp}), ('other-thing', $1, ${exp})`, [a, b]);
+    await db.transaction((tx) => revokeSessionsIn(tx, a));
+    eq((await q(`SELECT identifier FROM verification WHERE identifier IN ('2fa-aaa','2fa-attempts-2fa-aaa','2fa-bbb','2fa-attempts-2fa-bbb','other-thing') ORDER BY identifier`)).map((r) => r.identifier), ["2fa-attempts-2fa-bbb", "2fa-bbb", "other-thing"]);
   });
 
   test("disabling or re-enabling a user ends their Better Auth sessions too", async () => {
