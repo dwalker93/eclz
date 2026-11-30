@@ -757,6 +757,30 @@ describe("turning the authenticator on", () => {
   });
 });
 
+describe("a failure after the authenticator was turned on", () => {
+  test("the old session is not left open as if verified; the person signs in again with the code", async () => {
+    const u = await staff("flip@example.com");
+    const a = await session("flip@example.com");
+    const begun = await auth.beginMfaEnrollment({ token: a.token, password: GOOD });
+    // Better Auth turns the flag on, then makes the replacement session; refuse that insert for this user once the flag is on.
+    await q(`CREATE FUNCTION no_session_after_flip() RETURNS trigger AS $$ BEGIN IF (SELECT two_factor_enabled FROM "user" WHERE id = NEW.user_id) THEN RAISE EXCEPTION 'session insert refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`);
+    await q(`CREATE TRIGGER no_session_after_flip BEFORE INSERT ON session FOR EACH ROW EXECUTE FUNCTION no_session_after_flip()`);
+    try {
+      let threw = false;
+      await auth.confirmMfaEnrollment({ token: a.token, code: code(begun.secret) }).catch(() => (threw = true));
+      eq(threw, true, "confirmation failed");
+      eq((await q(`SELECT two_factor_enabled FROM "user" WHERE id = $1`, [u]))[0]!.two_factor_enabled, true, "the flag did turn on");
+      await fails("unauthenticated", () => auth.authenticate(a.token));
+      eq(await count(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [u]), 0, "no session left");
+    } finally {
+      await q(`DROP TRIGGER no_session_after_flip ON session`);
+      await q(`DROP FUNCTION no_session_after_flip()`);
+    }
+    const ch = await challenge("flip@example.com");
+    eq((await auth.verifyMfa({ challenge: ch, code: code(begun.secret) })).principal.restriction, null);
+  });
+});
+
 describe("first administrator", async () => {
   // Its own database: the shared one already has a root admin.
   const fresh = await createScenarioDb();

@@ -32,7 +32,7 @@ export async function createFirstAdmin(db: Db, input: { email: string; password:
       if (!u) throw new Error("user insert failed");
       await tx.insert(baAccount).values({ accountId: u.id, providerId: "credential", userId: u.id, password: passwordHash });
       // `assignRole` opens its own transaction, which inside this one is a savepoint of it.
-      await createAccessControlService(tx as unknown as Db).assignRole({ userId: u.id, roleName: "root_admin", actor: u.id });
+      await createAccessControlService(tx).assignRole({ userId: u.id, roleName: "root_admin", actor: u.id });
       return u;
     })
     .catch((err: unknown) => {

@@ -312,28 +312,39 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
       // Better Auth turns the authenticator on and replaces the session in its own transaction, which we cannot join. So the other sessions are ended first
       // (a session made before the authenticator existed must not be alive when it turns on), and once more afterwards, with the audit row, in one transaction.
       await db.transaction((tx) => revokeOthers(tx, session.userId, session.id));
-      const res = (await auth.api.verifyTOTP({ body: { code: authenticatorCode(input.code) }, headers: await cookieHeader("session", input.token), asResponse: true })) as Response;
-      if (!res.ok) {
-        const code = await errorCode(res);
-        if (code === "INVALID_CODE") throw new ServiceError("invalid_code", "That code is wrong or expired.");
-        throw new Error(`enrolment confirmation failed (${res.status} ${code})`);
-      }
-      const token = await cookieValue(res, "session");
-      if (!token) throw new Error("no session was issued");
-      const fresh = await signedIn(token);
       try {
+        const res = (await auth.api.verifyTOTP({ body: { code: authenticatorCode(input.code) }, headers: await cookieHeader("session", input.token), asResponse: true })) as Response;
+        if (!res.ok) {
+          const code = await errorCode(res);
+          if (code === "INVALID_CODE") throw new ServiceError("invalid_code", "That code is wrong or expired.");
+          throw new Error(`enrolment confirmation failed (${res.status} ${code})`);
+        }
+        const token = await cookieValue(res, "session");
+        if (!token) throw new Error("no session was issued");
+        const fresh = await signedIn(token);
         await db.transaction(async (tx) => {
           await revokeOthers(tx, session.userId, fresh.principal.sessionId);
           await writeAudit(tx, { actor: session.userId, action: "user.mfa_enabled", entityType: "user", entityId: session.userId });
           await clear(tx, `code:${session.userId}`);
         });
+        return fresh;
       } catch (e) {
-        // The authenticator is on but the rest did not commit: leave no session open (also this one), so a session made in the gap cannot reach the portal
-        // without the code. The person signs in again, with the code. Best effort: if the storage is down this fails too, and the error below still surfaces.
-        await revokeSessionsIn(db, session.userId).catch(() => {});
+        // A wrong code changed nothing. Any other failure may come after Better Auth turned the authenticator on (it flips the flag, then replaces the session,
+        // as separate steps), when the old session would pass as verified: leave no session open, also this one, so nothing reaches the portal without the
+        // code. The person signs in again, with the code. Best effort: if the storage is down this fails too, and the original error still surfaces.
+        if (!(e instanceof ServiceError && e.code === "invalid_code")) {
+          await revokeSessionsIn(db, session.userId).catch(() => {});
+          // Better Auth marks the secret verified only after the session step; if that never ran, the next sign-in would be refused (its code check requires a
+          // verified secret). The flag being on means it accepted the code, so finish what it did not.
+          await db
+            .transaction(async (tx) => {
+              const [u] = await tx.select({ on: user.twoFactorEnabled }).from(user).where(eq(user.id, session.userId));
+              if (u?.on) await tx.update(baTwoFactor).set({ verified: true }).where(eq(baTwoFactor.userId, session.userId));
+            })
+            .catch(() => {});
+        }
         throw e;
       }
-      return fresh;
     },
 
     /**
