@@ -63,5 +63,8 @@ describe("safeNext", () => {
     const { safeNext } = await import("@/lib/safe-next")
     expect(safeNext("/students?q=a")).toBe("/students?q=a")
     for (const bad of [null, "", "students", "//evil.example", "/\\evil.example", "https://evil.example", "javascript:alert(1)"]) expect(safeNext(bad)).toBe("/")
+    // A tab or line break inside the path (also what an encoded %09 becomes once decoded): browsers drop them, which would turn "/<tab>/evil.example" into "//evil.example".
+    for (const bad of ["/\t/evil.example", decodeURIComponent("/%09/evil.example"), "/\n/evil.example", "/\r/evil.example", "/a\tb", "/\u0000x", "/\u007f"]) expect(safeNext(bad)).toBe("/")
+    expect(safeNext("/students?q=a b&page=2#top")).toBe("/students?q=a b&page=2#top")
   })
 })

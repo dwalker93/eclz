@@ -16,8 +16,9 @@ afterAll(async () => {
 const now = () => new Date("2027-03-10T10:00:00Z");
 await q(`UPDATE organization SET timezone = 'UTC', enabled_modules = '{"parent_portal": true, "content_store": true, "online_exams": true, "commissions": true, "lecturer_portal": true}'::jsonb`);
 // Better Auth checks authenticator codes against the real clock, so codes here are made for `new Date()`.
-const betterAuth = createBetterAuth(db, { secret: "s".repeat(40), baseURL: "https://admin.example.test", secureCookie: false, now });
-const auth = createAuthService(db, betterAuth, { now });
+// Auth runs on the real clock (the other services keep the fixed date above): Better Auth judges session expiry by real time, so a fixed date would expire every session once it passes.
+const betterAuth = createBetterAuth(db, { secret: "s".repeat(40), baseURL: "https://admin.example.test", secureCookie: false });
+const auth = createAuthService(db, betterAuth);
 const authCtx = await betterAuth.$context;
 const acl = createAccessControlService(db);
 const content = createContentService(db, { now });

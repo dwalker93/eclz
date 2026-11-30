@@ -8,7 +8,7 @@ What each table stores, grouped by area. "Phase" is the build phase that added i
 |---|---|
 | `organization` | The one customer this deployment belongs to (solo teacher or institution): name, type (`individual` or `institution`), enabled modules (parent portal, exams, commissions and so on), currency, timezone, default overdue rules, the guardian age limit, and the signing key reference for receipts. Exactly one row. |
 | `branch` | A physical or logical branch of the organization. A solo teacher gets one automatic branch. Branches own classes, bank accounts, invoices and receipt numbering. |
-| `user` | A login account: email, username, phone, password hash, status, last login. Staff, lecturers, students and guardians all log in through a user. |
+| `user` | A login account: email, username, phone, status, last login. The password hash is not here: it is in the `credential` account (`account.password`). Staff, lecturers, students and guardians all log in through a user. |
 | `file` | Any uploaded file (payment slips, receipts, book files, exam images, payout proofs): storage key, type, size, who uploaded it. Other tables point at it. |
 
 ## 2. Roles, permissions and audit (access)

@@ -25,6 +25,7 @@ export function StudentList() {
   const [rows, setRows] = useState<StudentRow[] | null>(null)
   const [hasNext, setHasNext] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
 
   // Wait for a pause in typing before asking the server, and go back to the first page for a new search.
   useEffect(() => {
@@ -51,7 +52,10 @@ export function StudentList() {
         setError(e instanceof ApiError ? e.message : "Could not load the students.")
       })
     return () => controller.abort()
-  }, [search, page])
+  }, [search, page, attempt])
+
+  // Pending only while a request is in flight: after a failure the controls come back, so the person can go to the previous page or try again.
+  const pending = rows === null && error === null
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-6">
@@ -66,9 +70,12 @@ export function StudentList() {
         <Input aria-label="Search students" placeholder="Name, student number or phone" className="pl-8" value={input} onChange={(e) => setInput(e.target.value)} />
       </div>
       {error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
+        <div role="alert" className="flex items-center gap-3 text-sm text-destructive">
+          <p>{error}</p>
+          <Button variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+            Try again
+          </Button>
+        </div>
       )}
       <div className="rounded-lg border">
         <Table>
@@ -113,10 +120,10 @@ export function StudentList() {
       <div className="flex items-center justify-between">
         <span className="text-sm text-muted-foreground">Page {page + 1}</span>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" disabled={page === 0 || rows === null} onClick={() => setPage((p) => p - 1)}>
+          <Button variant="outline" size="sm" disabled={page === 0 || pending} onClick={() => setPage((p) => p - 1)}>
             <ChevronLeftIcon /> Previous
           </Button>
-          <Button variant="outline" size="sm" disabled={!hasNext || rows === null} onClick={() => setPage((p) => p + 1)}>
+          <Button variant="outline" size="sm" disabled={!hasNext || pending || error !== null} onClick={() => setPage((p) => p + 1)}>
             Next <ChevronRightIcon />
           </Button>
         </div>

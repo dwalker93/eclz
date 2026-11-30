@@ -11,7 +11,8 @@ import { createScenarioDb } from "./setup";
 const { db, q, id, close } = await createScenarioDb();
 afterAll(() => close());
 
-let clock = new Date("2027-03-10T10:00:00Z");
+// Starts at the real time: Better Auth reads session expiry against the real clock, so a fixed date would turn every session into an expired one once it passes.
+let clock = new Date();
 const advance = (ms: number) => (clock = new Date(clock.getTime() + ms));
 const MIN = 60_000;
 const HOUR = 3_600_000;
@@ -144,7 +145,7 @@ describe("sessions", () => {
     const s2 = await signIn("plain@example.com");
     if (!s1.ok || !s2.ok) throw new Error("sign-in failed");
     const rows = await q(`SELECT user_id, expires_at FROM session WHERE user_id = ANY($1)`, [[staff, other]]);
-    const at = (u: string) => new Date(String(rows.find((r) => r.user_id === u)!.expires_at)).getTime();
+    const at = (u: string) => new Date(rows.find((r) => r.user_id === u)!.expires_at as string | Date).getTime();
     eq(at(staff) - clock.getTime(), 12 * HOUR, "staff: 12 hours");
     eq(at(other) - clock.getTime(), 30 * 24 * HOUR, "others: 30 days");
   });

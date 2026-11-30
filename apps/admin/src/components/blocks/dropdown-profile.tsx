@@ -1,4 +1,4 @@
-import { Fragment } from "react"
+import { Fragment, useState } from "react"
 import type { ReactElement } from "react"
 
 import {
@@ -26,7 +26,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
-import { api } from "@/lib/api-client"
+import { api, ApiError } from "@/lib/api-client"
 
 type Props = {
   trigger: ReactElement
@@ -64,14 +64,18 @@ const profileMenuSections: { id: string; items: ProfileMenuItem[] }[] = [
   },
 ]
 
-/** Ends the session on the server, then goes to the sign-in page whether or not the call worked (the cookie is cleared by the answer). */
-async function signOut() {
+/**
+ * Ends the session on the server and goes to the sign-in page only once the server confirmed it. If the call failed the session may still be valid
+ * (the cookie is cleared only by a successful answer), so the page stays and the caller shows the error and lets the person try again.
+ */
+async function signOut(): Promise<string | null> {
   try {
     await api("/auth/sign-out", { method: "POST" })
-  } catch {
-    // The page below asks for a sign-in anyway.
+  } catch (e) {
+    return e instanceof ApiError ? e.message : "Could not sign out. Check your connection and try again."
   }
   window.location.assign("/login")
+  return null
 }
 
 const ProfileDropdown = ({
@@ -79,6 +83,7 @@ const ProfileDropdown = ({
   defaultOpen,
   align = "end",
 }: Props) => {
+  const [signOutError, setSignOutError] = useState<string | null>(null)
   return (
     <DropdownMenu defaultOpen={defaultOpen}>
       <DropdownMenuTrigger render={trigger} />
@@ -115,7 +120,9 @@ const ProfileDropdown = ({
                   key={label}
                   variant={variant}
                   className="gap-2 px-4 py-2.5 text-base"
-                  onClick={action === "sign-out" ? signOut : undefined}
+                  // Stay open after a click on Logout, so a failure can be shown here and tried again.
+                  closeOnClick={action === "sign-out" ? false : undefined}
+                  onClick={action === "sign-out" ? async () => setSignOutError(await signOut()) : undefined}
                 >
                   <Icon
                     className={
@@ -130,6 +137,11 @@ const ProfileDropdown = ({
             </DropdownMenuGroup>
           </Fragment>
         ))}
+        {signOutError ? (
+          <p role="alert" className="px-4 py-2 text-sm text-destructive">
+            {signOutError}
+          </p>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   )

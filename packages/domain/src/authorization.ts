@@ -1,7 +1,8 @@
-import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, like, ne, notLike, or, sql } from "drizzle-orm";
 import {
   baAccount,
   baSession,
+  baVerification,
   contentBranch,
   contentItem,
   course,
@@ -301,9 +302,28 @@ export interface Identity {
 /** True while the user has no password: no Better Auth `credential` account with one. The first login by phone is open only while this holds. */
 const hasNoPassword = () => sql`NOT EXISTS (SELECT 1 FROM account WHERE account.user_id = ${user.id} AND account.provider_id = 'credential' AND account.password IS NOT NULL)`;
 
-/** Ends every session of one user. Called with the change that must end them (a status change, a reset, a phone change), in the same transaction. */
+/**
+ * First login by phone alone is open while the account has no password and no authenticator. An account with an authenticator always signs in with its
+ * password and a code: a phone-only session must never be able to end up fully signed in without the second step.
+ */
+const firstLoginOpen = () => and(hasNoPassword(), eq(user.twoFactorEnabled, false));
+
+/**
+ * Ends the second-step challenges that are waiting for one user: a challenge is a `verification` row (`2fa-…`, value = the user id) plus an attempts counter
+ * row. A challenge made before a credential change must not finish a sign-in after it.
+ */
+export async function endChallengesIn(tx: Q, userId: string): Promise<void> {
+  const ended = await tx
+    .delete(baVerification)
+    .where(and(like(baVerification.identifier, "2fa-%"), notLike(baVerification.identifier, "2fa-attempts-%"), eq(baVerification.value, userId)))
+    .returning({ identifier: baVerification.identifier });
+  if (ended.length > 0) await tx.delete(baVerification).where(inArray(baVerification.identifier, ended.map((r) => `2fa-attempts-${r.identifier}`)));
+}
+
+/** Ends every session and pending second-step challenge of one user. Called with the change that must end them (a status change, a reset, a phone change), in the same transaction. */
 export async function revokeSessionsIn(tx: Q, userId: string): Promise<void> {
   await tx.delete(baSession).where(eq(baSession.userId, userId));
+  await endChallengesIn(tx, userId);
 }
 
 /**
@@ -381,6 +401,7 @@ async function lockForFirstPassword(tx: Tx, userId: string) {
   if (!u) throw new ServiceError("not_found", "User not found.");
   const [cred] = await tx.select({ id: baAccount.id }).from(baAccount).where(and(eq(baAccount.userId, u.id), eq(baAccount.providerId, "credential"), isNotNull(baAccount.password))).limit(1);
   if (u.status !== "active" || cred) throw new ServiceError("forbidden", "A password is already set.");
+  if (u.twoFactorEnabled) throw new ServiceError("forbidden", "This account has an authenticator: sign in with the password and the code.");
   // The same exclusion as findFirstLoginUser (A1), repeated after the row lock: a phone-only session opened before staff roles were assigned or a
   // lecturer record was linked still carries the set_password restriction, and must not store a password on the now-privileged account.
   const [staff] = await tx.select({ id: staffRoleAssignment.id }).from(staffRoleAssignment).where(eq(staffRoleAssignment.userId, u.id)).limit(1);
@@ -405,7 +426,7 @@ export async function firstLoginStillValidIn(tx: Tx, userId: string, phone: stri
     .select({ id: user.id })
     .from(user)
     .innerJoin(guardian, eq(guardian.userId, user.id))
-    .where(and(eq(user.id, userId), eq(user.phone, phone), eq(user.status, "active"), hasNoPassword(), eq(guardian.portalEnabled, true)))
+    .where(and(eq(user.id, userId), eq(user.phone, phone), eq(user.status, "active"), firstLoginOpen(), eq(guardian.portalEnabled, true)))
     .limit(1);
   if (!row) return false;
   const [staff] = await tx.select({ id: staffRoleAssignment.id }).from(staffRoleAssignment).where(eq(staffRoleAssignment.userId, userId)).limit(1);
@@ -533,7 +554,7 @@ export function createAccessControlService(db: Db) {
         .select({ userId: user.id })
         .from(user)
         .innerJoin(guardian, eq(guardian.userId, user.id))
-        .where(and(eq(user.phone, phone), eq(user.status, "active"), hasNoPassword(), eq(guardian.portalEnabled, true)))
+        .where(and(eq(user.phone, phone), eq(user.status, "active"), firstLoginOpen(), eq(guardian.portalEnabled, true)))
         .limit(5);
       // Never for staff or lecturers (A1): their accounts must not be enterable with a phone number alone.
       for (const r of rows) {

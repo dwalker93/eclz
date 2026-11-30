@@ -14,7 +14,8 @@ import { createScenarioDb } from "./setup";
 const { db, q, id, close } = await createScenarioDb();
 afterAll(() => close());
 
-let clock = new Date("2027-03-10T10:00:00Z");
+// Starts at the real time: Better Auth judges session expiry by the real clock, so a fixed date would turn every session into an expired one once it passes.
+let clock = new Date();
 const advance = (ms: number) => (clock = new Date(clock.getTime() + ms));
 const MIN = 60_000;
 const HOUR = 3_600_000;
@@ -35,6 +36,22 @@ async function newUser(opts: { email?: string; username?: string; phone?: string
 }
 const count = async (sqlText: string, params: unknown[] = []) => Number((await q(sqlText, params))[0]!.c);
 const code = (secret: string) => totp(secret, new Date());
+/** A six-digit code that no step of the verification window accepts, so a "wrong code" assertion cannot succeed by chance. */
+const wrongCode = (secret: string) => {
+  const t = Date.now();
+  const accepted = new Set([-90, -60, -30, 0, 30, 60, 90].map((s) => totp(secret, new Date(t + s * 1000))));
+  for (let i = 0; ; i++) {
+    const c = String(i).padStart(6, "0");
+    if (!accepted.has(c)) return c;
+  }
+};
+/** The failure must be the injected storage fault (possibly wrapped as the cause of a database error), not some other error. */
+async function refusedBy(fault: string, p: Promise<unknown>) {
+  const e = (await p.then(() => null, (x: unknown) => x ?? new Error("empty rejection"))) as { message?: string; cause?: { message?: string; cause?: { message?: string } } } | null;
+  if (!e) throw new Error("expected the operation to fail");
+  const text = [e.message, e.cause?.message, e.cause?.cause?.message].join(" | ");
+  eq(text.includes(fault), true, `rejected with the injected fault, got: ${text}`);
+}
 
 /** A sign-in that must have given a session. */
 async function session(identifier: string, password = GOOD) {
@@ -201,11 +218,11 @@ describe("staff second step", () => {
     eq(begun.uri.startsWith("otpauth://totp/"), true);
     eq(begun.uri.includes(`secret=${begun.secret}`), true);
     eq(begun.recoveryCodes.length > 0, true);
-    await fails("invalid_code", () => auth.confirmMfaEnrollment({ token: s.token, code: "000000" }));
-
+    await fails("invalid_code", () => auth.confirmMfaEnrollment({ token: s.token, code: wrongCode(begun.secret) }));
     // A second session, made before the authenticator existed, must not survive the enrolment.
     const stale = await session("counselor@example.com");
-    const done = await auth.confirmMfaEnrollment({ token: s.token, code: code(begun.secret) });
+    const first = code(begun.secret);
+    const done = await auth.confirmMfaEnrollment({ token: s.token, code: `${first.slice(0, 3)} ${first.slice(3)}` });
     eq([done.principal.restriction, done.principal.portals.admin], [null, true]);
     auth.requirePortal(done.principal, "admin");
     await fails("forbidden", async () => auth.requirePortal(done.principal, "parent"));
@@ -217,17 +234,24 @@ describe("staff second step", () => {
 
     // Every sign-in is now a challenge first, never a session.
     const ch = await challenge("counselor@example.com");
-    await fails("invalid_code", () => auth.verifyMfa({ challenge: ch, code: "000000" }));
+    await fails("invalid_code", () => auth.verifyMfa({ challenge: ch, code: wrongCode(begun.secret) }));
     const ok = await auth.verifyMfa({ challenge: ch, code: code(begun.secret) });
     eq([ok.principal.restriction, ok.principal.portals.admin], [null, true]);
     await fails("unauthenticated", () => auth.verifyMfa({ challenge: ch, code: code(begun.secret) }));
 
-    // A recovery code finishes a sign-in once, in any case and spelling.
+    // A recovery code finishes a sign-in once. Spacing and a missing hyphen are forgiven; case is not (Better Auth compares exactly).
     const code0 = begun.recoveryCodes[0]!;
     await auth.verifyMfa({ challenge: await challenge("counselor@example.com"), code: code0 });
     await fails("unauthenticated", () => auth.verifyMfa({ challenge: "not-a-challenge", code: code0 }));
     await fails("invalid_code", async () => auth.verifyMfa({ challenge: await challenge("counselor@example.com"), code: code0 }));
     await auth.verifyMfa({ challenge: await challenge("counselor@example.com"), code: begun.recoveryCodes[1]! });
+    const c2 = begun.recoveryCodes[2]!;
+    await auth.verifyMfa({ challenge: await challenge("counselor@example.com"), code: ` ${c2.replace("-", "")} ` });
+    const c3 = begun.recoveryCodes[3]!;
+    await auth.verifyMfa({ challenge: await challenge("counselor@example.com"), code: c3.replace("-", " ") });
+    // The authenticator code may be typed grouped, as apps show it.
+    const grouped = code(begun.secret);
+    await auth.verifyMfa({ challenge: await challenge("counselor@example.com"), code: `${grouped.slice(0, 3)} ${grouped.slice(3)}` });
   });
 
   test("five wrong codes end a challenge, even for the right code afterwards", async () => {
@@ -235,7 +259,7 @@ describe("staff second step", () => {
     const s = await session("tries@example.com");
     const e = await enrol(s);
     const ch = await challenge("tries@example.com");
-    for (let i = 0; i < 5; i++) await fails("invalid_code", () => auth.verifyMfa({ challenge: ch, code: "000000" }));
+    for (let i = 0; i < 5; i++) await fails("invalid_code", () => auth.verifyMfa({ challenge: ch, code: wrongCode(e.secret) }));
     await fails("rate_limited", () => auth.verifyMfa({ challenge: ch, code: code(e.secret) }));
     // A new sign-in gives a new challenge.
     await auth.verifyMfa({ challenge: await challenge("tries@example.com"), code: code(e.secret) });
@@ -367,12 +391,22 @@ describe("changing and resetting passwords", () => {
   test("a session that expires while a password change is running cannot commit it", async () => {
     await newUser({ email: "exp@example.com" });
     const s = await session("exp@example.com");
-    const run = auth.changePassword({ token: s.token, currentPassword: GOOD, newPassword: "a brand new password" });
-    await q(`UPDATE session SET expires_at = now() - interval '1 minute' WHERE id = $1`, [s.principal.sessionId]);
-    await run.then(
-      () => undefined,
-      (e) => eq(e.code === "unauthenticated" || e.code === "invalid_credentials", true),
-    );
+    const u = String((await q(`SELECT id FROM "user" WHERE email = 'exp@example.com'`))[0]!.id);
+    // The session is opened and found valid before the current password is checked; expire it exactly at that check, so it has ended by the time the transaction looks again.
+    const verify = ctx.password.verify;
+    const spy = spyOn(ctx.password, "verify").mockImplementation(async (arg) => {
+      await q(`UPDATE session SET expires_at = now() - interval '1 minute' WHERE id = $1`, [s.principal.sessionId]);
+      return verify(arg);
+    });
+    try {
+      await fails("unauthenticated", () => auth.changePassword({ token: s.token, currentPassword: GOOD, newPassword: "a brand new password" }));
+      eq(spy.mock.calls.length, 1, "the expiry was applied at the password check");
+    } finally {
+      spy.mockRestore();
+    }
+    eq(await count(`SELECT count(*)::int AS c FROM account WHERE user_id = $1 AND password = $2`, [u, goodHash]), 1, "old password kept");
+    eq(await count(`SELECT count(*)::int AS c FROM audit_log WHERE action = 'user.password_changed' AND entity_id = $1`, [u]), 0, "no audit row");
+    await q(`DELETE FROM session WHERE id = $1`, [s.principal.sessionId]); // an expired row nobody met; keep it out of the purge counts below
   });
 
   test("staff with guardians.manage can reset a parent, who then signs in with the phone again", async () => {
@@ -417,6 +451,15 @@ describe("housekeeping", () => {
     await auth.authenticate(keep.token);
   });
 });
+
+const breakDeletes = () =>
+  q(`CREATE FUNCTION no_session_delete() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'session delete refused'; END $$ LANGUAGE plpgsql`).then(() =>
+    q(`CREATE TRIGGER no_session_delete BEFORE DELETE ON session FOR EACH ROW EXECUTE FUNCTION no_session_delete()`),
+  );
+const fixDeletes = async () => {
+  await q(`DROP TRIGGER no_session_delete ON session`);
+  await q(`DROP FUNCTION no_session_delete()`);
+};
 
 describe("numeric usernames and canonical throttling", () => {
   test("a numeric username signs in, even beside a phone account with the same digits", async () => {
@@ -496,24 +539,13 @@ describe("numeric usernames and canonical throttling", () => {
 });
 
 describe("credential changes commit with their side effects", () => {
-  const breakDeletes = () =>
-    q(`CREATE FUNCTION no_session_delete() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'session delete refused'; END $$ LANGUAGE plpgsql`).then(() =>
-      q(`CREATE TRIGGER no_session_delete BEFORE DELETE ON session FOR EACH ROW EXECUTE FUNCTION no_session_delete()`),
-    );
-  const fixDeletes = async () => {
-    await q(`DROP TRIGGER no_session_delete ON session`);
-    await q(`DROP FUNCTION no_session_delete()`);
-  };
-
   test("changePassword: a failed session cleanup rolls back the password and audit row", async () => {
     const u = await newUser({ email: "atomic1@example.com" });
     const a = await session("atomic1@example.com");
     const b = await session("atomic1@example.com");
     await breakDeletes();
     try {
-      let threw = false;
-      await auth.changePassword({ token: a.token, currentPassword: GOOD, newPassword: "a brand new password" }).catch(() => (threw = true));
-      eq(threw, true, "changePassword failed");
+      await refusedBy("session delete refused", auth.changePassword({ token: a.token, currentPassword: GOOD, newPassword: "a brand new password" }));
     } finally {
       await fixDeletes();
     }
@@ -529,9 +561,7 @@ describe("credential changes commit with their side effects", () => {
     const two = await auth.firstLogin({ phone: "0771230102" });
     await breakDeletes();
     try {
-      let threw = false;
-      await auth.setPassword({ token: one.token, newPassword: "my new password 1" }).catch(() => (threw = true));
-      eq(threw, true, "setPassword failed");
+      await refusedBy("session delete refused", auth.setPassword({ token: one.token, newPassword: "my new password 1" }));
     } finally {
       await fixDeletes();
     }
@@ -602,6 +632,155 @@ describe("parent password reset is scoped to branches", () => {
 });
 
 
+describe("username lengths", () => {
+  test("usernames of 1 to 200 characters sign in; longer ones fail like any wrong identifier", async () => {
+    const one = await newUser({ username: "x" });
+    const long = "u".repeat(200);
+    const max = await newUser({ username: long });
+    eq((await session("x")).principal.userId, one, "one character");
+    eq((await session(long)).principal.userId, max, "200 characters");
+    await fails("invalid_credentials", () => auth.signIn({ identifier: "u".repeat(201), password: GOOD }));
+    await fails("invalid_credentials", () => auth.signIn({ identifier: "   ", password: GOOD }));
+  });
+});
+
+describe("signing out", () => {
+  test("is repeatable, accepts a token that was never valid, and ends the session", async () => {
+    await newUser({ email: "out1@example.com" });
+    const s = await session("out1@example.com");
+    await auth.signOut(s.token);
+    await fails("unauthenticated", () => auth.authenticate(s.token));
+    await auth.signOut(s.token); // already gone
+    await auth.signOut("not-a-token");
+    await auth.signOut("");
+  });
+
+  test("a failure of the storage is not swallowed, and the session stays valid", async () => {
+    await newUser({ email: "out2@example.com" });
+    const s = await session("out2@example.com");
+    await breakDeletes();
+    try {
+      await refusedBy("session delete refused", auth.signOut(s.token));
+    } finally {
+      await fixDeletes();
+    }
+    await auth.authenticate(s.token);
+    await auth.signOut(s.token);
+    await fails("unauthenticated", () => auth.authenticate(s.token));
+  });
+});
+
+describe("a password change ends pending second-step challenges", () => {
+  test("a challenge made before the change cannot finish a sign-in; one made after can", async () => {
+    await staff("chal@example.com");
+    const first = await session("chal@example.com");
+    const e = await enrol(first);
+    secrets.set("chal@example.com", { secret: e.secret, recoveryCodes: e.recoveryCodes });
+    const inside = await signInWithCode("chal@example.com");
+    const before = await challenge("chal@example.com");
+    await auth.changePassword({ token: inside.token, currentPassword: GOOD, newPassword: "a brand new password" });
+    await fails("unauthenticated", () => auth.verifyMfa({ challenge: before, code: code(e.secret) }));
+    eq(await count(`SELECT count(*)::int AS c FROM verification WHERE identifier LIKE '2fa-%' AND value = (SELECT id::text FROM "user" WHERE email = 'chal@example.com')`), 0, "no challenge rows left");
+    const after = await challenge("chal@example.com", "a brand new password");
+    eq((await auth.verifyMfa({ challenge: after, code: code(e.secret) })).principal.restriction, null);
+  });
+});
+
+describe("a parent with an authenticator", () => {
+  const mk = async (phone: string) => {
+    const u = await newUser({ username: `parent-${phone}`, phone });
+    await id(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('Enrolled', $1, $2, true)`, [phone, u]);
+    return u;
+  };
+
+  test("phone-only first login is closed to an account that has an authenticator, even without a password", async () => {
+    const u = await mk("94771230301");
+    await q(`DELETE FROM account WHERE user_id = $1`, [u]);
+    await q(`UPDATE "user" SET two_factor_enabled = true WHERE id = $1`, [u]);
+    await fails("invalid_credentials", () => auth.firstLogin({ phone: "0771230301" }));
+  });
+
+  test("a reset returns the account to the first-login state: password and authenticator both go, nothing stays signed in", async () => {
+    const u = await mk("94771230302");
+    const s = await session("0771230302");
+    const e = await enrol(s);
+    const stale = await challenge("0771230302");
+    const g = String((await q(`SELECT id FROM guardian WHERE user_id = $1`, [u]))[0]!.id);
+    await auth.resetParentPassword({ guardianId: g, actor: root });
+    await fails("unauthenticated", () => auth.authenticate(e.session.token));
+    await fails("unauthenticated", () => auth.verifyMfa({ challenge: stale, code: code(e.secret) }));
+    eq(await count(`SELECT count(*)::int AS c FROM two_factor WHERE user_id = $1`, [u]), 0, "authenticator gone");
+    eq((await q(`SELECT two_factor_enabled FROM "user" WHERE id = $1`, [u]))[0]!.two_factor_enabled, false);
+    const again = await auth.firstLogin({ phone: "0771230302" });
+    eq(again.principal.restriction, "set_password");
+    const done = await auth.setPassword({ token: again.token, newPassword: "a brand new password" });
+    eq(done.restriction, null, "ordinary parent again");
+  });
+});
+
+describe("turning the authenticator on", () => {
+  const breakAudit = () =>
+    q(`CREATE FUNCTION no_mfa_audit() RETURNS trigger AS $$ BEGIN IF NEW.action = 'user.mfa_enabled' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`).then(() =>
+      q(`CREATE TRIGGER no_mfa_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION no_mfa_audit()`),
+    );
+  const fixAudit = async () => {
+    await q(`DROP TRIGGER no_mfa_audit ON audit_log`);
+    await q(`DROP FUNCTION no_mfa_audit()`);
+  };
+
+  test("other sessions are already gone when the code is checked, even if the code is wrong", async () => {
+    await staff("pre@example.com");
+    const a = await session("pre@example.com");
+    const stale = await session("pre@example.com");
+    const pb = await auth.beginMfaEnrollment({ token: a.token, password: GOOD });
+    await fails("invalid_code", () => auth.confirmMfaEnrollment({ token: a.token, code: wrongCode(pb.secret) }));
+    await fails("unauthenticated", () => auth.authenticate(stale.token));
+    await auth.authenticate(a.token);
+  });
+
+  test("if the rest of the transition does not commit, no session is left open and the person signs in again with the code", async () => {
+    const u = await staff("gap@example.com");
+    const a = await session("gap@example.com");
+    const begun = await auth.beginMfaEnrollment({ token: a.token, password: GOOD });
+    await breakAudit();
+    try {
+      let threw = false;
+      await auth.confirmMfaEnrollment({ token: a.token, code: code(begun.secret) }).catch(() => (threw = true));
+      eq(threw, true, "confirmation failed");
+    } finally {
+      await fixAudit();
+    }
+    eq(await count(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [u]), 0, "no session left");
+    eq((await q(`SELECT two_factor_enabled FROM "user" WHERE id = $1`, [u]))[0]!.two_factor_enabled, true, "authenticator is on");
+    const ch = await challenge("gap@example.com");
+    eq((await auth.verifyMfa({ challenge: ch, code: code(begun.secret) })).principal.restriction, null);
+  });
+});
+
+describe("a failure after the authenticator was turned on", () => {
+  test("the old session is not left open as if verified; the person signs in again with the code", async () => {
+    const u = await staff("flip@example.com");
+    const a = await session("flip@example.com");
+    const begun = await auth.beginMfaEnrollment({ token: a.token, password: GOOD });
+    // Better Auth turns the flag on, then makes the replacement session; refuse that insert for this user once the flag is on.
+    await q(`CREATE FUNCTION no_session_after_flip() RETURNS trigger AS $$ BEGIN IF (SELECT two_factor_enabled FROM "user" WHERE id = NEW.user_id) THEN RAISE EXCEPTION 'session insert refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`);
+    await q(`CREATE TRIGGER no_session_after_flip BEFORE INSERT ON session FOR EACH ROW EXECUTE FUNCTION no_session_after_flip()`);
+    try {
+      let threw = false;
+      await auth.confirmMfaEnrollment({ token: a.token, code: code(begun.secret) }).catch(() => (threw = true));
+      eq(threw, true, "confirmation failed");
+      eq((await q(`SELECT two_factor_enabled FROM "user" WHERE id = $1`, [u]))[0]!.two_factor_enabled, true, "the flag did turn on");
+      await fails("unauthenticated", () => auth.authenticate(a.token));
+      eq(await count(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [u]), 0, "no session left");
+    } finally {
+      await q(`DROP TRIGGER no_session_after_flip ON session`);
+      await q(`DROP FUNCTION no_session_after_flip()`);
+    }
+    const ch = await challenge("flip@example.com");
+    eq((await auth.verifyMfa({ challenge: ch, code: code(begun.secret) })).principal.restriction, null);
+  });
+});
+
 describe("first administrator", async () => {
   // Its own database: the shared one already has a root admin.
   const fresh = await createScenarioDb();
@@ -622,6 +801,24 @@ describe("first administrator", async () => {
     const before = await fresh.q(`SELECT count(*)::int AS c FROM "user"`);
     await fails("invalid_input", () => createFirstAdmin(fresh.db, { email: "second@example.com", password: "another long password" }));
     eq(await fresh.q(`SELECT count(*)::int AS c FROM "user"`), before, "no second account");
+  });
+
+  test("a failure at any step leaves nothing behind and the same command can be run again", async () => {
+    const own = await createScenarioDb();
+    try {
+      await own.q(`CREATE FUNCTION no_role_audit() RETURNS trigger AS $$ BEGIN IF NEW.action = 'role.assign' THEN RAISE EXCEPTION 'audit refused'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`);
+      await own.q(`CREATE TRIGGER no_role_audit BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION no_role_audit()`);
+      let threw = false;
+      await createFirstAdmin(own.db, { email: "retry@example.com", password: "a long first password" }).catch(() => (threw = true));
+      eq(threw, true, "provisioning failed");
+      eq(await own.q(`SELECT (SELECT count(*) FROM "user")::int AS u, (SELECT count(*) FROM account)::int AS a, (SELECT count(*) FROM staff_role_assignment)::int AS r`), [{ u: 0, a: 0, r: 0 }], "rolled back");
+      await own.q(`DROP TRIGGER no_role_audit ON audit_log`);
+      const made = await createFirstAdmin(own.db, { email: "retry@example.com", password: "a long first password" });
+      eq(await own.q(`SELECT count(*)::int AS c FROM audit_log WHERE action = 'role.assign' AND entity_id IS NOT NULL`), [{ c: 1 }], "role audit committed with it");
+      eq(typeof made.userId, "string");
+    } finally {
+      await own.close();
+    }
   });
 
   test("bad input is refused before anything is written", async () => {

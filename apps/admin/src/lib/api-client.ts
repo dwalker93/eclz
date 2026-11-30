@@ -27,7 +27,11 @@ export async function api<T>(
     if (e instanceof DOMException && e.name === "AbortError") throw e
     throw new ApiError(0, "network", "Could not reach the server. Check your connection and try again.")
   }
-  const data = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null
+  // A body that is not JSON is read as nothing; but an aborted request stays an abort, so the caller (a search that was replaced, a closed page) can tell.
+  const data = (await res.json().catch((e: unknown) => {
+    if (e instanceof DOMException && e.name === "AbortError") throw e
+    return null
+  })) as { error?: { code?: string; message?: string } } | null
   if (!res.ok) {
     // A session that has ended or never existed: back to the sign-in page (the sign-in calls themselves report their own 401).
     if (res.status === 401 && !path.startsWith("/auth/") && typeof window !== "undefined") {

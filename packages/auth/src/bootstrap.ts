@@ -24,24 +24,22 @@ export async function createFirstAdmin(db: Db, input: { email: string; password:
     .limit(1);
   if (existing) throw new ServiceError("invalid_input", "An administrator already exists. Sign in with it, or add the new one from the admin app.");
   const passwordHash = await hashPassword(input.password);
-  // The user and the credential account Better Auth signs in with, together: a user without its password could not sign in and would block a retry.
-  const [created] = await db.transaction(async (tx) => {
-    const [u] = await tx.insert(user).values({ email, name: email, status: "active" }).returning({ id: user.id });
-    await tx.insert(baAccount).values({ accountId: u!.id, providerId: "credential", userId: u!.id, password: passwordHash });
-    return [u];
-  }).catch((err: unknown) => {
-    if ((err as { code?: string; cause?: { code?: string } })?.code === "23505" || (err as { cause?: { code?: string } })?.cause?.code === "23505") {
-      throw new ServiceError("invalid_input", "That email is already used by another account.");
-    }
-    throw err;
-  });
-  if (!created) throw new Error("user insert failed");
-  try {
-    await createAccessControlService(db).assignRole({ userId: created.id, roleName: "root_admin", actor: created.id });
-  } catch (err) {
-    // Leave nothing half made: an account without the role could not do anything and would block a retry with the same email.
-    await db.delete(user).where(eq(user.id, created.id)).catch(() => {});
-    throw err;
-  }
+  // The user, the credential account Better Auth signs in with, the role and its audit row commit together or not at all: an account without its password or
+  // its role could do nothing and would block a retry with the same email, and a crash between the steps must not leave one behind either.
+  const created = await db
+    .transaction(async (tx) => {
+      const [u] = await tx.insert(user).values({ email, name: email, status: "active" }).returning({ id: user.id });
+      if (!u) throw new Error("user insert failed");
+      await tx.insert(baAccount).values({ accountId: u.id, providerId: "credential", userId: u.id, password: passwordHash });
+      // `assignRole` opens its own transaction, which inside this one is a savepoint of it.
+      await createAccessControlService(tx).assignRole({ userId: u.id, roleName: "root_admin", actor: u.id });
+      return u;
+    })
+    .catch((err: unknown) => {
+      if ((err as { code?: string; cause?: { code?: string } })?.code === "23505" || (err as { cause?: { code?: string } })?.cause?.code === "23505") {
+        throw new ServiceError("invalid_input", "That email is already used by another account.");
+      }
+      throw err;
+    });
   return { userId: created.id, email };
 }
