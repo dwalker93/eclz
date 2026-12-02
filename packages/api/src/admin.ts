@@ -162,7 +162,7 @@ export function createAdminRoutes({ db, auth, acl, payments, content, notices, r
     return c.json({ ok: true });
   });
 
-  addStudentRoutes(app, { db, students, enrollment });
+  addStudentRoutes(app, { db, students, enrollment, auth });
   addAttendanceRoutes(app, { db, attendance, students });
   addMoneyRoutes(app, { db, feeExceptions, promotion, payouts });
   addNoticeRoutes(app, { notices });

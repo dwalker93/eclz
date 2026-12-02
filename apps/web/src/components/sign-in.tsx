@@ -1,7 +1,8 @@
 "use client"
 
 import Link from "next/link"
-import { useState, type FormEvent } from "react"
+import { useSearchParams } from "next/navigation"
+import { useEffect, useState, type FormEvent } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
 import { Button, buttonVariants } from "@workspace/ui/components/button"
@@ -18,54 +19,109 @@ import { Label } from "@workspace/ui/components/label"
 import { cn } from "@workspace/ui/lib/utils"
 import {
   ArrowLeftIcon,
-  CheckCheckIcon,
   EyeIcon,
   EyeOffIcon,
   GraduationCapIcon,
-  InfoIcon,
   LogInIcon,
   TriangleAlertIcon,
 } from "lucide-react"
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+import { api, ApiError } from "@/lib/api-client"
+import { afterSignIn } from "@/lib/safe-next"
 
-type FieldErrors = {
-  identifier?: string
-  password?: string
-}
+type Restriction = "set_password" | "mfa_setup" | null
+type Summary = { restriction: Restriction; portals: Record<string, boolean> }
+/** Sign-in gives a session, or (for an account with an authenticator) only a challenge that the code turns into a session. */
+type SignedIn = Summary | { mfaRequired: true }
+type Step = "credentials" | "set_password" | "mfa"
 
 export function SignIn() {
+  const params = useSearchParams()
+  const [step, setStep] = useState<Step>("credentials")
+  // A parent's first sign-in is by phone number alone; after that it is the phone (or username) and the password.
+  const [firstTime, setFirstTime] = useState(false)
   const [identifier, setIdentifier] = useState("")
+  const [phone, setPhone] = useState("")
   const [password, setPassword] = useState("")
+  const [newPassword, setNewPassword] = useState("")
+  const [code, setCode] = useState("")
   const [showPassword, setShowPassword] = useState(false)
-  const [errors, setErrors] = useState<FieldErrors>({})
-  const [confirmed, setConfirmed] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-
-    const nextErrors: FieldErrors = {}
-    const trimmed = identifier.trim()
-
-    if (!trimmed) {
-      nextErrors.identifier = "Enter your email address or username."
-    } else if (trimmed.includes("@") && !EMAIL_PATTERN.test(trimmed)) {
-      nextErrors.identifier = "Enter a valid email address."
+  // Someone who is already signed in has no use for this page (Back from the portal, or a bookmark): send them to their portal. Also when the browser shows
+  // the page from its back/forward cache, where nothing else would run. A restricted session, or one with no portal here, stays on this page.
+  useEffect(() => {
+    let cancelled = false
+    const check = () =>
+      api<Summary>("/auth/me")
+        .then((s) => {
+          const to = s.restriction === null ? afterSignIn(params.get("next"), s.portals) : null
+          if (!cancelled && to) window.location.assign(to)
+        })
+        .catch(() => undefined)
+    void check()
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) void check()
     }
-
-    if (!password) {
-      nextErrors.password = "Enter your password."
+    window.addEventListener("pageshow", onShow)
+    return () => {
+      cancelled = true
+      window.removeEventListener("pageshow", onShow)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
-    setErrors(nextErrors)
-    setConfirmed(Object.keys(nextErrors).length === 0)
+  /** A signed-in session that has nothing left to ask for goes to its portal; one that is restricted goes to the step it needs. */
+  async function proceed(s: Summary) {
+    setCode("")
+    if (s.restriction === "set_password") return setStep("set_password")
+    if (s.restriction === "mfa_setup") {
+      throw new ApiError(0, "mfa_setup", "This account must set up an authenticator app first. Do that in the staff app, then sign in here again.")
+    }
+    const to = afterSignIn(params.get("next"), s.portals)
+    if (!to) {
+      // Signed in, but nothing here is open to this account (staff-only, or the portal is switched off): do not leave a session behind.
+      await api("/auth/sign-out", { method: "POST" }).catch(() => undefined)
+      throw new ApiError(0, "no_portal", "This account has no access to the portal. Staff sign in with the staff app.")
+    }
+    window.location.assign(to)
   }
 
-  function editField(update: () => void) {
-    // Editing after a confirmation clears the local success state so it always
-    // reflects the current input.
-    setConfirmed(false)
-    update()
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    void (async () => {
+      try {
+        if (step === "credentials" && firstTime) {
+          await proceed(await api<Summary>("/auth/first-login", { method: "POST", body: { phone } }))
+        } else if (step === "credentials") {
+          const s = await api<SignedIn>("/auth/sign-in", { method: "POST", body: { identifier: identifier.trim(), password } })
+          setPassword("")
+          if ("mfaRequired" in s) {
+            setStep("mfa")
+            return
+          }
+          await proceed(s)
+        } else if (step === "set_password") {
+          const s = await api<Summary>("/auth/set-password", { method: "POST", body: { newPassword } })
+          setNewPassword("")
+          await proceed(s)
+        } else {
+          await proceed(await api<Summary>("/auth/mfa/verify", { method: "POST", body: { code: code.trim() } }))
+        }
+      } catch (e) {
+        // The code step has no session behind it, only a challenge that lasts ten minutes: when it is gone, start again.
+        if (e instanceof ApiError && e.status === 401 && step === "mfa") {
+          setStep("credentials")
+          setCode("")
+        }
+        setError(e instanceof ApiError ? e.message : "Something went wrong. Try again.")
+      } finally {
+        setBusy(false)
+      }
+    })()
   }
 
   return (
@@ -99,9 +155,6 @@ export function SignIn() {
                 <Badge variant="secondary" className="rounded-full">
                   Public portal
                 </Badge>
-                <Badge variant="outline" className="rounded-full">
-                  Demo only
-                </Badge>
               </div>
               <CardTitle className="text-xl">Sign in</CardTitle>
               <CardDescription>
@@ -112,144 +165,79 @@ export function SignIn() {
             </CardHeader>
 
             <CardContent className="p-5">
-              <form
-                noValidate
-                onSubmit={handleSubmit}
-                className="flex flex-col gap-4"
-              >
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="sign-in-identifier">Email or username</Label>
-                  <Input
-                    id="sign-in-identifier"
-                    name="identifier"
-                    autoComplete="username"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    value={identifier}
-                    onChange={(event) =>
-                      editField(() => setIdentifier(event.target.value))
-                    }
-                    aria-invalid={Boolean(errors.identifier)}
-                    aria-describedby={
-                      errors.identifier ? "sign-in-identifier-error" : undefined
-                    }
-                    placeholder="name@example.com"
-                  />
-                  {errors.identifier ? (
-                    <p
-                      id="sign-in-identifier-error"
-                      className="flex items-center gap-1.5 text-xs text-destructive"
-                    >
-                      <TriangleAlertIcon
-                        className="size-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                      {errors.identifier}
-                    </p>
-                  ) : null}
-                </div>
-
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="sign-in-password">Password</Label>
-                  <div className="relative">
-                    <Input
-                      id="sign-in-password"
-                      name="password"
-                      type={showPassword ? "text" : "password"}
-                      autoComplete="current-password"
-                      value={password}
-                      onChange={(event) =>
-                        editField(() => setPassword(event.target.value))
-                      }
-                      aria-invalid={Boolean(errors.password)}
-                      aria-describedby={
-                        errors.password ? "sign-in-password-error" : undefined
-                      }
-                      placeholder="Your password"
-                      className="pr-9"
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => setShowPassword((current) => !current)}
-                      aria-label={
-                        showPassword ? "Hide password" : "Show password"
-                      }
-                      aria-pressed={showPassword}
-                      className="absolute top-1/2 right-1 -translate-y-1/2"
-                    >
-                      {showPassword ? (
-                        <EyeOffIcon aria-hidden="true" />
-                      ) : (
-                        <EyeIcon aria-hidden="true" />
-                      )}
-                    </Button>
+              <form noValidate onSubmit={submit} className="flex flex-col gap-4">
+                {step === "credentials" && firstTime ? (
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="sign-in-phone">Phone number</Label>
+                    <Input id="sign-in-phone" name="phone" type="tel" autoComplete="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="077 123 4567" required />
+                    <p className="text-xs text-muted-foreground">Use the phone number your institute has for you. You will then choose a password.</p>
                   </div>
-                  {errors.password ? (
-                    <p
-                      id="sign-in-password-error"
-                      className="flex items-center gap-1.5 text-xs text-destructive"
-                    >
-                      <TriangleAlertIcon
-                        className="size-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                      {errors.password}
-                    </p>
-                  ) : null}
-                </div>
+                ) : null}
 
-                {confirmed ? (
-                  <p
-                    role="status"
-                    className="flex items-start gap-2 rounded-lg bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-400"
-                  >
-                    <CheckCheckIcon
-                      className="mt-0.5 size-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      Details checked locally. This is a UI preview — no account
-                      was looked up, no session was created and no portal page
-                      is opened.
-                    </span>
+                {step === "credentials" && !firstTime ? (
+                  <>
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="sign-in-identifier">Email, username or phone</Label>
+                      <Input id="sign-in-identifier" name="identifier" autoComplete="username" autoCapitalize="none" spellCheck={false} value={identifier} onChange={(e) => setIdentifier(e.target.value)} required />
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="sign-in-password">Password</Label>
+                      <div className="relative">
+                        <Input id="sign-in-password" name="password" type={showPassword ? "text" : "password"} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} className="pr-9" required />
+                        <Button type="button" variant="ghost" size="icon-sm" onClick={() => setShowPassword((v) => !v)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} className="absolute top-1/2 right-1 -translate-y-1/2">
+                          {showPassword ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
+                        </Button>
+                      </div>
+                    </div>
+                  </>
+                ) : null}
+
+                {step === "set_password" ? (
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="sign-in-new-password">New password</Label>
+                    <Input id="sign-in-new-password" name="new-password" type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} minLength={10} required />
+                    <p className="text-xs text-muted-foreground">At least 10 characters.</p>
+                  </div>
+                ) : null}
+
+                {step === "mfa" ? (
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="sign-in-code">Code</Label>
+                    <Input id="sign-in-code" name="code" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} required />
+                    <p className="text-xs text-muted-foreground">The 6-digit code from your authenticator app, or a recovery code.</p>
+                  </div>
+                ) : null}
+
+                {error ? (
+                  <p role="alert" className="flex items-start gap-1.5 text-sm text-destructive">
+                    <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                    {error}
                   </p>
                 ) : null}
 
-                <Button type="submit" className="w-full">
+                <Button type="submit" className="w-full" disabled={busy}>
                   <LogInIcon data-icon="inline-start" aria-hidden="true" />
-                  Sign in
+                  {busy ? "Please wait…" : step === "credentials" ? "Sign in" : "Continue"}
                 </Button>
               </form>
             </CardContent>
 
             <CardFooter className="flex flex-wrap items-center justify-between gap-2 border-t px-5 py-4 text-xs text-muted-foreground">
-              <span>
-                Password reset and public sign-up are not part of this preview.
-              </span>
-              <Link
-                href="/"
-                className={cn(buttonVariants({ variant: "link", size: "xs" }))}
-              >
+              {step === "credentials" ? (
+                <Button type="button" variant="link" size="xs" onClick={() => { setFirstTime((v) => !v); setError(null) }}>
+                  {firstTime ? "I already have a password" : "First time here? Parents sign in with a phone number"}
+                </Button>
+              ) : (
+                <Button type="button" variant="link" size="xs" onClick={() => { setStep("credentials"); setError(null); setCode("") }}>
+                  Start again
+                </Button>
+              )}
+              <Link href="/" className={cn(buttonVariants({ variant: "link", size: "xs" }))}>
                 Continue as guest
               </Link>
             </CardFooter>
           </Card>
 
-          <Card className="gap-0 py-0">
-            <CardContent className="flex items-start gap-3 p-4">
-              <InfoIcon
-                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                This page is a visual mock. It does not authenticate anyone,
-                store credentials or create a session, and it never opens a
-                portal page. Please do not enter real credentials.
-              </p>
-            </CardContent>
-          </Card>
         </div>
       </section>
     </main>

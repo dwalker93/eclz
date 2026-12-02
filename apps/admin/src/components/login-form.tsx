@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useSearchParams } from "next/navigation"
 
 import { Button } from "@workspace/ui/components/button"
@@ -32,6 +32,28 @@ export function LoginForm() {
   const [busy, setBusy] = useState(false)
 
   const finish = () => window.location.assign(safeNext(params.get("next")))
+
+  // Someone who is already signed in has no use for this page (Back from the dashboard, or a bookmark): send them on. Checked when the page opens and again
+  // when the browser shows it from its back/forward cache, where nothing else would run. A session that is restricted or not for this app stays here.
+  useEffect(() => {
+    let cancelled = false
+    const check = () =>
+      api<Summary>("/auth/me")
+        .then((s) => {
+          if (!cancelled && s.restriction === null && s.portals.admin) finish()
+        })
+        .catch(() => undefined)
+    void check()
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) void check()
+    }
+    window.addEventListener("pageshow", onShow)
+    return () => {
+      cancelled = true
+      window.removeEventListener("pageshow", onShow)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   /** `currentPassword` is what the account's password is right now: starting the authenticator setup asks for it. */
   async function goTo(restriction: Restriction, currentPassword: string) {

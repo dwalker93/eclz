@@ -63,6 +63,7 @@ export type ServiceErrorCode =
   | "already_handed_over"
   | "forbidden"
   | "last_root_admin"
+  | "student_has_login"
   | "unauthenticated"
   | "invalid_credentials"
   | "rate_limited"

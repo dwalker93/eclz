@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { usePathname, useRouter } from "next/navigation"
+import { usePathname } from "next/navigation"
 import { useEffect, useState } from "react"
 import { useTheme } from "next-themes"
 
@@ -22,8 +22,6 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
@@ -46,6 +44,7 @@ import { cn } from "@workspace/ui/lib/utils"
 import {
   BellIcon,
   GraduationCapIcon,
+  LogOutIcon,
   MoonIcon,
   PresentationIcon,
   SettingsIcon,
@@ -56,6 +55,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
+import { api, ApiError } from "@/lib/api-client"
 import { ParentChildSwitcher } from "@/components/parent-child-switcher"
 import { lecturer } from "@/lib/lecturer-portal-data"
 import { lecturerNav } from "@/lib/lecturer-navigation"
@@ -63,12 +63,8 @@ import { parent, parentChildren } from "@/lib/parent-portal-data"
 import { parentNav } from "@/lib/parent-navigation"
 import { student } from "@/lib/student-portal-data"
 import { studentNav, type PortalNavGroup } from "@/lib/student-navigation"
-import {
-  isPortalRole,
-  PORTAL_ROLE_COOKIE,
-  stripPortalRolePrefix,
-  type PortalRole,
-} from "@/lib/portal-role"
+
+export type PortalRole = "student" | "lecturer" | "parent"
 
 type PortalShellConfig = {
   role: PortalRole
@@ -86,7 +82,7 @@ type PortalShellConfig = {
   notificationsLabel: string
   /** Role-specific My Profile page. */
   profileHref: string
-  /** Shared account settings page; resolves the active role from the cookie. */
+  /** Shared account settings page, carrying the active role. */
   settingsHref: string
   footerCopy: string
 }
@@ -95,7 +91,7 @@ const portalShellConfigs: Record<PortalRole, PortalShellConfig> = {
   student: {
     role: "student",
     roleLabel: "Student portal",
-    homeHref: "/portal",
+    homeHref: "/portal/student",
     nav: studentNav,
     brandIcon: GraduationCapIcon,
     identity: {
@@ -103,17 +99,17 @@ const portalShellConfigs: Record<PortalRole, PortalShellConfig> = {
       initials: student.initials,
       meta: `${student.studentNo} · ${student.grade}`,
     },
-    notificationsHref: "/portal#recent-notifications",
+    notificationsHref: "/portal/student#recent-notifications",
     notificationsLabel: "Go to recent notifications",
-    profileHref: "/portal/profile",
-    settingsHref: "/portal/account/settings",
+    profileHref: "/portal/student/profile",
+    settingsHref: "/portal/account/settings?role=student",
     footerCopy:
       "Dashboard, My Courses, Timetable, Attendance, Learning Materials, Exams & Results, Invoices & Payments, Notices, Messages and My Profile are available. Other portal pages are planned for later steps.",
   },
   lecturer: {
     role: "lecturer",
     roleLabel: "Lecturer portal",
-    homeHref: "/portal",
+    homeHref: "/portal/lecturer",
     nav: lecturerNav,
     brandIcon: PresentationIcon,
     identity: {
@@ -121,17 +117,17 @@ const portalShellConfigs: Record<PortalRole, PortalShellConfig> = {
       initials: lecturer.initials,
       meta: `${lecturer.lecturerNo} · ${lecturer.designation}`,
     },
-    notificationsHref: "/portal#recent-notices",
+    notificationsHref: "/portal/lecturer#recent-notices",
     notificationsLabel: "Go to recent notices",
-    profileHref: "/portal/profile",
-    settingsHref: "/portal/account/settings",
+    profileHref: "/portal/lecturer/profile",
+    settingsHref: "/portal/account/settings?role=lecturer",
     footerCopy:
       "Dashboard, My Courses, Timetable & Sessions, Attendance, Learning Materials, Exams, Question Bank, Results, Notices, Messages, My Earnings and My Profile are available. Other lecturer pages are planned for later steps.",
   },
   parent: {
     role: "parent",
     roleLabel: "Parent portal",
-    homeHref: "/portal",
+    homeHref: "/portal/parent",
     nav: parentNav,
     brandIcon: UsersRoundIcon,
     identity: {
@@ -139,10 +135,10 @@ const portalShellConfigs: Record<PortalRole, PortalShellConfig> = {
       initials: parent.initials,
       meta: `Guardian · ${parentChildren.length} linked children`,
     },
-    notificationsHref: "/portal#latest-notice",
+    notificationsHref: "/portal/parent#latest-notice",
     notificationsLabel: "Go to the latest notice",
-    profileHref: "/portal/profile",
-    settingsHref: "/portal/account/settings",
+    profileHref: "/portal/parent/profile",
+    settingsHref: "/portal/account/settings?role=parent",
     footerCopy:
       "Dashboard, My Children, Courses, Timetable, Attendance, Exams & Results, Invoices & Payments, Receipts, Notices, Messages, Notifications and My Profile are available.",
   },
@@ -150,7 +146,6 @@ const portalShellConfigs: Record<PortalRole, PortalShellConfig> = {
 
 function PortalSidebar({ config }: { config: PortalShellConfig }) {
   const pathname = usePathname()
-  const normalizedPathname = stripPortalRolePrefix(pathname)
   const BrandIcon = config.brandIcon
 
   return (
@@ -183,7 +178,7 @@ function PortalSidebar({ config }: { config: PortalShellConfig }) {
                 <SidebarMenu>
                   {group.items.map((item) => {
                     const Icon = item.icon
-                    const isActive = item.url === normalizedPathname
+                    const isActive = item.url === pathname
                     const content = (
                       <>
                         <Icon aria-hidden="true" />
@@ -235,8 +230,6 @@ function PortalSidebar({ config }: { config: PortalShellConfig }) {
 
 function PortalHeader({ config }: { config: PortalShellConfig }) {
   const pathname = usePathname()
-  const normalizedPathname = stripPortalRolePrefix(pathname)
-  const router = useRouter()
   const { resolvedTheme, setTheme } = useTheme()
   const [mounted, setMounted] = useState(false)
 
@@ -244,26 +237,26 @@ function PortalHeader({ config }: { config: PortalShellConfig }) {
     setMounted(true)
   }, [])
 
+  const [signingOut, setSigningOut] = useState(false)
+  const [signOutError, setSignOutError] = useState<string | null>(null)
+  // Leave only once the server confirmed the session ended; on a failure stay here and say so, so nobody walks away from a shared device still signed in.
+  async function signOut() {
+    setSigningOut(true)
+    setSignOutError(null)
+    try {
+      await api("/auth/sign-out", { method: "POST" })
+      window.location.assign("/sign-in")
+    } catch (e) {
+      setSignOutError(e instanceof ApiError ? e.message : "Could not sign out. Try again.")
+      setSigningOut(false)
+    }
+  }
+
   const isDark = mounted && resolvedTheme === "dark"
   const currentTitle =
     config.nav
       .flatMap((group) => group.items)
-      .find((item) => item.url === normalizedPathname)?.title ??
-    config.roleLabel
-
-  function switchRole(nextRole: PortalRole) {
-    if (nextRole === config.role) return
-
-    // Demo only: remember the choice in a cookie so the proxy renders the
-    // matching role tree on the next request. No session is involved.
-    document.cookie = `${PORTAL_ROLE_COOKIE}=${nextRole}; path=/; max-age=31536000; samesite=lax`
-
-    if (normalizedPathname === "/portal") {
-      router.refresh()
-    } else {
-      router.push("/portal")
-    }
-  }
+      .find((item) => item.url === pathname)?.title ?? config.roleLabel
 
   return (
     <header className="sticky top-0 z-50 border-b bg-card">
@@ -371,30 +364,19 @@ function PortalHeader({ config }: { config: PortalShellConfig }) {
                   Account settings
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
-                <DropdownMenuLabel>Preview as</DropdownMenuLabel>
-                <DropdownMenuRadioGroup
-                  value={config.role}
-                  onValueChange={(value) => {
-                    if (typeof value === "string" && isPortalRole(value)) {
-                      switchRole(value)
-                    }
-                  }}
+                <DropdownMenuItem
+                  closeOnClick={false}
+                  disabled={signingOut}
+                  onClick={() => void signOut()}
                 >
-                  <DropdownMenuRadioItem value="student">
-                    Student portal
-                  </DropdownMenuRadioItem>
-                  <DropdownMenuRadioItem value="lecturer">
-                    Lecturer portal
-                  </DropdownMenuRadioItem>
-                  <DropdownMenuRadioItem value="parent">
-                    Parent portal
-                  </DropdownMenuRadioItem>
-                </DropdownMenuRadioGroup>
-                <DropdownMenuSeparator />
-                <p className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
-                  Local demo session. Role switching is a preview control — no
-                  sign-in or account access is connected.
-                </p>
+                  <LogOutIcon aria-hidden="true" />
+                  {signingOut ? "Signing out…" : "Sign out"}
+                </DropdownMenuItem>
+                {signOutError ? (
+                  <p role="alert" className="px-2 py-1.5 text-xs leading-relaxed text-destructive">
+                    {signOutError}
+                  </p>
+                ) : null}
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>

@@ -626,3 +626,7 @@ These were recorded as judgment calls during the reviews and are accepted for de
 - Skipped: carrying `user.password_hash` into Better Auth before migration 0002 (no accounts exist; confirmed).
 - Not covered by a concurrent test: the reset's user-row lock (PGlite serializes transactions); it joins the real-PostgreSQL concurrency tests still owed.
 - Tests: auth 51, domain 425, api 77, admin 6; nine mutation checks caught.
+
+### Giving an existing student a login
+
+`students.grantLogin` (API: `POST /admin/students/:id/login`, needs `students.update` on the student): creates a `user` with the given email and/or username and links it to a student who has none. Under the student row lock, so one student never gets two logins (`student_has_login`, 409). Refuses taken emails and usernames and the reserved `parent-` prefix, sets no phone number on the user (a student's contact phone may be a parent's, and a phone number signs in as the parent), and writes a `student.grant_login` audit row. The login has no password; staff issue one with `auth.issueStudentPassword` (API: `POST /admin/students/:id/temporary-password`, needs `students.update` on the student): a random temporary password shown once, stored hashed only, ending the account's sessions and pending challenges, under the user-row lock with an audit row `user.temporary_password_issued`. Refused for logins that are also staff, lecturer or parent. A change on first sign-in is not enforced yet (it would need a "must change" marker on the credential).

@@ -32,6 +32,7 @@ const STATUS: Partial<Record<ServiceErrorCode, Status>> = {
   already_handed_over: 409,
   payment_not_pending: 409,
   guardian_linked: 409,
+  student_has_login: 409,
   
   phone_taken: 409,
   rule_overlap: 409,

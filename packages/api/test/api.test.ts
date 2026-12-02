@@ -382,6 +382,21 @@ describe("students, enrolments and invoices", () => {
     eq([edited.status, edited.json.student.schoolName, edited.json.student.status], [200, "Royal College", "suspended"]);
     eq((await call("PATCH", `/admin/students/${sid}`, { body: { status: "gone" }, cookie: k1 })).status, 400);
     eq((await call("PATCH", `/admin/students/${sid}`, { body: { fullName: "No" }, cookie: k2 })).status, 403);
+    // A login for a student registered without one: only for a student the caller may update, once, with a valid and free name.
+    eq((await post(`/admin/students/${sid}/login`, { username: "route.student" }, k2)).status, 403);
+    eq((await post(`/admin/students/${sid}/login`, {}, k1)).status, 400);
+    const granted = await post(`/admin/students/${sid}/login`, { username: "route.student", email: "route.student@example.com" }, k1);
+    eq([granted.status, typeof granted.json.userId], [201, "string"]);
+    eq((await get(`/admin/students/${sid}`, k1)).json.login, { email: "route.student@example.com", username: "route.student", status: "active" });
+    const again = await post(`/admin/students/${sid}/login`, { username: "route.other" }, k1);
+    eq([again.status, again.json.error.code], [409, "student_has_login"]);
+    eq((await post(`/admin/students/${sid}/login`, { username: "route.student" }, await staffCookie(root))).status, 409);
+    // A temporary password for that login: only for staff who manage the student, shown once, and the student can sign in with it.
+    eq((await post(`/admin/students/${sid}/temporary-password`, {}, k2)).status, 403);
+    const temp = await post(`/admin/students/${sid}/temporary-password`, {}, k1);
+    eq([temp.status, /^[a-z2-9]{4}(-[a-z2-9]{4}){2}$/.test(temp.json.password)], [201, true]);
+    const studentIn = await post("/auth/sign-in", { identifier: "route.student", password: temp.json.password });
+    eq(studentIn.status, 200);
   });
 
   test("a record shows only the enrolments of the caller's branches; impossible birth dates are client errors", async () => {
