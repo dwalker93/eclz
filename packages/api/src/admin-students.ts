@@ -1,6 +1,7 @@
 import { course, enrollment, invoice, invoiceItem, STUDENT_STATUSES } from "@workspace/db/schema";
 import { branchScope, isCalendarDay, requirePermission, requireStudent, ServiceError, type Db, type EnrollmentService, type StudentService } from "@workspace/domain";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import type { AuthService } from "@workspace/auth";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { jsonBody } from "./http";
@@ -45,6 +46,8 @@ const updateBody = z.object({
   status: z.enum(STUDENT_STATUSES).optional(),
 });
 
+const loginBody = z.object({ email: z.string().email().max(200).optional(), username: text(60).min(3).optional() });
+
 const enrollBody = z.object({
   studentId: uuid,
   courseId: uuid,
@@ -59,10 +62,11 @@ export interface StudentRouteDeps {
   db: Db;
   students: StudentService;
   enrollment: EnrollmentService;
+  auth: AuthService;
 }
 
 /** Students, enrolments and invoices of the admin portal. Registered on the guarded /admin app. */
-export function addStudentRoutes(app: Hono<Env>, { db, students, enrollment: enrolling }: StudentRouteDeps) {
+export function addStudentRoutes(app: Hono<Env>, { db, students, enrollment: enrolling, auth }: StudentRouteDeps) {
   async function courseBranch(courseId: string): Promise<string> {
     const [c] = await db.select({ branchId: course.branchId }).from(course).where(eq(course.id, courseId));
     if (!c) throw new ServiceError("not_found", "Course not found.");
@@ -99,6 +103,23 @@ export function addStudentRoutes(app: Hono<Env>, { db, students, enrollment: enr
     await requireStudent(db, user, "students.update", id);
     const b = await jsonBody(c, updateBody);
     return c.json({ student: await students.update({ studentId: id, actor: user, ...b }) });
+  });
+
+  // A login (email or username, no password yet) for a student who was registered without one.
+  app.post("/students/:id/login", async (c) => {
+    const user = c.get("principal").userId;
+    const id = uuid.parse(c.req.param("id"));
+    await requireStudent(db, user, "students.update", id);
+    const b = await jsonBody(c, loginBody);
+    const r = await students.grantLogin({ studentId: id, actor: user, ...b });
+    return c.json({ userId: r.userId }, 201);
+  });
+
+  // A temporary password for the student's login, shown once to the staff member (never stored in clear). Ends the student's sessions.
+  app.post("/students/:id/temporary-password", async (c) => {
+    const r = await auth.issueStudentPassword({ studentId: uuid.parse(c.req.param("id")), actor: c.get("principal").userId });
+    c.header("cache-control", "no-store");
+    return c.json({ password: r.password }, 201);
   });
 
   // ---- enrolments (the branch is the course's)

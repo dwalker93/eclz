@@ -1,11 +1,13 @@
+import { randomInt } from "node:crypto";
 import { and, eq, lt, ne } from "drizzle-orm";
-import { authRateLimit, baAccount, baSession, baTwoFactor, baVerification, guardian, user } from "@workspace/db/schema";
+import { authRateLimit, baAccount, baSession, baTwoFactor, baVerification, guardian, student, user } from "@workspace/db/schema";
 import {
   authorizeAnywhere,
   canonicalUuid,
   endChallengesIn,
   guardianInScope,
   isRootAdmin,
+  requireStudent,
   resolveIdentity,
   revokeSessionsIn,
   ServiceError,
@@ -243,7 +245,8 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
         // The password verified above must still be the current one, or two changes could both pass on the old password.
         const cur = await credentialOf(tx, session.userId);
         if (!cur || cur.password !== cred.password) throw bad();
-        await tx.update(baAccount).set({ password: passwordHash, updatedAt: now() }).where(eq(baAccount.id, cur.id));
+        // Real time, not the injected clock: `verifyMfa` compares it with when a challenge was made (by Better Auth, on the real clock).
+        await tx.update(baAccount).set({ password: passwordHash, updatedAt: new Date() }).where(eq(baAccount.id, cur.id));
         await writeAudit(tx, { actor: session.userId, action: "user.password_changed", entityType: "user", entityId: session.userId });
         await revokeOthers(tx, session.userId, session.id);
       });
@@ -274,6 +277,35 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
         await revokeSessionsIn(tx, g.userId);
         await writeAudit(tx, { actor: input.actor, action: "user.password_reset", entityType: "user", entityId: g.userId });
       });
+    },
+
+    /**
+     * Staff give a student a temporary password (a student has no phone-only first login): a random one, returned once for staff to pass on, never stored in
+     * clear. Needs `students.update` on the student. Sets the password if there is none, replaces it if there is, and ends every session and pending second-step
+     * challenge of the account (the authenticator, if the student turned one on, stays: the code is still needed). Under the user-row lock, with its audit row.
+     * The student is expected to change it at once (`changePassword`); that is not enforced.
+     */
+    async issueStudentPassword(input: { studentId: string; actor: string }): Promise<{ userId: string; password: string }> {
+      await requireStudent(db, input.actor, "students.update", input.studentId);
+      const [stu] = await db.select({ userId: student.userId }).from(student).where(eq(student.id, input.studentId));
+      if (!stu?.userId) throw new ServiceError("not_found", "This student has no login. Give them one first.");
+      const userId = stu.userId;
+      const password = temporaryPassword();
+      const hash = await (await ready).password.hash(password);
+      await db.transaction(async (tx) => {
+        const [u] = await tx.select({ status: user.status }).from(user).where(eq(user.id, userId)).for("update");
+        if (!u) throw new ServiceError("not_found", "This student has no login. Give them one first.");
+        if (u.status !== "active") throw new ServiceError("forbidden", "This login is disabled; enable it first.");
+        // The student's own login must not also be staff, a lecturer or a parent: this is not a way to take over another kind of account.
+        const identity = await resolveIdentity(tx, userId);
+        if (!identity || identity.staffAssignments.length > 0 || identity.lecturerId || identity.guardianId) throw new ServiceError("forbidden", "This account is also staff, a lecturer or a parent; reset it another way.");
+        const [cur] = await tx.select({ id: baAccount.id }).from(baAccount).where(and(eq(baAccount.userId, userId), eq(baAccount.providerId, "credential")));
+        if (cur) await tx.update(baAccount).set({ password: hash, updatedAt: new Date() }).where(eq(baAccount.id, cur.id));
+        else await tx.insert(baAccount).values({ accountId: userId, providerId: "credential", userId, password: hash });
+        await revokeSessionsIn(tx, userId);
+        await writeAudit(tx, { actor: input.actor, action: "user.temporary_password_issued", entityType: "user", entityId: userId });
+      });
+      return { userId, password };
     },
 
     // ---- second step (authenticator app)
@@ -354,6 +386,9 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
      */
     async verifyMfa(input: { challenge: string; code: string }): Promise<SignedIn> {
       const headers = await cookieHeader("challenge", input.challenge);
+      // When this challenge was issued, read before Better Auth consumes it: the cookie value is the challenge row's identifier, signed ("<identifier>.<signature>").
+      const identifier = decodeURIComponent(input.challenge).split(".")[0] ?? "";
+      const [issued] = identifier.startsWith("2fa-") ? await db.select({ at: baVerification.createdAt }).from(baVerification).where(eq(baVerification.identifier, identifier)) : [];
       // Six digits, however they are grouped ("123 456"), are an authenticator code; anything else is a recovery code.
       const totpCode = authenticatorCode(input.code);
       const res = (await (/^\d{6}$/.test(totpCode)
@@ -366,7 +401,19 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
         if (err === "INVALID_TWO_FACTOR_COOKIE") throw noSession();
         throw new Error(`second step failed (${res.status} ${err})`);
       }
-      return sessionFrom(res);
+      const out = await sessionFrom(res);
+      // Better Auth consumes the challenge and makes the session as separate steps. A password change or reset that commits in between has already ended the
+      // sessions it knew of, so this one would outlive it. Under the user-row lock (which those changes hold until they commit), refuse a session whose challenge
+      // is older than the account's last credential change, or whose account no longer has a password and an authenticator.
+      const stale = await db.transaction(async (tx) => {
+        const [u] = await tx.select({ on: user.twoFactorEnabled }).from(user).where(eq(user.id, out.principal.userId)).for("update");
+        const cred = await credentialOf(tx, out.principal.userId);
+        const old = !u?.on || !cred?.password || (issued !== undefined && cred.updatedAt.getTime() >= issued.at.getTime());
+        if (old) await tx.delete(baSession).where(eq(baSession.id, out.principal.sessionId));
+        return old;
+      });
+      if (stale) throw noSession();
+      return out;
     },
 
     /**
@@ -408,4 +455,11 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
     },
   };
 }
+/** Twelve random characters in three groups, from letters and digits that are not easily mixed up (no 0/O, 1/l/I), e.g. "k7mq-x4tn-9bwe". */
+function temporaryPassword(): string {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  const pick = () => alphabet[randomInt(alphabet.length)]!;
+  return Array.from({ length: 3 }, () => Array.from({ length: 4 }, pick).join("")).join("-");
+}
+
 export type AuthService = ReturnType<typeof createAuthService>;

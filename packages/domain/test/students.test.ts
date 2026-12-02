@@ -60,6 +60,38 @@ describe("registration rules (B1, B2)", () => {
   });
 });
 
+describe("giving an existing student a login", () => {
+  test("creates the login once, refuses duplicates, bad names and a second login, and is audited", async () => {
+    const r = await students.register({ fullName: "No Login Yet", dateOfBirth: "2000-01-01" });
+    const sid = r.student.id;
+    await fails("invalid_input", () => students.grantLogin({ studentId: sid, actor: root }));
+    await fails("invalid_input", () => students.grantLogin({ studentId: sid, actor: root, email: "not-an-email" }));
+    await fails("invalid_input", () => students.grantLogin({ studentId: sid, actor: root, username: "Parent-94771119997" }));
+    await fails("not_found", () => students.grantLogin({ studentId: "00000000-0000-4000-8000-000000000000", actor: root, username: "ghost" }));
+    const g = await students.grantLogin({ studentId: sid, actor: root, email: " Late@Example.com ", username: "late.student" });
+    eq((await q(`SELECT email, username, phone FROM "user" WHERE id = $1`, [g.userId]))[0], { email: "late@example.com", username: "late.student", phone: null });
+    eq((await q(`SELECT user_id FROM student WHERE id = $1`, [sid]))[0]!.user_id, g.userId);
+    eq((await students.get({ studentId: sid, scope: "all" })).login, { email: "late@example.com", username: "late.student", status: "active" });
+    eq((await students.get({ studentId: (await students.register({ fullName: "Plain", dateOfBirth: "2000-01-01" })).student.id, scope: "all" })).login, null);
+    await fails("student_has_login", () => students.grantLogin({ studentId: sid, actor: root, username: "another.name" }));
+    const other = await students.register({ fullName: "Second", dateOfBirth: "2000-01-01" });
+    await fails("invalid_input", () => students.grantLogin({ studentId: other.student.id, actor: root, username: "late.student" }));
+    await fails("invalid_input", () => students.grantLogin({ studentId: other.student.id, actor: root, email: "LATE@example.com" }));
+    eq((await q(`SELECT user_id FROM student WHERE id = $1`, [other.student.id]))[0]!.user_id, null, "nothing was made for the refused one");
+    eq((await q(`SELECT count(*)::int AS c FROM audit_log WHERE action = 'student.grant_login' AND entity_id = $1`, [sid]))[0]!.c, 1);
+  });
+
+  test("two administrators giving one student a login at the same time: one login", async () => {
+    const r = await students.register({ fullName: "Race Login", dateOfBirth: "2000-01-01" });
+    const results = await Promise.allSettled([
+      students.grantLogin({ studentId: r.student.id, actor: root, username: "race.one" }),
+      students.grantLogin({ studentId: r.student.id, actor: root, username: "race.two" }),
+    ]);
+    eq(results.filter((x) => x.status === "fulfilled").length, 1);
+    eq((await q(`SELECT count(*)::int AS c FROM "user" WHERE username LIKE 'race.%'`))[0]!.c, 1, "one user");
+  });
+});
+
 describe("guardians and logins", () => {
   test("a guardian gets a login record with phone, username and portal access, and is the primary one", async () => {
     const r = await students.register({ fullName: "Nimal", dateOfBirth: "2015-05-01", guardians: [parent({ email: "Kamala@Example.com" })] });

@@ -686,6 +686,99 @@ describe("a password change ends pending second-step challenges", () => {
   });
 });
 
+describe("staff issue a student a temporary password", () => {
+  let kid = 0;
+  async function studentWithLogin(branchId?: string) {
+    const u = await newUser({ email: `stud-tmp${++kid}@example.com`, password: null });
+    const sid = await id(`INSERT INTO student (student_no, full_name, date_of_birth, user_id) VALUES ($1,'Temp Student','2005-01-01',$2)`, [`TMP${kid}`, u]);
+    if (branchId) await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [sid, branchId]);
+    return { u, sid, email: `stud-tmp${kid}@example.com` };
+  }
+
+  test("the student can sign in with it; a new one replaces the old and ends their sessions; it is audited and the actor must manage the student", async () => {
+    const main = String((await q(`SELECT id FROM branch ORDER BY created_at, id LIMIT 1`))[0]!.id);
+    const other = await id(`INSERT INTO branch (organization_id, name) VALUES ((SELECT id FROM organization), 'Temp2')`);
+    const counselor = await newUser();
+    await acl.assignRole({ userId: counselor, roleName: "student_counselor", branchId: main, actor: root });
+    const s = await studentWithLogin(main);
+    await fails("invalid_credentials", () => auth.signIn({ identifier: s.email, password: GOOD }));
+    const first = await auth.issueStudentPassword({ studentId: s.sid, actor: counselor });
+    eq(/^[a-z2-9]{4}(-[a-z2-9]{4}){2}$/.test(first.password), true, "readable random password");
+    const signed = await session(s.email, first.password);
+    eq([signed.principal.restriction, signed.principal.portals.student], [null, true]);
+    const second = await auth.issueStudentPassword({ studentId: s.sid, actor: root });
+    eq(second.password === first.password, false);
+    await fails("unauthenticated", () => auth.authenticate(signed.token));
+    await fails("invalid_credentials", () => auth.signIn({ identifier: s.email, password: first.password }));
+    await session(s.email, second.password);
+    eq(await count(`SELECT count(*)::int AS c FROM account WHERE user_id = $1 AND provider_id = 'credential'`, [s.u]), 1, "one credential account");
+    eq(await count(`SELECT count(*)::int AS c FROM audit_log WHERE action = 'user.temporary_password_issued' AND entity_id = $1`, [s.u]), 2);
+    const stored = String((await q(`SELECT password FROM account WHERE user_id = $1`, [s.u]))[0]!.password);
+    eq(stored.includes(second.password), false, "never stored in clear");
+
+    const away = await studentWithLogin(other);
+    await fails("forbidden", () => auth.issueStudentPassword({ studentId: away.sid, actor: counselor }));
+    eq(await count(`SELECT count(*)::int AS c FROM account WHERE user_id = $1`, [away.u]), 0, "nothing changed");
+    const nobody = await newUser();
+    await fails("forbidden", () => auth.issueStudentPassword({ studentId: s.sid, actor: nobody }));
+  });
+
+  test("refused for a student with no login, a disabled login, or an account that is also a parent or staff", async () => {
+    const noLogin = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('TMPN','No Login','2005-01-01')`);
+    await fails("not_found", () => auth.issueStudentPassword({ studentId: noLogin, actor: root }));
+    const off = await studentWithLogin();
+    await q(`UPDATE "user" SET status = 'disabled' WHERE id = $1`, [off.u]);
+    await fails("forbidden", () => auth.issueStudentPassword({ studentId: off.sid, actor: root }));
+    const both = await studentWithLogin();
+    await id(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('Also Parent', '94771239877', $1, true)`, [both.u]);
+    await fails("forbidden", () => auth.issueStudentPassword({ studentId: both.sid, actor: root }));
+    eq(await count(`SELECT count(*)::int AS c FROM account WHERE user_id = ANY($1)`, [[off.u, both.u]]), 0, "no credential created");
+  });
+
+  test("a student with an authenticator still needs the code after a new password", async () => {
+    const s = await studentWithLogin();
+    const first = await auth.issueStudentPassword({ studentId: s.sid, actor: root });
+    const enrolled = await auth.signIn({ identifier: s.email, password: first.password });
+    if ("mfaRequired" in enrolled) throw new Error("no authenticator yet");
+    const begun = await auth.beginMfaEnrollment({ token: enrolled.token, password: first.password });
+    await auth.confirmMfaEnrollment({ token: enrolled.token, code: code(begun.secret) });
+    const again = await auth.issueStudentPassword({ studentId: s.sid, actor: root });
+    const ch = await challenge(s.email, again.password);
+    eq((await auth.verifyMfa({ challenge: ch, code: code(begun.secret) })).principal.restriction, null);
+  });
+});
+
+describe("a challenge older than a credential change", () => {
+  test("a sign-in finishing just after a password change gets no session, and the owner can sign in again", async () => {
+    await staff("late@example.com");
+    const first = await session("late@example.com");
+    const e = await enrol(first);
+    secrets.set("late@example.com", { secret: e.secret, recoveryCodes: e.recoveryCodes });
+    const inside = await signInWithCode("late@example.com");
+    const old = await challenge("late@example.com");
+    // Better Auth has consumed the challenge and checked the code; the change commits before it makes the session.
+    const make = ctx.internalAdapter.createSession.bind(ctx.internalAdapter);
+    let changed = false;
+    const spy = spyOn(ctx.internalAdapter, "createSession").mockImplementation(async (...args: Parameters<typeof make>) => {
+      if (!changed) {
+        changed = true;
+        await auth.changePassword({ token: inside.token, currentPassword: GOOD, newPassword: "a brand new password" });
+      }
+      return make(...args);
+    });
+    try {
+      await fails("unauthenticated", () => auth.verifyMfa({ challenge: old, code: code(e.secret) }));
+      eq(changed, true, "the change ran between the code check and the session");
+    } finally {
+      spy.mockRestore();
+    }
+    const u = String((await q(`SELECT id FROM "user" WHERE email = 'late@example.com'`))[0]!.id);
+    eq(await count(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [u]), 1, "only the session that made the change is left");
+    const fresh = await challenge("late@example.com", "a brand new password");
+    eq((await auth.verifyMfa({ challenge: fresh, code: code(e.secret) })).principal.restriction, null);
+  });
+});
+
 describe("a parent with an authenticator", () => {
   const mk = async (phone: string) => {
     const u = await newUser({ username: `parent-${phone}`, phone });

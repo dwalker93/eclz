@@ -13,7 +13,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun test --timeout 60000",
-    "create-admin": "bun run scripts/create-admin.ts"
+    "create-admin": "bun run scripts/create-admin.ts",
+    "seed-demo": "bun run scripts/seed-demo-users.ts"
   },
   "dependencies": {
     "@workspace/db": "workspace:*",

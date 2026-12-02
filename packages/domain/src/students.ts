@@ -287,7 +287,9 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
         .innerJoin(course, eq(course.id, enrollment.courseId))
         .where(and(eq(enrollment.studentId, stu.id), input.scope === "all" ? undefined : inArray(course.branchId, input.scope)))
         .orderBy(asc(enrollment.enrolledOn), asc(enrollment.id));
-      return { student: stu, guardians, branches, enrolments };
+      // How the student signs in (not the password, not the user id's other fields): null when they have no login.
+      const [login] = stu.userId ? await db.select({ email: user.email, username: user.username, status: user.status }).from(user).where(eq(user.id, stu.userId)) : [];
+      return { student: stu, guardians, branches, enrolments, login: login ?? null };
     },
 
     /** Edits the basic details. Audited with before and after (J3). Fields left out stay as they are. */
@@ -341,6 +343,37 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
         }
         await writeAudit(tx, { actor: input.actor, action: "student.update", entityType: "student", entityId: old.id, before, after });
         return row!;
+      });
+    },
+
+    /**
+     * Gives an existing student their own login (an email, a username, or both), for a student registered without one. The login has no password: the
+     * person who runs the institute decides how the student gets one. The login carries no phone number (the student's contact phone may be a parent's, and a
+     * phone number signs in as the parent). Refused when the student already has a login, when the email or username is taken, or for the reserved
+     * `parent-` usernames. Runs under the student row lock, so two admins cannot give one student two logins.
+     */
+    async grantLogin(input: { studentId: string; actor: string; email?: string; username?: string }) {
+      const email = input.email?.trim().toLowerCase() || null;
+      const username = input.username?.trim() || null;
+      if (!email && !username) throw new ServiceError("invalid_input", "Give an email or a username for the login.");
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ServiceError("invalid_input", "Enter a valid email address.");
+      if (username?.toLowerCase().startsWith(GUARDIAN_USERNAME_PREFIX)) {
+        throw new ServiceError("invalid_input", `Usernames starting with "${GUARDIAN_USERNAME_PREFIX}" are reserved for parent logins.`);
+      }
+      return db.transaction(async (tx) => {
+        const [stu] = await tx.select().from(student).where(eq(student.id, input.studentId)).for("update");
+        if (!stu) throw new ServiceError("not_found", "Student not found.");
+        if (stu.userId) throw new ServiceError("student_has_login", "This student already has a login.");
+        const [clash] = await tx
+          .select({ id: user.id })
+          .from(user)
+          .where(or(email ? eq(user.email, email) : undefined, username ? eq(user.username, username) : undefined))
+          .limit(1);
+        if (clash) throw new ServiceError("invalid_input", "That email or username is already used.");
+        const [u] = await tx.insert(user).values({ email, username }).returning({ id: user.id });
+        const [row] = await tx.update(student).set({ userId: u!.id }).where(eq(student.id, stu.id)).returning();
+        await writeAudit(tx, { actor: input.actor, action: "student.grant_login", entityType: "student", entityId: stu.id, after: { userId: u!.id, email, username } });
+        return { student: row!, userId: u!.id };
       });
     },
 
