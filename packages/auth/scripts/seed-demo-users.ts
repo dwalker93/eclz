@@ -13,8 +13,8 @@
  *   - Ruwan Silva, username ruwan.silva: an adult student with the demo password.
  */
 import { createDb } from "@workspace/db/client";
-import { baAccount, guardian, role, staffRoleAssignment, student, user } from "@workspace/db/schema";
-import { createStudentService, ServiceError, type Db } from "@workspace/domain";
+import { baAccount, role, staffRoleAssignment, student, user } from "@workspace/db/schema";
+import { createStudentService, findGuardianByPhone, ServiceError, type Db, type Tx } from "@workspace/domain";
 import { hashPassword } from "better-auth/crypto";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { checkPassword } from "../src/password";
@@ -74,13 +74,18 @@ try {
   }
 
   // Logins with a password: Sunil (by his guardian record) and Ruwan (the student's own login). Nimali is left without one on purpose.
-  const [sunil] = await db.select({ userId: guardian.userId }).from(guardian).where(eq(guardian.phone, "94771230002"));
-  if (sunil?.userId) await setPasswordIfNone(sunil.userId);
+  // Sunil is found the way registration finds a guardian (any spelling of the number: `0771230002`, `+94 77 123 0002`, `94771230002` are one), so a database
+  // that already held him in another format still gets the password.
+  const sunil = await db.transaction((tx) => findGuardianByPhone(tx as unknown as Tx, "94771230002"));
   const [ruwan] = await db.select({ userId: student.userId }).from(student).where(eq(student.studentNo, "DEMO-004"));
-  if (ruwan?.userId) await setPasswordIfNone(ruwan.userId);
+  const passwordOf = async (userId: string | null | undefined) => (userId ? ((await setPasswordIfNone(userId)) ? "password = DEMO_PASSWORD" : "existing password retained (DEMO_PASSWORD was not applied)") : "NOT FOUND: no login for this account");
+  const sunilState = await passwordOf(sunil?.userId);
+  const ruwanState = await passwordOf(ruwan?.userId);
 
   const rows = await db.select({ username: user.username, phone: user.phone }).from(user).where(sql`${user.username} IN ('parent-94771230001','parent-94771230002','ruwan.silva')`);
-  console.log(`\nSign in at the public portal (/sign-in):\n  Nimali Perera (parent, no password yet): "First time here?" -> phone 077 123 0001, then choose a password\n  Sunil Fernando (parent): phone 077 123 0002, password = DEMO_PASSWORD\n  Ruwan Silva (student): username ruwan.silva, password = DEMO_PASSWORD\n(${rows.length} of 3 logins found)`);
+  console.log(
+    `\nSign in at the public portal (/sign-in):\n  Nimali Perera (parent, no password yet): "First time here?" -> phone 077 123 0001, then choose a password\n  Sunil Fernando (parent): phone 077 123 0002, ${sunilState}\n  Ruwan Silva (student): username ruwan.silva, ${ruwanState}\n(${rows.length} of 3 logins found)`,
+  );
 } catch (err) {
   if (err instanceof ServiceError) {
     console.error(err.message);

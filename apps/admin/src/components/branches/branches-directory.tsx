@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useMemo, useState } from "react"
 import type { ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
@@ -17,7 +17,6 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
@@ -36,11 +35,9 @@ import {
   EllipsisVerticalIcon,
   InfoIcon,
   LandmarkIcon,
-  LockIcon,
   MapPinIcon,
   PencilIcon,
   PlusIcon,
-  PowerIcon,
   RefreshCwIcon,
   SearchIcon,
   StarIcon,
@@ -51,39 +48,36 @@ import {
   BranchFormDialog,
   type BranchDraft,
 } from "@/components/branches/branch-form-dialog"
-import {
-  branches as branchSeeds,
-  branchHasDependents,
-  getBranchDependents,
-  type BranchRecord,
-} from "@/lib/branches-data"
-import { MOCK_TODAY, formatDisplayDate } from "@/lib/students-data"
+import { useBranches } from "@/hooks/branches/use-branches"
+import { useCreateBranch } from "@/hooks/branches/use-create-branch"
+import { useSetDefaultBranch } from "@/hooks/branches/use-set-default-branch"
+import { useUpdateBranch } from "@/hooks/branches/use-update-branch"
+import type { BranchRow } from "@/hooks/branches/types"
+
+function formatCreated(iso: string) {
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "Asia/Colombo",
+  }).format(new Date(iso))
+}
 
 export function BranchesDirectory() {
-  const [branches, setBranches] = useState<BranchRecord[]>(() =>
-    branchSeeds.map((branch) => ({ ...branch }))
+  const branchesQuery = useBranches()
+  const branches = useMemo(
+    () => branchesQuery.data ?? [],
+    [branchesQuery.data]
   )
+  const createBranch = useCreateBranch()
+  const updateBranch = useUpdateBranch()
+  const setDefaultBranch = useSetDefaultBranch()
   const [search, setSearch] = useState("")
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
 
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [isCreating, setIsCreating] = useState(false)
-  const createCountRef = useRef(0)
-
-  useEffect(() => {
-    if (!isRefreshing) return
-
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Branches refreshed from local mock data. No server request was made."
-      )
-    }, 500)
-
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
 
   const query = search.trim().toLowerCase()
   const filtered = useMemo(() => {
@@ -99,7 +93,6 @@ export function BranchesDirectory() {
   const summary = useMemo(
     () => ({
       total: branches.length,
-      active: branches.filter((branch) => branch.isActive).length,
       defaultName:
         branches.find((branch) => branch.isDefault)?.name ?? "Not set",
       coursePlacements: branches.reduce(
@@ -125,80 +118,33 @@ export function BranchesDirectory() {
     setDialogOpen(true)
   }
 
-  function openEdit(branch: BranchRecord) {
+  function openEdit(branch: BranchRow) {
     setEditingId(branch.id)
     setIsCreating(false)
     setDialogOpen(true)
   }
 
-  function handleSave(draft: BranchDraft, branchId: string | null) {
+  async function handleSave(draft: BranchDraft, branchId: string | null) {
+    const { isDefault, ...fields } = draft
     if (branchId) {
-      setBranches((previous) =>
-        previous.map((branch) => {
-          if (branch.id === branchId) {
-            return { ...branch, ...draft }
-          }
-          return draft.isDefault ? { ...branch, isDefault: false } : branch
-        })
-      )
-      setNotice(
-        `“${draft.name}” updated in this session. Local demo only — nothing was saved.`
-      )
-      setDialogOpen(false)
-      return
+      await updateBranch.mutateAsync({ id: branchId, ...fields })
+      setNotice(`“${draft.name}” updated.`)
+    } else {
+      await createBranch.mutateAsync({ ...fields, isDefault })
+      setNotice(`“${draft.name}” added.`)
     }
-
-    createCountRef.current += 1
-    const newBranch: BranchRecord = {
-      id: `br-new-${createCountRef.current}`,
-      ...draft,
-      studentCount: 0,
-      courseCount: 0,
-      bankAccountCount: 0,
-      createdAt: MOCK_TODAY,
-    }
-
-    setBranches((previous) => [
-      newBranch,
-      ...(draft.isDefault
-        ? previous.map((branch) => ({ ...branch, isDefault: false }))
-        : previous),
-    ])
-    setNotice(
-      `“${draft.name}” added in this session. Local demo only — nothing was saved.`
-    )
     setDialogOpen(false)
   }
 
-  function setDefault(branch: BranchRecord) {
-    setBranches((previous) =>
-      previous.map((item) => ({
-        ...item,
-        isDefault: item.id === branch.id,
-      }))
-    )
-    setNotice(
-      `“${branch.name}” set as the default branch in this session. Nothing was saved.`
-    )
-  }
-
-  function toggleActive(branch: BranchRecord) {
-    if (branch.isDefault && branch.isActive) {
+  async function setDefault(branch: BranchRow) {
+    try {
+      await setDefaultBranch.mutateAsync(branch.id)
+      setNotice(`“${branch.name}” is now the default branch.`)
+    } catch (error) {
       setNotice(
-        "The default branch must stay active. Set another branch as default before deactivating this one."
+        error instanceof Error ? error.message : "Could not set the default."
       )
-      return
     }
-
-    const nextActive = !branch.isActive
-    setBranches((previous) =>
-      previous.map((item) =>
-        item.id === branch.id ? { ...item, isActive: nextActive } : item
-      )
-    )
-    setNotice(
-      `“${branch.name}” ${nextActive ? "reactivated" : "deactivated"} in this session. Existing records keep their branch and nothing was saved.`
-    )
   }
 
   return (
@@ -209,21 +155,20 @@ export function BranchesDirectory() {
             <h1 className="text-2xl font-semibold tracking-tight">Branches</h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
               Directory built from <code>branch</code>. A branch scopes courses,
-              students, invoices, payments, receipts and bank accounts. Nothing
-              on this page is saved.
+              students, invoices, payments, receipts and bank accounts.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
-              onClick={() => setIsRefreshing(true)}
-              disabled={isRefreshing}
+              onClick={() => void branchesQuery.refetch()}
+              disabled={branchesQuery.isFetching}
             >
               <RefreshCwIcon
                 data-icon="inline-start"
-                className={isRefreshing ? "animate-spin" : undefined}
+                className={branchesQuery.isFetching ? "animate-spin" : undefined}
               />
-              {isRefreshing ? "Refreshing" : "Refresh"}
+              {branchesQuery.isFetching ? "Refreshing" : "Refresh"}
             </Button>
             <Button onClick={openCreate}>
               <PlusIcon data-icon="inline-start" />
@@ -260,7 +205,7 @@ export function BranchesDirectory() {
             icon={<MapPinIcon aria-hidden="true" />}
             value={summary.total}
             label="Branches"
-            hint={`${summary.active} active`}
+            hint="In your scope"
           />
           <SummaryCard
             icon={<StarIcon aria-hidden="true" />}
@@ -314,17 +259,38 @@ export function BranchesDirectory() {
             </div>
           </CardHeader>
 
-          {isRefreshing ? (
+          {branchesQuery.isPending ? (
             <BranchesSkeleton />
+          ) : branchesQuery.isError ? (
+            <div
+              role="alert"
+              className="flex flex-col items-center gap-3 px-4 py-16 text-center"
+            >
+              <p className="text-sm font-medium">Could not load branches</p>
+              <p className="max-w-md text-sm text-muted-foreground">
+                {branchesQuery.error.message}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void branchesQuery.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
           ) : filtered.length === 0 ? (
             <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
               <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
                 <MapPinIcon className="size-5" aria-hidden="true" />
               </div>
               <div className="flex flex-col gap-1">
-                <p className="text-sm font-medium">No branches match</p>
+                <p className="text-sm font-medium">
+                  {branches.length === 0 ? "No branches yet" : "No branches match"}
+                </p>
                 <p className="max-w-md text-sm text-muted-foreground">
-                  Try a different name, address or phone number.
+                  {branches.length === 0
+                    ? "Add the first branch, or ask an administrator if you expected to see one."
+                    : "Try a different name, address or phone number."}
                 </p>
               </div>
               <Button
@@ -341,16 +307,16 @@ export function BranchesDirectory() {
               branches={filtered}
               onEdit={openEdit}
               onSetDefault={setDefault}
-              onToggleActive={toggleActive}
             />
           )}
 
           <div className="flex items-start gap-2 border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
             <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>
-              Exactly one branch is the default. A branch that has linked
-              students, courses or bank accounts is deactivated rather than
-              deleted, so its history is preserved.
+              Exactly one branch is the default. A branch is never deleted,
+              because students, courses and bank accounts refer to it. Counts
+              show active students, courses that are not archived and active
+              bank accounts.
             </span>
           </div>
         </Card>
@@ -375,12 +341,10 @@ function BranchesTable({
   branches,
   onEdit,
   onSetDefault,
-  onToggleActive,
 }: {
-  branches: BranchRecord[]
-  onEdit: (branch: BranchRecord) => void
-  onSetDefault: (branch: BranchRecord) => void
-  onToggleActive: (branch: BranchRecord) => void
+  branches: BranchRow[]
+  onEdit: (branch: BranchRow) => void
+  onSetDefault: (branch: BranchRow) => void
 }) {
   return (
     <Table>
@@ -408,14 +372,8 @@ function BranchesTable({
       </TableHeader>
       <TableBody>
         {branches.map((branch) => {
-          const dependents = getBranchDependents(branch)
-          const hasDependents = branchHasDependents(branch)
-
           return (
-            <TableRow
-              key={branch.id}
-              className={branch.isActive ? undefined : "opacity-60"}
-            >
+            <TableRow key={branch.id}>
               <TableCell className="py-3 pl-4 sm:pl-6">
                 <div className="flex flex-col gap-1">
                   <span className="font-medium">{branch.name}</span>
@@ -427,14 +385,6 @@ function BranchesTable({
                       >
                         <StarIcon aria-hidden="true" />
                         Default
-                      </Badge>
-                    ) : null}
-                    {!branch.isActive ? (
-                      <Badge
-                        variant="outline"
-                        className="rounded-full border-border bg-muted text-muted-foreground"
-                      >
-                        Inactive
                       </Badge>
                     ) : null}
                   </div>
@@ -456,7 +406,7 @@ function BranchesTable({
                 {branch.bankAccountCount}
               </TableCell>
               <TableCell className="whitespace-nowrap text-muted-foreground">
-                {formatDisplayDate(branch.createdAt)}
+                {formatCreated(branch.createdAt)}
               </TableCell>
               <TableCell className="pr-4 text-right sm:pr-6">
                 <DropdownMenu>
@@ -479,30 +429,14 @@ function BranchesTable({
                       <DropdownMenuLabel>{branch.name}</DropdownMenuLabel>
                       <DropdownMenuItem onClick={() => onEdit(branch)}>
                         <PencilIcon aria-hidden="true" />
-                        Edit branch (demo)
+                        Edit branch
                       </DropdownMenuItem>
                       <DropdownMenuItem
-                        disabled={branch.isDefault || !branch.isActive}
+                        disabled={branch.isDefault}
                         onClick={() => onSetDefault(branch)}
                       >
                         <StarIcon aria-hidden="true" />
                         Set as default
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        disabled={branch.isDefault && branch.isActive}
-                        onClick={() => onToggleActive(branch)}
-                      >
-                        <PowerIcon aria-hidden="true" />
-                        {branch.isActive ? "Deactivate" : "Reactivate"}
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem disabled>
-                        <LockIcon aria-hidden="true" />
-                        {hasDependents
-                          ? `Delete — has ${dependents
-                              .map((entry) => `${entry.count} ${entry.label}`)
-                              .join(", ")}`
-                          : "Delete branch (none in demo)"}
                       </DropdownMenuItem>
                     </DropdownMenuGroup>
                   </DropdownMenuContent>

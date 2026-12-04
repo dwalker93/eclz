@@ -11,10 +11,23 @@ export function safeNext(next: string | null): string {
   }
 }
 
-/** Where to go after signing in: the page the visitor came from if it is inside the portal, else the home of the first portal the account has, else null. */
-export function afterSignIn(next: string | null, portals: Record<string, boolean>): string | null {
+/**
+ * The requested path if, once the browser has resolved it (`/portal/../admin` is `/admin`, `%2e%2e` is `..`), it is still inside the portal; else null.
+ * The resolved form is returned, with its query string and fragment kept.
+ */
+function portalPath(next: string | null): string | null {
   const wanted = safeNext(next)
-  if (wanted.startsWith("/portal/")) return wanted
-  for (const p of ["parent", "student", "lecturer"] as const) if (portals[p]) return `/portal/${p}`
-  return null
+  if (wanted === "/") return null
+  const u = new URL(wanted, "http://site.invalid")
+  return u.pathname.startsWith("/portal/") ? `${u.pathname}${u.search}${u.hash}` : null
+}
+
+/**
+ * Where to go after signing in: the page the visitor came from if it is inside the portal and the account has a portal here, else the home of the first
+ * portal the account has, else null (staff only, or the portal is switched off).
+ */
+export function afterSignIn(next: string | null, portals: Record<string, boolean>): string | null {
+  const home = (["parent", "student", "lecturer"] as const).find((p) => portals[p])
+  if (!home) return null
+  return portalPath(next) ?? `/portal/${home}`
 }

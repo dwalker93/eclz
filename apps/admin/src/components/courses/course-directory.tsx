@@ -49,43 +49,34 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
-  DownloadIcon,
   EllipsisVerticalIcon,
   EyeIcon,
   GraduationCapIcon,
   InfoIcon,
   LayersIcon,
   MapPinIcon,
-  PlusIcon,
   RefreshCwIcon,
   SearchIcon,
   UsersRoundIcon,
   XIcon,
 } from "lucide-react"
 
-import { CourseCreateDialog } from "@/components/courses/course-create-dialog"
+import { CourseEditDialog } from "@/components/courses/course-edit-dialog"
 import { CourseDetailSheet } from "@/components/courses/course-detail-sheet"
 import { CourseStatusBadge } from "@/components/courses/course-status-badge"
 import { usePagination } from "@/hooks/use-pagination"
+import { useCourses } from "@/hooks/courses/use-courses"
+import { useUpdateCourse } from "@/hooks/courses/use-update-course"
+import type { CourseEdit, CourseRow } from "@/hooks/courses/types"
 import {
-  courseBranchFilterOptions,
   courseDeliveryFilterOptions,
-  courseGradeFilterOptions,
   courseKindLabels,
   courseKindTabs,
-  courseLecturerFilterOptions,
   courseStatusFilterOptions,
-  courseSubjectFilterOptions,
-  courseTermFilterOptions,
-  courses,
   deliveryModeLabels,
-  getCourseEnrollmentCounts,
-  getCourseTermLabel,
   learningModeLabels,
   type CourseKind,
-  type CourseRecord,
 } from "@/lib/courses-data"
-import { formatDisplayDate } from "@/lib/students-data"
 
 const PAGE_SIZE = 8
 
@@ -102,14 +93,54 @@ export function CourseDirectory() {
   const [deliveryFilter, setDeliveryFilter] = useState("all")
   const [statusFilter, setStatusFilter] = useState("all")
   const [page, setPage] = useState(1)
-  const [selectedCourse, setSelectedCourse] = useState<CourseRecord | null>(
-    null
-  )
+  const coursesQuery = useCourses()
+  const courses = useMemo(() => coursesQuery.data ?? [], [coursesQuery.data])
+  const updateCourse = useUpdateCourse()
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detailOpen, setDetailOpen] = useState(false)
-  const [createOpen, setCreateOpen] = useState(false)
-  const [createKind, setCreateKind] = useState<CourseKind>("class")
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
+  const selectedCourse = courses.find((c) => c.id === selectedId) ?? null
+  const editingCourse = courses.find((c) => c.id === editingId) ?? null
+
+  // Filter lists come from the courses the caller can see, so they never offer a branch, subject or teacher that is not there.
+  const courseBranchFilterOptions = useMemo(
+    () => [
+      { value: "all", label: "All branches" },
+      ...uniqueOptions(courses.map((c) => c.branch)),
+    ],
+    [courses]
+  )
+  const courseSubjectFilterOptions = useMemo(
+    () => [
+      { value: "all", label: "All subjects" },
+      ...uniqueOptions(courses.map((c) => c.subject)),
+    ],
+    [courses]
+  )
+  const courseGradeFilterOptions = useMemo(
+    () => [
+      { value: "all", label: "All grades" },
+      ...uniqueOptions(courses.flatMap((c) => c.grades), (a, b) => a.ordinal - b.ordinal),
+    ],
+    [courses]
+  )
+  const courseTermFilterOptions = useMemo(
+    () => [
+      { value: "all", label: "All terms" },
+      ...uniqueOptions(courses.flatMap((c) => (c.term ? [c.term] : []))),
+    ],
+    [courses]
+  )
+  const courseLecturerFilterOptions = useMemo(
+    () => [
+      { value: "all", label: "All teachers" },
+      ...uniqueOptions(
+        courses.flatMap((c) => c.lecturers.map((l) => ({ id: l.id, name: l.fullName })))
+      ),
+    ],
+    [courses]
+  )
 
   useEffect(() => {
     setPage(1)
@@ -125,19 +156,6 @@ export function CourseDirectory() {
     statusFilter,
   ])
 
-  useEffect(() => {
-    if (!isRefreshing) return
-
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Directory refreshed from local mock data. No server request was made."
-      )
-    }, 500)
-
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
-
   const filteredCourses = useMemo(() => {
     const query = search.trim().toLowerCase()
 
@@ -146,26 +164,27 @@ export function CourseDirectory() {
         query.length === 0 ||
         [
           course.name,
-          course.subjectName,
-          course.branchName,
-          course.courseGroupName ?? "",
+          course.subject.name,
+          course.branch.name,
+          course.group?.name ?? "",
           course.batchLabel ?? "",
-          course.termName ?? "",
+          course.term?.name ?? "",
           ...course.lecturers.map((item) => item.fullName),
-          ...course.gradeNames,
+          ...course.grades.map((grade) => grade.name),
         ].some((value) => value.toLowerCase().includes(query))
 
       const matchesKind = kindFilter === "all" || course.kind === kindFilter
       const matchesBranch =
-        branchFilter === "all" || course.branchId === branchFilter
+        branchFilter === "all" || course.branch.id === branchFilter
       const matchesSubject =
-        subjectFilter === "all" || course.subjectId === subjectFilter
+        subjectFilter === "all" || course.subject.id === subjectFilter
       const matchesGrade =
-        gradeFilter === "all" || course.gradeIds.includes(gradeFilter)
-      const matchesTerm = termFilter === "all" || course.termId === termFilter
+        gradeFilter === "all" ||
+        course.grades.some((grade) => grade.id === gradeFilter)
+      const matchesTerm = termFilter === "all" || course.term?.id === termFilter
       const matchesLecturer =
         lecturerFilter === "all" ||
-        course.lecturers.some((item) => item.lecturerId === lecturerFilter)
+        course.lecturers.some((item) => item.id === lecturerFilter)
       const matchesDelivery =
         deliveryFilter === "all" || course.deliveryMode === deliveryFilter
       const matchesStatus =
@@ -184,6 +203,7 @@ export function CourseDirectory() {
       )
     })
   }, [
+    courses,
     search,
     kindFilter,
     branchFilter,
@@ -228,7 +248,7 @@ export function CourseDirectory() {
     (course) => course.status === "active"
   ).length
   const activeEnrollments = courses.reduce(
-    (total, course) => total + getCourseEnrollmentCounts(course.id).active,
+    (total, course) => total + course.activeEnrollments,
     0
   )
 
@@ -244,17 +264,23 @@ export function CourseDirectory() {
     setStatusFilter("all")
   }
 
-  function openCourse(course: CourseRecord) {
-    setSelectedCourse(course)
+  function openCourse(course: CourseRow) {
+    setSelectedId(course.id)
     setDetailOpen(true)
   }
 
-  function openCreate(kind: CourseKind) {
-    setCreateKind(kind)
-    setCreateOpen(true)
+  function openEdit(course: CourseRow) {
+    setEditingId(course.id)
+    setDetailOpen(false)
   }
 
-  async function copyCourseReference(course: CourseRecord) {
+  async function handleSave(input: CourseEdit, courseId: string) {
+    await updateCourse.mutateAsync({ id: courseId, ...input })
+    setNotice(`“${input.name}” updated.`)
+    setEditingId(null)
+  }
+
+  async function copyCourseReference(course: CourseRow) {
     try {
       await navigator.clipboard.writeText(course.id)
       setNotice(`${course.id} copied to the clipboard.`)
@@ -273,29 +299,11 @@ export function CourseDirectory() {
             </h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
               Course and class directory across branches, with grade, teacher,
-              term and fee context. All records on this page are sample data.
+              term context. Creating classes and programs, schedules, fees and
+              teacher shares come with later steps; here you can review a
+              course and change its name, capacity, delivery mode, batch label
+              and status.
             </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={() =>
-                setNotice(
-                  "Export is a placeholder in this UI demo. No file was generated."
-                )
-              }
-            >
-              <DownloadIcon data-icon="inline-start" />
-              Export
-            </Button>
-            <Button variant="outline" onClick={() => openCreate("program")}>
-              <BoxesIcon data-icon="inline-start" />
-              Create program
-            </Button>
-            <Button onClick={() => openCreate("class")}>
-              <PlusIcon data-icon="inline-start" />
-              Create class
-            </Button>
           </div>
         </div>
 
@@ -316,13 +324,13 @@ export function CourseDirectory() {
             icon={<BookOpenIcon aria-hidden="true" />}
             value={activeCount}
             label="Active courses"
-            hint={`${courses.length} total sample courses`}
+            hint={`${courses.length} in your branches`}
           />
           <SummaryCard
             icon={<UsersRoundIcon aria-hidden="true" />}
             value={activeEnrollments}
             label="Active enrollments"
-            hint="Derived from the student mock data"
+            hint="Students currently enrolled"
           />
         </div>
 
@@ -363,14 +371,14 @@ export function CourseDirectory() {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => setIsRefreshing(true)}
-              disabled={isRefreshing}
+              onClick={() => void coursesQuery.refetch()}
+              disabled={coursesQuery.isFetching}
             >
               <RefreshCwIcon
                 data-icon="inline-start"
-                className={isRefreshing ? "animate-spin" : undefined}
+                className={coursesQuery.isFetching ? "animate-spin" : undefined}
               />
-              {isRefreshing ? "Refreshing" : "Refresh"}
+              {coursesQuery.isFetching ? "Refreshing" : "Refresh"}
             </Button>
           </CardHeader>
 
@@ -579,11 +587,30 @@ export function CourseDirectory() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {isRefreshing ? (
+              {coursesQuery.isPending ? (
                 <CourseTableSkeleton />
+              ) : coursesQuery.isError ? (
+                <TableRow>
+                  <TableCell colSpan={10} className="h-48 text-center" role="alert">
+                    <div className="flex flex-col items-center gap-3">
+                      <p className="text-sm font-medium">
+                        Could not load courses
+                      </p>
+                      <p className="text-sm text-muted-foreground">
+                        {coursesQuery.error.message}
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void coursesQuery.refetch()}
+                      >
+                        Try again
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
               ) : visibleCourses.length > 0 ? (
                 visibleCourses.map((course) => {
-                  const counts = getCourseEnrollmentCounts(course.id)
                   const primaryLecturer = course.lecturers.find(
                     (item) => item.isPrimary
                   )
@@ -609,7 +636,7 @@ export function CourseDirectory() {
                               {course.name}
                             </button>
                             <span className="truncate text-xs text-muted-foreground">
-                              {course.courseGroupName ?? "Standalone course"}
+                              {course.group?.name ?? "Standalone course"}
                               {course.batchLabel
                                 ? ` · ${course.batchLabel}`
                                 : ""}
@@ -634,7 +661,7 @@ export function CourseDirectory() {
                         </div>
                       </TableCell>
 
-                      <TableCell>{course.subjectName}</TableCell>
+                      <TableCell>{course.subject.name}</TableCell>
 
                       <TableCell>
                         <div className="flex items-center gap-1.5">
@@ -642,7 +669,7 @@ export function CourseDirectory() {
                             className="size-3.5 text-muted-foreground"
                             aria-hidden="true"
                           />
-                          <span>{course.branchName}</span>
+                          <span>{course.branch.name}</span>
                         </div>
                         <span className="text-xs text-muted-foreground">
                           {deliveryModeLabels[course.deliveryMode]}
@@ -650,15 +677,15 @@ export function CourseDirectory() {
                       </TableCell>
 
                       <TableCell>
-                        {course.gradeNames.length > 0 ? (
+                        {course.grades.length > 0 ? (
                           <div className="flex max-w-[180px] flex-wrap gap-1">
-                            {course.gradeNames.map((gradeName) => (
+                            {course.grades.map((grade) => (
                               <Badge
-                                key={gradeName}
+                                key={grade.id}
                                 variant="outline"
                                 className="rounded-full text-xs"
                               >
-                                {gradeName}
+                                {grade.name}
                               </Badge>
                             ))}
                           </div>
@@ -693,7 +720,7 @@ export function CourseDirectory() {
                       </TableCell>
 
                       <TableCell className="text-muted-foreground">
-                        {getCourseTermLabel(course)}
+                        {course.term?.name ?? "—"}
                       </TableCell>
 
                       <TableCell>
@@ -703,19 +730,12 @@ export function CourseDirectory() {
                             aria-hidden="true"
                           />
                           <span className="tabular-nums">
-                            {counts.active}
+                            {course.activeEnrollments}
                             {course.capacity !== null
                               ? ` / ${course.capacity}`
                               : " / no limit"}
                           </span>
                         </div>
-                        <span className="text-xs text-muted-foreground">
-                          {counts.total === 0
-                            ? "No sample enrollments"
-                            : `${counts.total} total enrollment${
-                                counts.total === 1 ? "" : "s"
-                              }`}
-                        </span>
                       </TableCell>
 
                       <TableCell>
@@ -757,14 +777,10 @@ export function CourseDirectory() {
                               </DropdownMenuItem>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
-                                onClick={() =>
-                                  setNotice(
-                                    `Editing “${course.name}” is a placeholder in this UI demo. No record was changed.`
-                                  )
-                                }
+                                onClick={() => openEdit(course)}
                               >
                                 <BookOpenIcon aria-hidden="true" />
-                                Edit setup (demo)
+                                Edit course
                               </DropdownMenuItem>
                             </DropdownMenuGroup>
                           </DropdownMenuContent>
@@ -891,9 +907,9 @@ export function CourseDirectory() {
           <span>
             Classes are always scheduled and keep an attendance register.
             Self-paced programs have no attendance, and scheduled programs need
-            an intake before enrollment. Fees and dates follow the organization
-            defaults (LKR, Asia/Colombo). This page uses local mock data only;
-            actions do not persist.
+            an intake before enrollment. You see the courses of your own
+            branches. Fees and dates follow the organization defaults (LKR,
+            Asia/Colombo).
           </span>
         </div>
       </div>
@@ -902,16 +918,28 @@ export function CourseDirectory() {
         course={selectedCourse}
         open={detailOpen}
         onOpenChange={setDetailOpen}
+        onEdit={openEdit}
       />
 
-      <CourseCreateDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
-        initialKind={createKind}
-        onCreated={(message) => setNotice(message)}
+      <CourseEditDialog
+        open={editingCourse !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingId(null)
+        }}
+        course={editingCourse}
+        onSave={handleSave}
       />
     </main>
   )
+}
+
+function uniqueOptions<T extends { id: string; name: string }>(
+  items: T[],
+  compare: (a: T, b: T) => number = (a, b) => a.name.localeCompare(b.name)
+) {
+  return [...new Map(items.map((item) => [item.id, item])).values()]
+    .sort(compare)
+    .map((item) => ({ value: item.id, label: item.name }))
 }
 
 function KindChip({

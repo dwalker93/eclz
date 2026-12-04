@@ -31,7 +31,12 @@ let n = 0;
 async function newUser(opts: { email?: string; username?: string; phone?: string; password?: string | null; status?: string } = {}) {
   const email = opts.email ?? (opts.username ? null : `u${++n}@example.com`);
   const userId = await id(`INSERT INTO "user" (email, username, phone, status) VALUES ($1,$2,$3,$4)`, [email, opts.username ?? null, opts.phone ?? null, opts.status ?? "active"]);
-  if (opts.password !== null) await q(`INSERT INTO account (account_id, provider_id, user_id, password) VALUES ($1::text,'credential',$1::uuid,$2)`, [userId, opts.password ? await ctx.password.hash(opts.password) : goodHash]);
+  if (opts.password !== null) {
+    await q(`INSERT INTO account (account_id, provider_id, user_id, password) VALUES ($1::text,'credential',$1::uuid,$2)`, [userId, opts.password ? await ctx.password.hash(opts.password) : goodHash]);
+    // A sign-in refuses a session if the credential changed since the sign-in began, judged in milliseconds. A person never signs in within the millisecond that
+    // their password was set, but a test on an in-memory database can: let the credential be older than the sign-in that follows.
+    await new Promise((r) => setTimeout(r, 3));
+  }
   return userId;
 }
 const count = async (sqlText: string, params: unknown[] = []) => Number((await q(sqlText, params))[0]!.c);
@@ -776,6 +781,57 @@ describe("a challenge older than a credential change", () => {
     eq(await count(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [u]), 1, "only the session that made the change is left");
     const fresh = await challenge("late@example.com", "a brand new password");
     eq((await auth.verifyMfa({ challenge: fresh, code: code(e.secret) })).principal.restriction, null);
+  });
+});
+
+describe("a password sign-in older than a credential change", () => {
+  /** Runs `change` after Better Auth accepted the password and before it makes the session: the instant a reset can slip into. */
+  async function between<T>(change: () => Promise<unknown>, signIn: () => Promise<T>) {
+    const make = ctx.internalAdapter.createSession.bind(ctx.internalAdapter);
+    let changed = false;
+    const spy = spyOn(ctx.internalAdapter, "createSession").mockImplementation(async (...args: Parameters<typeof make>) => {
+      if (!changed) {
+        changed = true;
+        await change();
+      }
+      return make(...args);
+    });
+    try {
+      return await signIn();
+    } finally {
+      spy.mockRestore();
+      eq(changed, true, "the change ran between the password check and the session");
+    }
+  }
+
+  test("a temporary password issued in between: the old password gets no session, the new one signs in", async () => {
+    const u = await newUser({ email: "race-temp@example.com" });
+    const sid = await id(`INSERT INTO student (student_no, full_name, date_of_birth, user_id) VALUES ('RACE1','Race Student','2005-01-01',$1)`, [u]);
+    let fresh = "";
+    await between(
+      async () => (fresh = (await auth.issueStudentPassword({ studentId: sid, actor: root })).password),
+      () => fails("invalid_credentials", () => auth.signIn({ identifier: "race-temp@example.com", password: GOOD })),
+    );
+    eq(await count(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [u]), 0, "no session from the replaced password");
+    eq((await session("race-temp@example.com", fresh)).principal.restriction, null);
+  });
+
+  test("a parent reset in between: no session is left from a password that was cleared", async () => {
+    const pu = await newUser({ username: "parent-94771230077", phone: "94771230077" });
+    const g = await id(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('Racing Parent', '94771230077', $1, true)`, [pu]);
+    await between(
+      () => auth.resetParentPassword({ guardianId: g, actor: root }),
+      () => fails("invalid_credentials", () => auth.signIn({ identifier: "0771230077", password: GOOD })),
+    );
+    eq(await count(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [pu]), 0, "no session");
+    eq((await auth.firstLogin({ phone: "0771230077" })).principal.restriction, "set_password");
+  });
+
+  test("a change that finished before the sign-in began does not get in its way", async () => {
+    const u = await newUser({ email: "race-before@example.com" });
+    await q(`UPDATE account SET updated_at = now() WHERE user_id = $1`, [u]);
+    await new Promise((r) => setTimeout(r, 5));
+    eq((await session("race-before@example.com")).principal.restriction, null);
   });
 });
 

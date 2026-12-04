@@ -31,22 +31,22 @@ const teachingGroup: PortalNavGroup = {
     {
       title: "My Courses",
       icon: BookOpenIcon,
-      url: "/portal/courses",
+      url: "/portal/lecturer/courses",
     },
     {
       title: "Timetable & Sessions",
       icon: CalendarClockIcon,
-      url: "/portal/timetable",
+      url: "/portal/lecturer/timetable",
     },
     {
       title: "Attendance",
       icon: ClipboardCheckIcon,
-      url: "/portal/attendance",
+      url: "/portal/lecturer/attendance",
     },
     {
       title: "Learning Materials",
       icon: FolderOpenIcon,
-      url: "/portal/materials",
+      url: "/portal/lecturer/materials",
     },
   ],
 }
@@ -57,13 +57,13 @@ const assessmentGroup: PortalNavGroup = {
     {
       title: "Exams",
       icon: FileCheck2Icon,
-      url: "/portal/exams",
+      url: "/portal/lecturer/exams",
     },
     lecturerModules.onlineExams
       ? {
           title: "Question Bank",
           icon: ListChecksIcon,
-          url: "/portal/questions",
+          url: "/portal/lecturer/questions",
         }
       : {
           title: "Question Bank",
@@ -73,7 +73,7 @@ const assessmentGroup: PortalNavGroup = {
     {
       title: "Results",
       icon: AwardIcon,
-      url: "/portal/results",
+      url: "/portal/lecturer/results",
     },
   ],
 }
@@ -84,14 +84,14 @@ const accountGroup: PortalNavGroup = {
     {
       title: "My Profile",
       icon: UserRoundIcon,
-      url: "/portal/profile",
+      url: "/portal/lecturer/profile",
     },
   ],
 }
 
 export const lecturerNav: PortalNavGroup[] = [
   {
-    items: [{ title: "Dashboard", icon: HouseIcon, url: "/portal" }],
+    items: [{ title: "Dashboard", icon: HouseIcon, url: "/portal/lecturer" }],
   },
   teachingGroup,
   assessmentGroup,
@@ -101,12 +101,12 @@ export const lecturerNav: PortalNavGroup[] = [
       {
         title: "Notices",
         icon: MegaphoneIcon,
-        url: "/portal/notices",
+        url: "/portal/lecturer/notices",
       },
       {
         title: "Messages",
         icon: MessagesSquareIcon,
-        url: "/portal/messages",
+        url: "/portal/lecturer/messages",
       },
       { title: "Notifications", icon: BellIcon, disabled: true },
     ],
@@ -119,7 +119,7 @@ export const lecturerNav: PortalNavGroup[] = [
             {
               title: "My Earnings",
               icon: HandCoinsIcon,
-              url: "/portal/earnings",
+              url: "/portal/lecturer/earnings",
             },
           ],
         } satisfies PortalNavGroup,

@@ -1,7 +1,6 @@
 "use client"
 
 import { useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
@@ -12,14 +11,11 @@ import { Skeleton } from "@workspace/ui/components/skeleton"
 import { CheckIcon, CopyIcon, KeyRoundIcon, UserPlusIcon } from "lucide-react"
 
 import { StudentStatusBadge } from "@/components/students/student-status-badge"
-import { api, ApiError } from "@/lib/api-client"
-import type { StudentStatus } from "@/lib/students-data"
-
-type Detail = {
-  student: { id: string; studentNo: string; fullName: string; status: StudentStatus; dateOfBirth: string | null; userId: string | null }
-  guardians: { id: string; fullName: string; phone: string | null; relationship: string | null; isPrimary: boolean }[]
-  login: { email: string | null; username: string | null; status: string } | null
-}
+import { useGrantStudentLogin } from "@/hooks/students/use-grant-student-login"
+import { useIssueStudentPassword } from "@/hooks/students/use-issue-student-password"
+import { useStudent } from "@/hooks/students/use-student"
+import type { StudentDetail } from "@/hooks/students/types"
+import { ApiError } from "@/lib/api-client"
 
 const message = (e: unknown) => (e instanceof ApiError ? e.message : "Something went wrong. Try again.")
 
@@ -33,7 +29,7 @@ export function StudentSheet({ studentId, onClose }: { studentId: string | null;
 }
 
 function Body({ studentId }: { studentId: string }) {
-  const query = useQuery({ queryKey: ["student", studentId], queryFn: ({ signal }) => api<Detail>(`/admin/students/${studentId}`, { signal }) })
+  const query = useStudent(studentId)
   if (query.isPending) {
     return (
       <div className="flex flex-col gap-3 p-4">
@@ -43,7 +39,10 @@ function Body({ studentId }: { studentId: string }) {
       </div>
     )
   }
-  if (query.isError) {
+  // A refresh that failed while the details are on screen keeps them (and the temporary password just issued, which cannot be read again) and says so inline.
+  // The panel is replaced by the error only when there is nothing to show yet, or the server now refuses this person (signed out, or no longer allowed).
+  const refused = query.error instanceof ApiError && (query.error.status === 401 || query.error.status === 403)
+  if (query.isError && (!query.data || refused)) {
     return (
       <div role="alert" className="flex flex-col items-start gap-3 p-4 text-sm text-destructive">
         <p>{message(query.error)}</p>
@@ -53,7 +52,7 @@ function Body({ studentId }: { studentId: string }) {
       </div>
     )
   }
-  const { student, guardians, login } = query.data
+  const { student, guardians, login } = query.data!
   return (
     <>
       <SheetHeader>
@@ -64,6 +63,14 @@ function Body({ studentId }: { studentId: string }) {
         </SheetDescription>
       </SheetHeader>
       <div className="flex flex-col gap-5 px-4 pb-6 text-sm">
+        {query.isError ? (
+          <div role="alert" className="flex items-center justify-between gap-3 text-destructive">
+            <p>Could not refresh these details: {message(query.error)} What is shown may be out of date.</p>
+            <Button variant="outline" size="sm" disabled={query.isFetching} onClick={() => void query.refetch()}>
+              Try again
+            </Button>
+          </div>
+        ) : null}
         <dl className="grid grid-cols-[8rem_1fr] gap-y-1.5">
           <dt className="text-muted-foreground">Date of birth</dt>
           <dd>{student.dateOfBirth ?? "—"}</dd>
@@ -93,26 +100,31 @@ function Body({ studentId }: { studentId: string }) {
   )
 }
 
-function LoginSection({ studentId, login }: { studentId: string; login: Detail["login"] }) {
-  const queryClient = useQueryClient()
+function LoginSection({ studentId, login }: { studentId: string; login: StudentDetail["login"] }) {
   const [email, setEmail] = useState("")
   const [username, setUsername] = useState("")
   const [issued, setIssued] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ["student", studentId] })
+  // Set when a new password was asked for while an earlier one was on screen: if that request fails, the earlier one may or may not still work.
+  const [replacedUnsure, setReplacedUnsure] = useState(false)
 
-  const grant = useMutation({
-    mutationFn: () => api(`/admin/students/${studentId}/login`, { method: "POST", body: { ...(email.trim() ? { email: email.trim() } : {}), ...(username.trim() ? { username: username.trim() } : {}) } }),
+  const grant = useGrantStudentLogin(studentId, {
     onSuccess: () => {
       setEmail("")
       setUsername("")
-      return refresh()
     },
   })
-  const issue = useMutation({
-    mutationFn: () => api<{ password: string }>(`/admin/students/${studentId}/temporary-password`, { method: "POST" }),
-    onSuccess: (r) => {
-      setIssued(r.password)
+  // The moment a replacement is asked for, the password on screen is taken away: the server may replace it at any point from here, so it must not be copied
+  // or handed over any more. Only the replacement that comes back (onSuccess) can be.
+  const issue = useIssueStudentPassword(studentId, {
+    onMutate: () => {
+      setReplacedUnsure(issued !== null)
+      setIssued(null)
+      setCopied(false)
+    },
+    onSuccess: (password) => {
+      setReplacedUnsure(false)
+      setIssued(password)
       setCopied(false)
     },
   })
@@ -136,7 +148,7 @@ function LoginSection({ studentId, login }: { studentId: string; login: Detail["
           className="flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault()
-            grant.mutate()
+            grant.mutate({ ...(email.trim() ? { email: email.trim() } : {}), ...(username.trim() ? { username: username.trim() } : {}) })
           }}
         >
           <div className="flex flex-col gap-1.5">
@@ -187,6 +199,7 @@ function LoginSection({ studentId, login }: { studentId: string; login: Detail["
       {issue.isError ? (
         <p role="alert" className="text-destructive">
           {message(issue.error)}
+          {replacedUnsure ? " The password shown before may already have stopped working, so it is no longer shown: issue a new one and give that to the student." : ""}
         </p>
       ) : null}
       <Button

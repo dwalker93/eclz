@@ -38,6 +38,29 @@ export function normalizeGuardianEmail(raw: string | null | undefined): string |
 export const GUARDIAN_USERNAME_PREFIX = "parent-";
 
 /**
+ * The rule for a username given to a student's own login, the same in `register` and `grantLogin`: not the reserved `parent-` prefix, and no `@`, because sign-in
+ * reads an identifier with an `@` as an email address, so such a username could never be used to sign in.
+ */
+function assertStudentUsername(username: string | null | undefined): void {
+  const name = username?.trim();
+  if (!name) return;
+  if (name.toLowerCase().startsWith(GUARDIAN_USERNAME_PREFIX)) {
+    throw new ServiceError("invalid_input", `Usernames starting with "${GUARDIAN_USERNAME_PREFIX}" are reserved for parent logins.`);
+  }
+  if (name.includes("@")) throw new ServiceError("invalid_input", "A username cannot contain @: that is how an email address is told apart when signing in.");
+}
+
+/** True for a unique violation of a user's email or username (the database error may be wrapped as the cause of a query error). */
+function isUserIdentityConflict(err: unknown): boolean {
+  const e = err as { code?: string; constraint_name?: string; constraint?: string; message?: string; cause?: unknown };
+  const inner = (e?.cause ?? {}) as { code?: string; constraint?: string; constraint_name?: string; message?: string };
+  if ((e?.code ?? inner.code) !== "23505") return false;
+  const name = e.constraint_name ?? e.constraint ?? inner.constraint_name ?? inner.constraint;
+  const text = `${e.message ?? ""} ${inner.message ?? ""}`;
+  return ["user_email_unique", "user_username_unique"].some((c) => name === c || text.includes(c));
+}
+
+/**
  * The guardian with this phone number, whatever format it was stored in (`0777000111`, `+94 77 700 0111` and `94777000111` are one number).
  * When old data holds several, the one that already has a login wins, then the one stored in the normalized form, then the oldest.
  */
@@ -170,9 +193,7 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
         }
 
         let userId: string | null = null;
-        if (input.login?.username?.trim().toLowerCase().startsWith(GUARDIAN_USERNAME_PREFIX)) {
-          throw new ServiceError("invalid_input", `Usernames starting with "${GUARDIAN_USERNAME_PREFIX}" are reserved for parent logins.`);
-        }
+        assertStudentUsername(input.login?.username);
         if (input.login && (input.login.email || input.login.username)) {
           try {
             const [u] = await tx
@@ -357,24 +378,29 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
       const username = input.username?.trim() || null;
       if (!email && !username) throw new ServiceError("invalid_input", "Give an email or a username for the login.");
       if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ServiceError("invalid_input", "Enter a valid email address.");
-      if (username?.toLowerCase().startsWith(GUARDIAN_USERNAME_PREFIX)) {
-        throw new ServiceError("invalid_input", `Usernames starting with "${GUARDIAN_USERNAME_PREFIX}" are reserved for parent logins.`);
+      assertStudentUsername(username);
+      try {
+        return await db.transaction(async (tx) => {
+          const [stu] = await tx.select().from(student).where(eq(student.id, input.studentId)).for("update");
+          if (!stu) throw new ServiceError("not_found", "Student not found.");
+          if (stu.userId) throw new ServiceError("student_has_login", "This student already has a login.");
+          const [clash] = await tx
+            .select({ id: user.id })
+            .from(user)
+            .where(or(email ? eq(user.email, email) : undefined, username ? eq(user.username, username) : undefined))
+            .limit(1);
+          if (clash) throw new ServiceError("invalid_input", "That email or username is already used.");
+          const [u] = await tx.insert(user).values({ email, username }).returning({ id: user.id });
+          const [row] = await tx.update(student).set({ userId: u!.id }).where(eq(student.id, stu.id)).returning();
+          await writeAudit(tx, { actor: input.actor, action: "student.grant_login", entityType: "student", entityId: stu.id, after: { userId: u!.id, email, username } });
+          return { student: row!, userId: u!.id };
+        });
+      } catch (e) {
+        // The check above and the insert are not one step: another transaction may take the email or username in between, and the insert then fails on the
+        // unique index. That is the same refusal, said the same way, once this transaction has rolled back. Any other database error is not ours to explain.
+        if (isUserIdentityConflict(e)) throw new ServiceError("invalid_input", "That email or username is already used.");
+        throw e;
       }
-      return db.transaction(async (tx) => {
-        const [stu] = await tx.select().from(student).where(eq(student.id, input.studentId)).for("update");
-        if (!stu) throw new ServiceError("not_found", "Student not found.");
-        if (stu.userId) throw new ServiceError("student_has_login", "This student already has a login.");
-        const [clash] = await tx
-          .select({ id: user.id })
-          .from(user)
-          .where(or(email ? eq(user.email, email) : undefined, username ? eq(user.username, username) : undefined))
-          .limit(1);
-        if (clash) throw new ServiceError("invalid_input", "That email or username is already used.");
-        const [u] = await tx.insert(user).values({ email, username }).returning({ id: user.id });
-        const [row] = await tx.update(student).set({ userId: u!.id }).where(eq(student.id, stu.id)).returning();
-        await writeAudit(tx, { actor: input.actor, action: "student.grant_login", entityType: "student", entityId: stu.id, after: { userId: u!.id, email, username } });
-        return { student: row!, userId: u!.id };
-      });
     },
 
     /**

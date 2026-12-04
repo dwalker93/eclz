@@ -23,3 +23,8 @@ export * from "./promotion";
 export * from "./receipts";
 export * from "./reports";
 export * from "./students";
+export * from "./branches";
+export * from "./grade-levels";
+export * from "./subjects";
+export * from "./lecturers";
+export * from "./courses";

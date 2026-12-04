@@ -16,14 +16,13 @@ import { Label } from "@workspace/ui/components/label"
 import { Switch } from "@workspace/ui/components/switch"
 import { InfoIcon, MapPinIcon } from "lucide-react"
 
-import type { BranchRecord } from "@/lib/branches-data"
+import type { BranchRow } from "@/hooks/branches/types"
 
 export type BranchDraft = {
   name: string
   address: string | null
   phone: string | null
   isDefault: boolean
-  isActive: boolean
 }
 
 type FormState = {
@@ -31,32 +30,30 @@ type FormState = {
   address: string
   phone: string
   isDefault: boolean
-  isActive: boolean
 }
 
 type FormErrors = {
   name?: string
   phone?: string
-  isDefault?: string
 }
 
 type BranchFormDialogProps = {
   open: boolean
-  branch: BranchRecord | null
+  branch: BranchRow | null
   isCreating: boolean
-  /** Branch names (lower-case) that already exist, for uniqueness checks. */
+  /** Branch names (lower-case) that already exist, for a quick uniqueness check; the server has the final say. */
   existingNames: string[]
   onOpenChange: (open: boolean) => void
-  onSave: (draft: BranchDraft, branchId: string | null) => void
+  /** Saves; rejects with an Error whose message is shown in the dialog. */
+  onSave: (draft: BranchDraft, branchId: string | null) => Promise<void>
 }
 
-function createEmptyForm(branch: BranchRecord | null): FormState {
+function createEmptyForm(branch: BranchRow | null): FormState {
   return {
     name: branch?.name ?? "",
     address: branch?.address ?? "",
     phone: branch?.phone ?? "",
     isDefault: branch?.isDefault ?? false,
-    isActive: branch?.isActive ?? true,
   }
 }
 
@@ -71,18 +68,21 @@ export function BranchFormDialog({
   const nameRef = useRef<HTMLInputElement>(null)
   const [form, setForm] = useState<FormState>(() => createEmptyForm(branch))
   const [errors, setErrors] = useState<FormErrors>({})
+  const [saving, setSaving] = useState(false)
+  const [serverError, setServerError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!open) return
     setForm(createEmptyForm(branch))
     setErrors({})
-  }, [open, branch])
+    setServerError(null)
+  }, [open, branch?.id])
 
   function update<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((previous) => ({ ...previous, [key]: value }))
   }
 
-  function handleSubmit() {
+  async function handleSubmit() {
     const nextErrors: FormErrors = {}
     const name = form.name.trim()
     const otherNames = existingNames.filter(
@@ -99,26 +99,29 @@ export function BranchFormDialog({
       nextErrors.phone = "Enter a valid phone number, or leave it blank."
     }
 
-    if (form.isDefault && !form.isActive) {
-      nextErrors.isDefault = "The default branch must stay active."
-    }
-
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors)
       return
     }
 
     setErrors({})
-    onSave(
-      {
-        name,
-        address: form.address.trim() || null,
-        phone: form.phone.trim() || null,
-        isDefault: form.isDefault,
-        isActive: form.isActive,
-      },
-      branch?.id ?? null
-    )
+    setServerError(null)
+    setSaving(true)
+    try {
+      await onSave(
+        {
+          name,
+          address: form.address.trim() || null,
+          phone: form.phone.trim() || null,
+          isDefault: form.isDefault,
+        },
+        branch?.id ?? null
+      )
+    } catch (error) {
+      setServerError(error instanceof Error ? error.message : "Could not save the branch.")
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -134,7 +137,7 @@ export function BranchFormDialog({
           </DialogTitle>
           <DialogDescription>
             Branches scope courses, students, invoices, payments, receipts and
-            bank accounts. This is a UI preview — nothing is saved.
+            bank accounts.
           </DialogDescription>
         </DialogHeader>
 
@@ -188,58 +191,49 @@ export function BranchFormDialog({
             ) : null}
           </div>
 
-          <div className="flex flex-col gap-3 rounded-lg border p-3">
-            <label className="flex items-center justify-between gap-3">
+          {isCreating ? (
+            <label className="flex items-center justify-between gap-3 rounded-lg border p-3">
               <span className="flex flex-col gap-0.5">
                 <span className="text-sm font-medium">Default branch</span>
                 <span className="text-xs text-muted-foreground">
-                  Only one branch is the default. It must stay active.
+                  Only one branch is the default. Turning this on replaces the
+                  current one.
                 </span>
               </span>
               <Switch
                 checked={form.isDefault}
-                onCheckedChange={(checked) => {
-                  update("isDefault", checked)
-                  if (checked) update("isActive", true)
-                }}
+                onCheckedChange={(checked) => update("isDefault", checked)}
                 aria-label="Mark as the default branch"
               />
             </label>
-            {errors.isDefault ? (
-              <p className="text-xs text-destructive">{errors.isDefault}</p>
-            ) : null}
-
-            <label className="flex items-center justify-between gap-3 border-t pt-3">
-              <span className="flex flex-col gap-0.5">
-                <span className="text-sm font-medium">Active</span>
-                <span className="text-xs text-muted-foreground">
-                  Inactive branches stay in the directory but drop out of
-                  selection lists.
-                </span>
-              </span>
-              <Switch
-                checked={form.isActive}
-                onCheckedChange={(checked) => update("isActive", checked)}
-                aria-label="Mark the branch active"
-              />
-            </label>
-          </div>
+          ) : null}
 
           <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
             <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>
-              A branch with linked records is never deleted. Turn it inactive to
-              retire it while keeping its history.
+              A branch is never deleted, because students, courses and bank
+              accounts refer to it. To change the default of an existing
+              branch, use “Set as default” in the directory.
             </span>
           </div>
+
+          {serverError ? (
+            <p role="alert" className="text-sm text-destructive">
+              {serverError}
+            </p>
+          ) : null}
         </div>
 
         <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+            disabled={saving}
+          >
             Cancel
           </Button>
-          <Button onClick={handleSubmit}>
-            {isCreating ? "Add branch (demo)" : "Save changes (demo)"}
+          <Button onClick={handleSubmit} disabled={saving}>
+            {saving ? "Saving" : isCreating ? "Add branch" : "Save changes"}
           </Button>
         </DialogFooter>
       </DialogContent>

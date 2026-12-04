@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
 
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   Dialog,
@@ -15,102 +14,70 @@ import {
 } from "@workspace/ui/components/dialog"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
-import {
-  CheckIcon,
-  CircleAlertIcon,
-  InfoIcon,
-  LibraryBigIcon,
-} from "lucide-react"
+import { InfoIcon, LibraryBigIcon } from "lucide-react"
 
-import { subjects, type SubjectRecord } from "@/lib/courses-data"
+import type { SubjectInput, SubjectRow } from "@/hooks/subjects/types"
 
 type SubjectFormDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   /** When set, the dialog edits this subject; otherwise it creates a new one. */
-  subject?: SubjectRecord | null
-  onSaved: (message: string) => void
-}
-
-type FormState = {
-  code: string
-  name: string
-}
-
-type FormErrors = {
-  code?: string
-  name?: string
-}
-
-function createEmptyForm(subject?: SubjectRecord | null): FormState {
-  return {
-    code: subject?.code ?? "",
-    name: subject?.name ?? "",
-  }
+  subject?: SubjectRow | null
+  /** The other subjects, for a quick check; the server has the final say. */
+  others: { id: string; name: string; code: string | null }[]
+  /** Saves; rejects with an Error whose message is shown in the dialog. */
+  onSave: (input: SubjectInput, subjectId: string | null) => Promise<void>
 }
 
 export function SubjectFormDialog({
   open,
   onOpenChange,
   subject,
-  onSaved,
+  others,
+  onSave,
 }: SubjectFormDialogProps) {
-  const [form, setForm] = useState<FormState>(() => createEmptyForm(subject))
-  const [errors, setErrors] = useState<FormErrors>({})
-  const [submitted, setSubmitted] = useState(false)
+  const [name, setName] = useState("")
+  const [code, setCode] = useState("")
+  const [errors, setErrors] = useState<{ name?: string; code?: string }>({})
+  const [serverError, setServerError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
   const isEdit = Boolean(subject)
 
   useEffect(() => {
-    setForm(createEmptyForm(subject))
+    if (!open) return
+    setName(subject?.name ?? "")
+    setCode(subject?.code ?? "")
     setErrors({})
-    setSubmitted(false)
-  }, [open, subject])
+    setServerError(null)
+  }, [open, subject?.id])
 
-  function update<K extends keyof FormState>(key: K, value: FormState[K]) {
-    setForm((previous) => ({ ...previous, [key]: value }))
-  }
-
-  function validate(): FormErrors {
-    const nextErrors: FormErrors = {}
-    const code = form.code.trim()
-    const name = form.name.trim()
-
-    if (!name) {
-      nextErrors.name = "Subject name is required."
-    }
-
-    if (code) {
-      const duplicate = subjects.find(
-        (item) =>
-          item.id !== subject?.id &&
-          item.code !== null &&
-          item.code.toLowerCase() === code.toLowerCase()
-      )
-
-      if (duplicate) {
-        nextErrors.code = `Code “${code}” is already used by ${duplicate.name}. Codes are unique when set.`
-      }
-    }
-
-    return nextErrors
-  }
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-
-    const nextErrors = validate()
-
-    if (Object.keys(nextErrors).length > 0) {
-      setErrors(nextErrors)
-      return
+    const n = name.trim().replace(/\s+/g, " ")
+    const c = code.trim()
+    const next: { name?: string; code?: string } = {}
+    const rest = others.filter((o) => o.id !== subject?.id)
+    if (!n) next.name = "Subject name is required."
+    else if (rest.some((o) => o.name.toLowerCase() === n.toLowerCase()))
+      next.name = `“${n}” already exists. Subject names are unique.`
+    if (c && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(c))
+      next.code = "Use letters, digits, - and _ only."
+    else if (c && rest.some((o) => o.code?.toLowerCase() === c.toLowerCase()))
+      next.code = `Code “${c.toUpperCase()}” is already used. Codes are unique when set.`
+    setErrors(next)
+    if (Object.keys(next).length > 0) return
+    setServerError(null)
+    setSaving(true)
+    try {
+      await onSave({ name: n, code: c || null }, subject?.id ?? null)
+    } catch (error) {
+      setServerError(
+        error instanceof Error ? error.message : "Could not save the subject."
+      )
+    } finally {
+      setSaving(false)
     }
-
-    setErrors({})
-    setSubmitted(true)
   }
-
-  const trimmedCode = form.code.trim()
-  const trimmedName = form.name.trim()
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -122,203 +89,87 @@ export function SubjectFormDialog({
           </DialogTitle>
           <DialogDescription>
             {isEdit
-              ? "Update the catalog entry. This is a UI preview — no record is changed."
-              : "Add a subject to the catalog. This is a UI preview — no record is saved."}
+              ? "Change the subject name or code."
+              : "Add a subject to the catalog used by courses and class setup."}
           </DialogDescription>
         </DialogHeader>
 
-        {submitted ? (
-          <div className="flex flex-col gap-4" role="status">
-            <div className="flex items-start gap-3 rounded-lg border border-emerald-600/20 bg-emerald-500/10 p-4 text-emerald-800 dark:text-emerald-300">
-              <CheckIcon
-                className="mt-0.5 size-5 shrink-0"
-                aria-hidden="true"
-              />
-              <div className="flex flex-col gap-1">
-                <span className="text-sm font-medium">
-                  {isEdit
-                    ? "Subject update ready"
-                    : "Subject ready to add"}
-                </span>
-                <p className="text-sm">
-                  {isEdit
-                    ? `“${trimmedName}” would be updated in the subject catalog.`
-                    : `“${trimmedName}” would be added to the subject catalog.`}
-                </p>
-              </div>
-            </div>
-
-            <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
-              <div className="flex min-w-0 flex-col gap-1">
-                <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                  Code
-                </dt>
-                <dd className="text-sm">
-                  {trimmedCode ? (
-                    <Badge variant="outline" className="rounded-full">
-                      {trimmedCode.toUpperCase()}
-                    </Badge>
-                  ) : (
-                    <span className="text-muted-foreground">No code</span>
-                  )}
-                </dd>
-              </div>
-              <div className="flex min-w-0 flex-col gap-1">
-                <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                  Subject name
-                </dt>
-                <dd className="truncate text-sm" title={trimmedName}>
-                  {trimmedName}
-                </dd>
-              </div>
-            </dl>
-
-            <ul className="flex flex-col gap-1.5 rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
-              <li className="flex items-start gap-1.5">
-                <CheckIcon
-                  className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                  aria-hidden="true"
-                />
-                Subject name is required; code is optional.
-              </li>
-              <li className="flex items-start gap-1.5">
-                <CheckIcon
-                  className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                  aria-hidden="true"
-                />
-                A code, when provided, must be unique across subjects.
-              </li>
-              <li className="flex items-start gap-1.5">
-                <CheckIcon
-                  className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                  aria-hidden="true"
-                />
-                Course counts and teacher assignments come from courses, not
-                from the subject record.
-              </li>
-            </ul>
-
-            <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-              <CircleAlertIcon
-                className="mt-0.5 size-4 shrink-0"
-                aria-hidden="true"
-              />
-              <span>
-                This is a demo preview only. No subject is created or updated.
+        <form
+          id="subject-form"
+          className="flex flex-col gap-4"
+          onSubmit={handleSubmit}
+          noValidate
+        >
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="subject-name">
+              Subject name
+              <span className="ml-0.5 text-destructive" aria-hidden="true">
+                *
               </span>
-            </div>
+            </Label>
+            <Input
+              id="subject-name"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="e.g. Combined Mathematics"
+              aria-invalid={errors.name ? true : undefined}
+              aria-describedby={errors.name ? "subject-name-error" : undefined}
+            />
+            {errors.name ? (
+              <p id="subject-name-error" className="text-xs text-destructive">
+                {errors.name}
+              </p>
+            ) : null}
           </div>
-        ) : (
-          <form
-            id="subject-form"
-            className="flex flex-col gap-4"
-            onSubmit={handleSubmit}
-            noValidate
-          >
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="subject-name">
-                <span>
-                  Subject name
-                  <span className="ml-0.5 text-destructive" aria-hidden="true">
-                    *
-                  </span>
-                </span>
-              </Label>
-              <Input
-                id="subject-name"
-                value={form.name}
-                onChange={(event) => update("name", event.target.value)}
-                placeholder="e.g. Mathematics"
-                aria-invalid={errors.name ? true : undefined}
-                aria-describedby={errors.name ? "subject-name-error" : undefined}
-              />
-              {errors.name ? (
-                <p
-                  id="subject-name-error"
-                  className="text-xs text-destructive"
-                >
-                  {errors.name}
-                </p>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  The display name used on courses and class setup.
-                </p>
-              )}
-            </div>
 
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="subject-code">
-                <span>
-                  Code
-                  <span className="ml-1 text-xs font-normal text-muted-foreground">
-                    (optional)
-                  </span>
-                </span>
-              </Label>
-              <Input
-                id="subject-code"
-                value={form.code}
-                onChange={(event) => update("code", event.target.value)}
-                placeholder="e.g. MAT"
-                aria-invalid={errors.code ? true : undefined}
-                aria-describedby={errors.code ? "subject-code-error" : undefined}
-              />
-              {errors.code ? (
-                <p
-                  id="subject-code-error"
-                  className="text-xs text-destructive"
-                >
-                  {errors.code}
-                </p>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  Optional, but unique across the catalog when set.
-                </p>
-              )}
-            </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="subject-code">Code (optional)</Label>
+            <Input
+              id="subject-code"
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+              placeholder="e.g. MATH"
+              maxLength={20}
+              aria-invalid={errors.code ? true : undefined}
+              aria-describedby={errors.code ? "subject-code-error" : undefined}
+            />
+            {errors.code ? (
+              <p id="subject-code-error" className="text-xs text-destructive">
+                {errors.code}
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Saved in capitals. Leave blank for none.
+              </p>
+            )}
+          </div>
 
-            <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-              <InfoIcon
-                className="mt-0.5 size-3.5 shrink-0"
-                aria-hidden="true"
-              />
-              <span>
-                Subjects only store a code and a name. Courses, grades and
-                teachers are linked from the course record.
-              </span>
-            </div>
-          </form>
-        )}
+          {serverError ? (
+            <p role="alert" className="text-sm text-destructive">
+              {serverError}
+            </p>
+          ) : null}
+
+          <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+            <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              A subject stores only a code and a name. A subject is never
+              deleted, because courses and commission rules refer to it.
+            </span>
+          </div>
+        </form>
 
         <DialogFooter className="gap-2">
-          {submitted ? (
-            <>
-              <Button variant="outline" onClick={() => setSubmitted(false)}>
-                Back to form
-              </Button>
-              <Button
-                onClick={() => {
-                  onOpenChange(false)
-                  onSaved(
-                    isEdit
-                      ? `Subject update preview closed. “${trimmedName}” was not changed — this is a UI demo.`
-                      : `Subject preview closed. “${trimmedName}” was not added — this is a UI demo.`
-                  )
-                }}
-              >
-                Done
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button variant="outline" onClick={() => onOpenChange(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" form="subject-form">
-                {isEdit ? "Save changes (demo)" : "Add subject (demo)"}
-              </Button>
-            </>
-          )}
+          <Button
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+            disabled={saving}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" form="subject-form" disabled={saving}>
+            {saving ? "Saving" : isEdit ? "Save changes" : "Add subject"}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -2,13 +2,11 @@ import { Badge } from "@workspace/ui/components/badge"
 import { cn } from "@workspace/ui/lib/utils"
 import { Link2Icon, Link2OffIcon } from "lucide-react"
 
-import type { LecturerRecord } from "@/lib/lecturers-data"
-
 export function LecturerPortalBadge({
   lecturer,
   className,
 }: {
-  lecturer: LecturerRecord
+  lecturer: { portalEnabled: boolean }
   className?: string
 }) {
   const enabled = lecturer.portalEnabled

@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useSearchParams } from "next/navigation"
 
 import { Button } from "@workspace/ui/components/button"
@@ -30,6 +30,9 @@ export function LoginForm() {
   const [recovery, setRecovery] = useState<string[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // True from the moment the recovery codes are to be shown until the person has saved them. The session check below reads it: it must not leave this page
+  // while the codes are on screen (a back/forward cache restore would otherwise take them away before they were saved).
+  const recoveryShown = useRef(false)
 
   const finish = () => window.location.assign(safeNext(params.get("next")))
 
@@ -40,7 +43,7 @@ export function LoginForm() {
     const check = () =>
       api<Summary>("/auth/me")
         .then((s) => {
-          if (!cancelled && s.restriction === null && s.portals.admin) finish()
+          if (!cancelled && !recoveryShown.current && s.restriction === null && s.portals.admin) finish()
         })
         .catch(() => undefined)
     void check()
@@ -107,6 +110,7 @@ export function LoginForm() {
         await goTo(s.restriction, "")
       } else if (step === "mfa_setup") {
         await api<Summary>("/auth/mfa/confirm", { method: "POST", body: { code: code.trim() } })
+        recoveryShown.current = true
         setRecovery(pendingRecovery ?? [])
         setPendingRecovery(null)
       }

@@ -2,7 +2,7 @@
  * Student registration (B1, B2) and automatic guardian logins.
  */
 import { afterAll, describe, test } from "bun:test";
-import { ageOn, createAccessControlService, createAttendanceService, createStudentService } from "../src";
+import { ageOn, createAccessControlService, createAttendanceService, createStudentService, ServiceError } from "../src";
 import { eq, fails } from "./helpers";
 import { createScenarioDb } from "./setup";
 
@@ -79,6 +79,46 @@ describe("giving an existing student a login", () => {
     await fails("invalid_input", () => students.grantLogin({ studentId: other.student.id, actor: root, email: "LATE@example.com" }));
     eq((await q(`SELECT user_id FROM student WHERE id = $1`, [other.student.id]))[0]!.user_id, null, "nothing was made for the refused one");
     eq((await q(`SELECT count(*)::int AS c FROM audit_log WHERE action = 'student.grant_login' AND entity_id = $1`, [sid]))[0]!.c, 1);
+  });
+
+  test("a username with @ is refused by grantLogin and register alike; the reserved prefix still is", async () => {
+    const r = await students.register({ fullName: "At Sign", dateOfBirth: "2000-01-01" });
+    await fails("invalid_input", () => students.grantLogin({ studentId: r.student.id, actor: root, username: "ruwan@school" }));
+    await fails("invalid_input", () => students.grantLogin({ studentId: r.student.id, actor: root, username: " @leading " }));
+    await fails("invalid_input", () => students.register({ fullName: "At Reg", dateOfBirth: "2000-01-01", login: { username: "a@b" } }));
+    await fails("invalid_input", () => students.register({ fullName: "Prefix Reg", dateOfBirth: "2000-01-01", login: { username: "PARENT-1" } }));
+    eq((await q(`SELECT count(*)::int AS c FROM "user" WHERE username LIKE '%@%'`))[0]!.c, 0, "nothing was made");
+    eq((await q(`SELECT count(*)::int AS c FROM student WHERE full_name IN ('At Reg', 'Prefix Reg')`))[0]!.c, 0, "the refused registrations left no student");
+    await students.grantLogin({ studentId: r.student.id, actor: root, username: "plain.name" });
+  });
+
+  test("an email or username taken after the check, before the insert, is the same refusal and changes nothing; other database errors are not rewritten", async () => {
+    // A trigger takes the username the way a transaction that committed in between would: it inserts a user with that name just before ours is inserted.
+    await q(`CREATE FUNCTION test_take_username() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.username = 'taken.late' AND NEW.email IS NULL THEN INSERT INTO "user" (username, email) VALUES ('taken.late', 'someone@example.com'); END IF;
+        IF NEW.email = 'taken.late.email@example.com' AND NEW.username IS NULL THEN INSERT INTO "user" (email, username) VALUES ('taken.late.email@example.com', 'someone.else'); END IF;
+        IF NEW.username = 'broken.db' THEN RAISE EXCEPTION 'storage fault' USING ERRCODE = 'XX000'; END IF;
+        RETURN NEW;
+      END $$`);
+    await q(`CREATE TRIGGER test_take_username BEFORE INSERT ON "user" FOR EACH ROW EXECUTE FUNCTION test_take_username()`);
+    try {
+      const r = await students.register({ fullName: "Late Taken", dateOfBirth: "2000-01-01" });
+      const usersBefore = (await q(`SELECT count(*)::int AS c FROM "user"`))[0]!.c;
+      await fails("invalid_input", () => students.grantLogin({ studentId: r.student.id, actor: root, username: "taken.late" }));
+      await fails("invalid_input", () => students.grantLogin({ studentId: r.student.id, actor: root, email: "taken.late.email@example.com" }));
+      eq((await q(`SELECT user_id FROM student WHERE id = $1`, [r.student.id]))[0]!.user_id, null, "no login was attached");
+      eq((await q(`SELECT count(*)::int AS c FROM "user"`))[0]!.c, usersBefore, "the transaction rolled back, including the user the trigger made");
+      eq((await q(`SELECT count(*)::int AS c FROM audit_log WHERE action = 'student.grant_login' AND entity_id = $1`, [r.student.id]))[0]!.c, 0, "not audited");
+      const e = await students.grantLogin({ studentId: r.student.id, actor: root, username: "broken.db" }).then(() => null, (x: unknown) => x);
+      eq(e instanceof ServiceError, false, "a storage fault is not turned into a validation error");
+      eq(e !== null && JSON.stringify([(e as Error).message, ((e as { cause?: Error }).cause?.message) ?? ""]).includes("storage fault"), true, "and keeps its message");
+      // The student can still be given a login afterwards.
+      await students.grantLogin({ studentId: r.student.id, actor: root, username: "fine.after" });
+    } finally {
+      await q(`DROP TRIGGER test_take_username ON "user"`);
+      await q(`DROP FUNCTION test_take_username()`);
+    }
   });
 
   test("two administrators giving one student a login at the same time: one login", async () => {
