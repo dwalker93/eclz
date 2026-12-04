@@ -18,7 +18,6 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
@@ -48,13 +47,9 @@ import {
   BookOpenIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  CopyIcon,
-  DownloadIcon,
   EllipsisVerticalIcon,
   EyeIcon,
   InfoIcon,
-  Link2Icon,
-  Link2OffIcon,
   PencilIcon,
   PlusIcon,
   PresentationIcon,
@@ -69,14 +64,27 @@ import { LecturerDetailSheet } from "@/components/lecturers/lecturer-detail-shee
 import { LecturerFormDialog } from "@/components/lecturers/lecturer-form-dialog"
 import { LecturerPortalBadge } from "@/components/lecturers/lecturer-portal-badge"
 import { usePagination } from "@/hooks/use-pagination"
-import {
-  getAssignedCourses,
-  lecturerBranchFilterOptions,
-  lecturerPortalFilterOptions,
-  lecturers,
-  type LecturerRecord,
-} from "@/lib/lecturers-data"
-import { formatDisplayDate, getInitials } from "@/lib/students-data"
+import { useBranches } from "@/hooks/branches/use-branches"
+import type { LecturerInput, LecturerRow } from "@/hooks/lecturers/types"
+import { useCreateLecturer } from "@/hooks/lecturers/use-create-lecturer"
+import { useLecturers } from "@/hooks/lecturers/use-lecturers"
+import { useUpdateLecturer } from "@/hooks/lecturers/use-update-lecturer"
+import { getInitials } from "@/lib/students-data"
+
+const lecturerPortalFilterOptions = [
+  { value: "all", label: "All portal states" },
+  { value: "enabled", label: "Portal enabled" },
+  { value: "disabled", label: "Portal disabled" },
+]
+
+function formatCreated(iso: string) {
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "Asia/Colombo",
+  }).format(new Date(iso))
+}
 
 const PAGE_SIZE = 8
 
@@ -85,32 +93,25 @@ export function LecturerDirectory() {
   const [branchFilter, setBranchFilter] = useState("all")
   const [portalFilter, setPortalFilter] = useState("all")
   const [page, setPage] = useState(1)
-  const [selectedLecturer, setSelectedLecturer] =
-    useState<LecturerRecord | null>(null)
+  const lecturersQuery = useLecturers()
+  const lecturers = useMemo(
+    () => lecturersQuery.data ?? [],
+    [lecturersQuery.data]
+  )
+  const branchesQuery = useBranches()
+  const createLecturer = useCreateLecturer()
+  const updateLecturer = useUpdateLecturer()
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detailOpen, setDetailOpen] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
-  const [editingLecturer, setEditingLecturer] = useState<LecturerRecord | null>(
+  const [editingLecturer, setEditingLecturer] = useState<LecturerRow | null>(
     null
   )
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
 
   useEffect(() => {
     setPage(1)
   }, [search, branchFilter, portalFilter])
-
-  useEffect(() => {
-    if (!isRefreshing) return
-
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Directory refreshed from local mock data. No server request was made."
-      )
-    }, 500)
-
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
 
   const filteredLecturers = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -120,16 +121,14 @@ export function LecturerDirectory() {
         query.length === 0 ||
         [
           lecturer.fullName,
-          lecturer.qualification,
-          lecturer.bio,
-          lecturer.accountEmail ?? "",
-          lecturer.accountUsername ?? "",
-          ...lecturer.branches.map((branch) => branch.branchName),
+          lecturer.qualification ?? "",
+          lecturer.bio ?? "",
+          ...lecturer.branches.map((branch) => branch.name),
         ].some((value) => value.toLowerCase().includes(query))
 
       const matchesBranch =
         branchFilter === "all" ||
-        lecturer.branches.some((branch) => branch.branchName === branchFilter)
+        lecturer.branches.some((branch) => branch.name === branchFilter)
 
       const matchesPortal =
         portalFilter === "all" ||
@@ -139,7 +138,7 @@ export function LecturerDirectory() {
 
       return matchesSearch && matchesBranch && matchesPortal
     })
-  }, [search, branchFilter, portalFilter])
+  }, [lecturers, search, branchFilter, portalFilter])
 
   const totalPages = Math.max(
     1,
@@ -166,21 +165,23 @@ export function LecturerDirectory() {
   ).length
   const portalDisabled = lecturers.length - portalEnabled
   const totalAssignments = lecturers.reduce(
-    (total, lecturer) => total + lecturer.assignments.length,
+    (total, lecturer) => total + lecturer.courseCount,
     0
   )
-  const courseLecturerCounts = new Map<string, number>()
-  for (const lecturer of lecturers) {
-    for (const assignment of lecturer.assignments) {
-      courseLecturerCounts.set(
-        assignment.courseId,
-        (courseLecturerCounts.get(assignment.courseId) ?? 0) + 1
-      )
-    }
-  }
-  const coursesWithCoTeachers = [...courseLecturerCounts.values()].filter(
-    (count) => count > 1
+  const withoutCourses = lecturers.filter(
+    (lecturer) => lecturer.courseCount === 0
   ).length
+  const branchFilterOptions = useMemo(
+    () => [
+      { value: "all", label: "All branches" },
+      ...(branchesQuery.data ?? []).map((branch) => ({
+        value: branch.name,
+        label: branch.name,
+      })),
+    ],
+    [branchesQuery.data]
+  )
+  const selectedLecturer = lecturers.find((l) => l.id === selectedId) ?? null
 
   function clearFilters() {
     setSearch("")
@@ -188,8 +189,8 @@ export function LecturerDirectory() {
     setPortalFilter("all")
   }
 
-  function openLecturer(lecturer: LecturerRecord) {
-    setSelectedLecturer(lecturer)
+  function openLecturer(lecturer: LecturerRow) {
+    setSelectedId(lecturer.id)
     setDetailOpen(true)
   }
 
@@ -198,21 +199,21 @@ export function LecturerDirectory() {
     setFormOpen(true)
   }
 
-  function openEditDialog(lecturer: LecturerRecord) {
+  function openEditDialog(lecturer: LecturerRow) {
     setEditingLecturer(lecturer)
     setDetailOpen(false)
     setFormOpen(true)
   }
 
-  async function copyAccountEmail(lecturer: LecturerRecord) {
-    if (!lecturer.accountEmail) return
-
-    try {
-      await navigator.clipboard.writeText(lecturer.accountEmail)
-      setNotice(`${lecturer.accountEmail} copied to the clipboard.`)
-    } catch {
-      setNotice(`Account email: ${lecturer.accountEmail}`)
+  async function handleSave(input: LecturerInput, lecturerId: string | null) {
+    if (lecturerId) {
+      await updateLecturer.mutateAsync({ id: lecturerId, ...input })
+      setNotice(`${input.fullName} updated.`)
+    } else {
+      await createLecturer.mutateAsync(input)
+      setNotice(`${input.fullName} added.`)
     }
+    setFormOpen(false)
   }
 
   return (
@@ -222,23 +223,11 @@ export function LecturerDirectory() {
           <div className="flex flex-col gap-1">
             <h1 className="text-2xl font-semibold tracking-tight">Lecturers</h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
-              Lecturer profiles, branch membership and course assignments.
-              Portal access only controls login — profiles and history are
-              always kept. All records on this page are sample data.
+              Lecturer profiles and the branches they teach at. Portal access
+              only controls login — profiles and history are always kept.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={() =>
-                setNotice(
-                  "Export is a placeholder in this UI demo. No file was generated."
-                )
-              }
-            >
-              <DownloadIcon data-icon="inline-start" />
-              Export
-            </Button>
             <Button onClick={openAddDialog}>
               <PlusIcon data-icon="inline-start" />
               Add lecturer
@@ -267,9 +256,9 @@ export function LecturerDirectory() {
           />
           <SummaryCard
             icon={<BookOpenIcon aria-hidden="true" />}
-            value={coursesWithCoTeachers}
-            label="Co-taught courses"
-            hint="Shares per course sum to 100%"
+            value={withoutCourses}
+            label="No courses yet"
+            hint="Profiles awaiting a course"
           />
         </div>
 
@@ -301,7 +290,7 @@ export function LecturerDirectory() {
             <div className="flex flex-col gap-0.5">
               <CardTitle>Lecturer directory</CardTitle>
               <CardDescription>
-                Search by name, qualification, biography or account email.{" "}
+                Search by name, qualification, biography or branch.{" "}
                 {filteredLecturers.length}{" "}
                 {filteredLecturers.length === 1 ? "lecturer" : "lecturers"}{" "}
                 match the current filters.
@@ -310,14 +299,16 @@ export function LecturerDirectory() {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => setIsRefreshing(true)}
-              disabled={isRefreshing}
+              onClick={() => void lecturersQuery.refetch()}
+              disabled={lecturersQuery.isFetching}
             >
               <RefreshCwIcon
                 data-icon="inline-start"
-                className={isRefreshing ? "animate-spin" : undefined}
+                className={
+                  lecturersQuery.isFetching ? "animate-spin" : undefined
+                }
               />
-              {isRefreshing ? "Refreshing" : "Refresh"}
+              {lecturersQuery.isFetching ? "Refreshing" : "Refresh"}
             </Button>
           </CardHeader>
 
@@ -339,7 +330,7 @@ export function LecturerDirectory() {
               </div>
 
               <Select
-                items={lecturerBranchFilterOptions}
+                items={branchFilterOptions}
                 value={branchFilter}
                 onValueChange={(value) => setBranchFilter(value ?? "all")}
               >
@@ -347,7 +338,7 @@ export function LecturerDirectory() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {lecturerBranchFilterOptions.map((option) => (
+                  {branchFilterOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -411,12 +402,30 @@ export function LecturerDirectory() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {isRefreshing ? (
+              {lecturersQuery.isPending ? (
                 <LecturerTableSkeleton />
+              ) : lecturersQuery.isError ? (
+                <TableRow>
+                  <TableCell colSpan={7} className="h-48 text-center" role="alert">
+                    <div className="flex flex-col items-center gap-3">
+                      <p className="text-sm font-medium">
+                        Could not load lecturers
+                      </p>
+                      <p className="text-sm text-muted-foreground">
+                        {lecturersQuery.error.message}
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void lecturersQuery.refetch()}
+                      >
+                        Try again
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
               ) : visibleLecturers.length > 0 ? (
                 visibleLecturers.map((lecturer) => {
-                  const assignedCourses = getAssignedCourses(lecturer)
-
                   return (
                     <TableRow key={lecturer.id}>
                       <TableCell className="py-3 pl-4 sm:pl-6">
@@ -435,7 +444,9 @@ export function LecturerDirectory() {
                               {lecturer.fullName}
                             </button>
                             <span className="truncate text-xs text-muted-foreground">
-                              {lecturer.accountEmail ?? "No account linked"}
+                              {lecturer.hasAccount
+                                ? "Login linked"
+                                : "No account linked"}
                             </span>
                           </div>
                         </div>
@@ -443,7 +454,7 @@ export function LecturerDirectory() {
 
                       <TableCell>
                         <span className="block max-w-[200px]">
-                          {lecturer.qualification}
+                          {lecturer.qualification ?? "—"}
                         </span>
                       </TableCell>
 
@@ -451,11 +462,11 @@ export function LecturerDirectory() {
                         <div className="flex flex-wrap items-center gap-1">
                           {lecturer.branches.slice(0, 2).map((branch) => (
                             <Badge
-                              key={branch.branchId}
+                              key={branch.id}
                               variant="secondary"
                               className="rounded-full"
                             >
-                              {branch.branchName}
+                              {branch.name}
                             </Badge>
                           ))}
                           {lecturer.branches.length > 2 ? (
@@ -467,21 +478,11 @@ export function LecturerDirectory() {
                       </TableCell>
 
                       <TableCell>
-                        {assignedCourses.length > 0 ? (
-                          <div className="flex max-w-[220px] flex-col">
-                            <span>
-                              {assignedCourses.length}{" "}
-                              {assignedCourses.length === 1
-                                ? "course"
-                                : "courses"}
-                            </span>
-                            <span className="truncate text-xs text-muted-foreground">
-                              {assignedCourses[0]?.courseName}
-                              {assignedCourses.length > 1
-                                ? ` +${assignedCourses.length - 1} more`
-                                : ""}
-                            </span>
-                          </div>
+                        {lecturer.courseCount > 0 ? (
+                          <span>
+                            {lecturer.courseCount}{" "}
+                            {lecturer.courseCount === 1 ? "course" : "courses"}
+                          </span>
                         ) : (
                           <div className="flex flex-col">
                             <span>No courses</span>
@@ -497,7 +498,7 @@ export function LecturerDirectory() {
                       </TableCell>
 
                       <TableCell className="text-muted-foreground">
-                        {formatDisplayDate(lecturer.createdAt)}
+                        {formatCreated(lecturer.createdAt)}
                       </TableCell>
 
                       <TableCell className="pr-4 text-right sm:pr-6">
@@ -532,31 +533,6 @@ export function LecturerDirectory() {
                               >
                                 <PencilIcon aria-hidden="true" />
                                 Edit lecturer
-                              </DropdownMenuItem>
-                              {lecturer.accountEmail ? (
-                                <DropdownMenuItem
-                                  onClick={() => copyAccountEmail(lecturer)}
-                                >
-                                  <CopyIcon aria-hidden="true" />
-                                  Copy account email
-                                </DropdownMenuItem>
-                              ) : null}
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem
-                                onClick={() =>
-                                  setNotice(
-                                    lecturer.portalEnabled
-                                      ? `Portal access for ${lecturer.fullName} is managed under Users & Roles. No account changes were made.`
-                                      : `${lecturer.fullName} has no linked account. Account linking happens under Users & Roles; the lecturer profile is kept.`
-                                  )
-                                }
-                              >
-                                {lecturer.portalEnabled ? (
-                                  <Link2Icon aria-hidden="true" />
-                                ) : (
-                                  <Link2OffIcon aria-hidden="true" />
-                                )}
-                                Account access (placeholder)
                               </DropdownMenuItem>
                             </DropdownMenuGroup>
                           </DropdownMenuContent>
@@ -685,10 +661,10 @@ export function LecturerDirectory() {
         <div className="flex items-start gap-2 rounded-lg border border-dashed px-4 py-3 text-xs text-muted-foreground">
           <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
           <span>
-            Course shares are per course and sum to 100%. Portal access is an
-            account concern only; disabling it keeps the lecturer profile,
-            branch membership and course history. This page uses local mock data
-            only; actions do not persist.
+            You see the lecturers who teach at your branches, with only your
+            branches and their courses counted. Portal access is an account
+            concern only; disabling it keeps the lecturer profile, branches and
+            course history. A lecturer is never deleted.
           </span>
         </div>
       </div>
@@ -704,6 +680,9 @@ export function LecturerDirectory() {
         open={formOpen}
         onOpenChange={setFormOpen}
         lecturer={editingLecturer}
+        branches={branchesQuery.data ?? []}
+        branchesLoading={branchesQuery.isPending}
+        onSave={handleSave}
       />
     </main>
   )

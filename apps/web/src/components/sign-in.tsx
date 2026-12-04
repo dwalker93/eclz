@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { useEffect, useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
 import { Button, buttonVariants } from "@workspace/ui/components/button"
@@ -48,18 +48,25 @@ export function SignIn() {
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // Counts sign-ins started on this page, so a session check that began earlier cannot send the visitor away after a newer sign-in has begun.
+  const attempts = useRef(0)
 
   // Someone who is already signed in has no use for this page (Back from the portal, or a bookmark): send them to their portal. Also when the browser shows
   // the page from its back/forward cache, where nothing else would run. A restricted session, or one with no portal here, stays on this page.
   useEffect(() => {
     let cancelled = false
-    const check = () =>
-      api<Summary>("/auth/me")
+    const check = () => {
+      const attempt = attempts.current
+      return api<Summary>("/auth/me")
         .then((s) => {
+          if (cancelled || attempt !== attempts.current) return
+          // A session that still has to set its first password goes back to that step (a reload would otherwise show the credentials form for a signed-in visitor).
+          if (s.restriction === "set_password") return setStep("set_password")
           const to = s.restriction === null ? afterSignIn(params.get("next"), s.portals) : null
-          if (!cancelled && to) window.location.assign(to)
+          if (to) window.location.assign(to)
         })
         .catch(() => undefined)
+    }
     void check()
     const onShow = (e: PageTransitionEvent) => {
       if (e.persisted) void check()
@@ -90,6 +97,7 @@ export function SignIn() {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    attempts.current++
     setBusy(true)
     setError(null)
     void (async () => {

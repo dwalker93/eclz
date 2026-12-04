@@ -1,8 +1,8 @@
 import { createBetterAuth, createAuthService } from "@workspace/auth";
 import {
-  createAccessControlService, createAttendanceService, createCommissionRuleService, createContentService, createEnrollmentService, createExamService,
+  createAccessControlService, createAttendanceService, createBranchService, createCommissionRuleService, createContentService, createEnrollmentService, createExamService, createGradeLevelService,
   createFeeExceptionService, createGuardianService, createNoticeService, createPaymentService, createPayoutService, createPromotionService,
-  createReportService, createStudentService, hmacSigner, type Db,
+  createReportService, createStudentService, createSubjectService, createLecturerService, createCourseService, hmacSigner, type Db,
 } from "@workspace/domain";
 import { createApi, type ApiConfig } from "./app";
 import type { JobServices } from "./jobs";
@@ -62,6 +62,11 @@ export function createDefaultApi(o: DefaultApiOptions) {
     reports: createReportService(db, opts),
     guardians: createGuardianService(db, opts),
     commissionRules: createCommissionRuleService(db, opts),
+    branches: createBranchService(db),
+    gradeLevels: createGradeLevelService(db),
+    subjects: createSubjectService(db),
+    lecturers: createLecturerService(db),
+    courses: createCourseService(db),
     students: createStudentService(db, opts),
     enrollment: createEnrollmentService(db, opts),
     attendance: createAttendanceService(db, opts),

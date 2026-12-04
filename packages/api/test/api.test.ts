@@ -4,7 +4,7 @@
 import { afterAll, describe, test } from "bun:test";
 import { createApi, withPeerAddress } from "../src";
 import { createBetterAuth, createAuthService, totp } from "@workspace/auth";
-import { createAccessService, createNotificationService, createAccessControlService, createContentService, createAttendanceService, createEnrollmentService, createExamService, createFeeExceptionService, createCommissionRuleService, createGuardianService, createNoticeService, createPayoutService, createReportService, createPromotionService, createPaymentService, createStudentService, hmacSigner } from "@workspace/domain";
+import { createAccessService, createNotificationService, createAccessControlService, createContentService, createAttendanceService, createEnrollmentService, createExamService, createFeeExceptionService, createCommissionRuleService, createBranchService, createGradeLevelService, createSubjectService, createLecturerService, createCourseService, createGuardianService, createNoticeService, createPayoutService, createReportService, createPromotionService, createPaymentService, createStudentService, hmacSigner } from "@workspace/domain";
 import { eq } from "./helpers";
 import { createScenarioDb } from "./setup";
 
@@ -26,6 +26,11 @@ const notices = createNoticeService(db, { now });
 const reports = createReportService(db, { now });
 const guardians = createGuardianService(db, { now });
 const commissionRules = createCommissionRuleService(db, { now });
+const branches = createBranchService(db);
+const gradeLevels = createGradeLevelService(db);
+const subjects = createSubjectService(db);
+const lecturers = createLecturerService(db);
+const courses = createCourseService(db);
 const payments = createPaymentService(db, { signer: hmacSigner("s"), now, hooks: content.hooks });
 const students = createStudentService(db, { now });
 const enrollment = createEnrollmentService(db, { now });
@@ -35,7 +40,7 @@ const feeExceptions = createFeeExceptionService(db, { now });
 const promotion = createPromotionService(db, { now });
 const payouts = createPayoutService(db, { now });
 const ORIGIN = "https://admin.example.test";
-const app = createApi({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, config: { trustedOrigins: [ORIGIN], secureCookie: true } });
+const app = createApi({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, config: { trustedOrigins: [ORIGIN], secureCookie: true } });
 
 type Res = { status: number; json: any; cookie: string | null };
 async function call(method: string, path: string, opts: { body?: unknown; cookie?: string | null; origin?: string | null; raw?: string } = {}): Promise<Res> {
@@ -102,7 +107,7 @@ describe("guards and errors", () => {
   test("an empty trusted-origin list is refused at start-up", () => {
     let err: unknown;
     try {
-      createApi({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, config: { trustedOrigins: [] } });
+      createApi({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, config: { trustedOrigins: [] } });
     } catch (e) {
       err = e;
     }
@@ -1132,6 +1137,167 @@ describe("guardians and commission rules", () => {
     eq((await call("DELETE", `/admin/students/${near}/guardians/${gid}`, { cookie: editor })).json.error.code, "guardian_required");
   });
 
+  test("branch routes: staff list their own branches, only an all-branches branches.manage changes them", async () => {
+    const rootC = await staffCookie(root);
+    const staff = await newUser();
+    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
+    const staffC = await staffCookie(staff);
+
+    // reading: signed out is 401; branch staff see their branch only; the all-branches administrator sees every one
+    eq((await get("/admin/branches", "sms_session=bogus")).status, 401);
+    eq((await get("/admin/branches", staffC)).json.branches.map((b: { id: string }) => b.id), [b1]);
+    const all = await get("/admin/branches", rootC);
+    eq([all.status, all.json.branches.length >= 1, all.json.branches.some((b: { isDefault: boolean }) => b.isDefault)], [200, true, true]);
+
+    // changing: branch staff are refused whatever they ask for
+    eq((await post("/admin/branches", { name: "Sneaky" }, staffC)).status, 403);
+    eq((await call("PATCH", `/admin/branches/${b1}`, { body: { name: "Renamed" }, cookie: staffC })).status, 403);
+    eq((await post(`/admin/branches/${b1}/default`, undefined, staffC)).status, 403);
+    eq((await post("/admin/branches", { name: "Sneaky" }, "sms_session=bogus")).status, 401);
+
+    const made = await post("/admin/branches", { name: " API Branch ", address: "1 Road", phone: "011 222 3333" }, rootC);
+    eq([made.status, made.json.branch.name, made.json.branch.isDefault], [201, "API Branch", false]);
+    const bid = made.json.branch.id as string;
+    eq((await post("/admin/branches", { name: "api branch" }, rootC)).json.error.code, "invalid_input");
+    eq((await post("/admin/branches", { name: "x", surprise: 1 }, rootC)).status, 400);
+    eq((await post("/admin/branches", { name: 5 }, rootC)).status, 400);
+    eq((await post("/admin/branches", { name: "Default says no", isDefault: "yes" }, rootC)).status, 400);
+
+    const edited = await call("PATCH", `/admin/branches/${bid}`, { body: { address: null, phone: "011 999 0000" }, cookie: rootC });
+    eq([edited.status, edited.json.branch.address, edited.json.branch.phone, edited.json.branch.name], [200, null, "011 999 0000", "API Branch"]);
+    eq((await call("PATCH", `/admin/branches/${bid}`, { body: { isDefault: true }, cookie: rootC })).status, 400); // the default has its own route
+    eq((await call("PATCH", "/admin/branches/not-a-uuid", { body: { name: "x" }, cookie: rootC })).status, 400);
+    eq((await call("PATCH", "/admin/branches/00000000-0000-4000-8000-000000000000", { body: { name: "x" }, cookie: rootC })).status, 404);
+
+    const dflt = await post(`/admin/branches/${bid}/default`, undefined, rootC);
+    eq([dflt.status, dflt.json.branch.isDefault], [200, true]);
+    eq((await get("/admin/branches", rootC)).json.branches.filter((b: { isDefault: boolean }) => b.isDefault).map((b: { id: string }) => b.id), [bid]);
+    eq((await post("/admin/branches/00000000-0000-4000-8000-000000000000/default", undefined, rootC)).status, 404);
+  });
+
+  test("grade level routes: staff list them, only an all-branches courses.manage adds or edits, the ordinal is never sent", async () => {
+    const rootC = await staffCookie(root);
+    const staff = await newUser();
+    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
+    const staffC = await staffCookie(staff);
+
+    eq((await get("/admin/grade-levels", "sms_session=bogus")).status, 401);
+    const seen = await get("/admin/grade-levels", staffC);
+    eq([seen.status, seen.json.gradeLevels.length, seen.json.gradeLevels[0].name, seen.json.gradeLevels[0].ordinal], [200, 13, "Grade 1", 1]);
+
+    eq((await post("/admin/grade-levels", { name: "Grade 14", stage: "advanced_level" }, staffC)).status, 403);
+    eq((await call("PATCH", `/admin/grade-levels/${seen.json.gradeLevels[0].id}`, { body: { name: "Renamed" }, cookie: staffC })).status, 403);
+    eq((await post("/admin/grade-levels", { name: "Grade 14", stage: "advanced_level" }, "sms_session=bogus")).status, 401);
+
+    const made = await post("/admin/grade-levels", { name: " API Grade ", stage: "primary" }, rootC);
+    eq([made.status, made.json.gradeLevel.name, made.json.gradeLevel.ordinal], [201, "API Grade", 14]);
+    const gid = made.json.gradeLevel.id as string;
+    eq((await post("/admin/grade-levels", { name: "api grade", stage: "primary" }, rootC)).json.error.code, "invalid_input");
+    eq((await post("/admin/grade-levels", { name: "Bad stage", stage: "college" }, rootC)).json.error.code, "invalid_input");
+    eq((await post("/admin/grade-levels", { name: "Sets ordinal", stage: "primary", ordinal: 1 }, rootC)).status, 400);
+    eq((await post("/admin/grade-levels", { name: "No stage" }, rootC)).status, 400);
+
+    const edited = await call("PATCH", `/admin/grade-levels/${gid}`, { body: { stage: "junior" }, cookie: rootC });
+    eq([edited.status, edited.json.gradeLevel.stage, edited.json.gradeLevel.name, edited.json.gradeLevel.ordinal], [200, "junior", "API Grade", 14]);
+    eq((await call("PATCH", `/admin/grade-levels/${gid}`, { body: { ordinal: 3 }, cookie: rootC })).status, 400);
+    eq((await call("PATCH", "/admin/grade-levels/not-a-uuid", { body: { name: "x" }, cookie: rootC })).status, 400);
+    eq((await call("PATCH", "/admin/grade-levels/00000000-0000-4000-8000-000000000000", { body: { name: "x" }, cookie: rootC })).status, 404);
+  });
+
+  test("subject routes: staff list them, only an all-branches courses.manage adds or edits", async () => {
+    const rootC = await staffCookie(root);
+    const staff = await newUser();
+    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
+    const staffC = await staffCookie(staff);
+
+    eq((await get("/admin/subjects", "sms_session=bogus")).status, 401);
+    eq((await get("/admin/subjects", staffC)).status, 200);
+    eq((await post("/admin/subjects", { name: "Sneaky" }, staffC)).status, 403);
+    eq((await post("/admin/subjects", { name: "Sneaky" }, "sms_session=bogus")).status, 401);
+
+    const made = await post("/admin/subjects", { name: " API Subject ", code: "api-1" }, rootC);
+    eq([made.status, made.json.subject.name, made.json.subject.code, made.json.subject.courseCount], [201, "API Subject", "API-1", 0]);
+    const sid = made.json.subject.id as string;
+    eq((await call("PATCH", `/admin/subjects/${sid}`, { body: { name: "Renamed" }, cookie: staffC })).status, 403);
+    eq((await post("/admin/subjects", { name: "api subject" }, rootC)).json.error.code, "invalid_input");
+    eq((await post("/admin/subjects", { name: "Other", code: "API-1" }, rootC)).json.error.code, "invalid_input");
+    eq((await post("/admin/subjects", { name: "x", surprise: 1 }, rootC)).status, 400);
+    eq((await post("/admin/subjects", { code: "NONAME" }, rootC)).status, 400);
+
+    const edited = await call("PATCH", `/admin/subjects/${sid}`, { body: { code: null }, cookie: rootC });
+    eq([edited.status, edited.json.subject.code, edited.json.subject.name], [200, null, "API Subject"]);
+    eq((await call("PATCH", `/admin/subjects/${sid}`, { body: { id: sid }, cookie: rootC })).status, 400);
+    eq((await call("PATCH", "/admin/subjects/not-a-uuid", { body: { name: "x" }, cookie: rootC })).status, 400);
+    eq((await call("PATCH", "/admin/subjects/00000000-0000-4000-8000-000000000000", { body: { name: "x" }, cookie: rootC })).status, 404);
+    eq((await get("/admin/subjects", staffC)).json.subjects.some((s: { id: string }) => s.id === sid), true);
+  });
+
+  test("lecturer routes: staff list the lecturers of their branches, only an all-branches lecturers.manage adds or edits", async () => {
+    const rootC = await staffCookie(root);
+    const staff = await newUser();
+    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
+    const staffC = await staffCookie(staff);
+
+    eq((await get("/admin/lecturers", "sms_session=bogus")).status, 401);
+    eq((await post("/admin/lecturers", { fullName: "Sneaky", branchIds: [b1] }, staffC)).status, 403);
+    eq((await post("/admin/lecturers", { fullName: "Sneaky", branchIds: [b1] }, "sms_session=bogus")).status, 401);
+
+    const made = await post("/admin/lecturers", { fullName: " API Lecturer ", qualification: "B.Sc.", branchIds: [b1, b2] }, rootC);
+    eq([made.status, made.json.lecturer.fullName, made.json.lecturer.branches.length, made.json.lecturer.portalEnabled], [201, "API Lecturer", 2, false]);
+    const lid = made.json.lecturer.id as string;
+
+    // branch staff see the lecturer with their own branch only
+    const seen = (await get("/admin/lecturers", staffC)).json.lecturers.find((l: { id: string }) => l.id === lid);
+    eq(seen.branches.map((b: { id: string }) => b.id), [b1]);
+    const only2 = await post("/admin/lecturers", { fullName: "Only Two", branchIds: [b2] }, rootC);
+    eq((await get("/admin/lecturers", staffC)).json.lecturers.some((l: { id: string }) => l.id === only2.json.lecturer.id), false);
+
+    eq((await call("PATCH", `/admin/lecturers/${lid}`, { body: { fullName: "Renamed" }, cookie: staffC })).status, 403);
+    eq((await post("/admin/lecturers", { fullName: "No branches", branchIds: [] }, rootC)).status, 400);
+    eq((await post("/admin/lecturers", { fullName: "x", branchIds: ["nope"] }, rootC)).status, 400);
+    eq((await post("/admin/lecturers", { fullName: "x", branchIds: [b1], portalEnabled: true }, rootC)).status, 400); // the portal is not set here
+    eq((await post("/admin/lecturers", { branchIds: [b1] }, rootC)).status, 400);
+
+    const edited = await call("PATCH", `/admin/lecturers/${lid}`, { body: { qualification: null, branchIds: [b1] }, cookie: rootC });
+    eq([edited.status, edited.json.lecturer.qualification, edited.json.lecturer.branches.length, edited.json.lecturer.fullName], [200, null, 1, "API Lecturer"]);
+    eq((await call("PATCH", `/admin/lecturers/${lid}`, { body: { portalEnabled: true }, cookie: rootC })).status, 400);
+    eq((await call("PATCH", "/admin/lecturers/not-a-uuid", { body: { fullName: "x" }, cookie: rootC })).status, 400);
+    eq((await call("PATCH", "/admin/lecturers/00000000-0000-4000-8000-000000000000", { body: { fullName: "x" }, cookie: rootC })).status, 404);
+  });
+
+  test("course routes: staff see their branches' courses, courses.manage in the course's branch changes them, fixed fields are not accepted", async () => {
+    const rootC = await staffCookie(root);
+    const subjId = await id(`INSERT INTO subject (name) VALUES ('Course Route Subject')`);
+    const mk = (branch: string, name: string) => id(`INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, $3, 'class', 'active')`, [subjId, branch, name]);
+    const own = await mk(b1, "Mine class");
+    const other = await mk(b2, "Theirs class");
+    await q(`INSERT INTO role (name, description) VALUES ('course_manager_api', 'custom')`);
+    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'course_manager_api' AND p.code = 'courses.manage'`);
+    const manager = await newUser();
+    await acl.assignRole({ userId: manager, roleName: "course_manager_api", branchId: b1, actor: root });
+    const managerC = await staffCookie(manager);
+    const staff = await newUser();
+    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
+    const staffC = await staffCookie(staff);
+
+    eq((await get("/admin/courses", "sms_session=bogus")).status, 401);
+    const mine = (await get("/admin/courses", staffC)).json.courses.map((c: { name: string }) => c.name);
+    eq([mine.includes("Mine class"), mine.includes("Theirs class")], [true, false]);
+    eq((await get(`/admin/courses/${own}`, staffC)).json.course.subject.name, "Course Route Subject");
+    eq((await get(`/admin/courses/${other}`, staffC)).status, 404);
+    eq((await get("/admin/courses/not-a-uuid", staffC)).status, 400);
+
+    eq((await call("PATCH", `/admin/courses/${own}`, { body: { name: "Nope" }, cookie: staffC })).status, 403);
+    eq((await call("PATCH", `/admin/courses/${other}`, { body: { name: "Nope" }, cookie: managerC })).status, 403);
+    const edited = await call("PATCH", `/admin/courses/${own}`, { body: { name: "Renamed class", capacity: 25, deliveryMode: "online", status: "closed" }, cookie: managerC });
+    eq([edited.status, edited.json.course.name, edited.json.course.capacity, edited.json.course.deliveryMode, edited.json.course.status], [200, "Renamed class", 25, "online", "closed"]);
+    eq((await call("PATCH", `/admin/courses/${own}`, { body: { status: "draft" }, cookie: managerC })).json.error.code, "invalid_input");
+    eq((await call("PATCH", `/admin/courses/${own}`, { body: { kind: "program" }, cookie: rootC })).status, 400);
+    eq((await call("PATCH", `/admin/courses/${own}`, { body: { branchId: b2 }, cookie: rootC })).status, 400);
+    eq((await call("PATCH", `/admin/courses/${own}`, { body: { capacity: 1.5 }, cookie: rootC })).status, 400);
+    eq((await call("PATCH", `/admin/courses/00000000-0000-4000-8000-000000000000`, { body: { name: "x" }, cookie: rootC })).status, 404);
+  });
+
   test("commission rule routes need an all-branches commissions.manage", async () => {
     await q(`INSERT INTO role (name, description) VALUES ('rules_b1', 'custom') ON CONFLICT DO NOTHING`);
     await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'rules_b1' AND p.code = 'commissions.manage' ON CONFLICT DO NOTHING`);
@@ -1182,7 +1348,7 @@ describe("guardians and commission rules", () => {
 
 // ---- review hardening
 
-const deps = { db, auth, acl, payments, content, notices, reports, guardians, commissionRules, students, enrollment, attendance, exams, feeExceptions, promotion, payouts };
+const deps = { db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, students, enrollment, attendance, exams, feeExceptions, promotion, payouts };
 const appWith = (config: Record<string, unknown>, over: Record<string, unknown> = {}) => createApi({ ...deps, ...over, config: { trustedOrigins: [ORIGIN], secureCookie: true, ...config } } as Parameters<typeof createApi>[0]);
 const signInWrong = (a: ReturnType<typeof appWith>, headers: Record<string, string> = {}, env?: unknown) =>
   a.request("/auth/sign-in", { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", ...headers }, body: JSON.stringify({ identifier: "nobody@example.com", password: "wrong password!!" }) }, env);

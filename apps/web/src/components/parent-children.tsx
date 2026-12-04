@@ -51,16 +51,16 @@ const childPageLinks: Array<{
   icon: LucideIcon
   url?: string
 }> = [
-  { title: "Courses", icon: BookOpenIcon, url: "/portal/courses" },
+  { title: "Courses", icon: BookOpenIcon, url: "/portal/parent/courses" },
   {
     title: "Timetable",
     icon: CalendarClockIcon,
-    url: "/portal/timetable",
+    url: "/portal/parent/timetable",
   },
   {
     title: "Attendance",
     icon: ClipboardCheckIcon,
-    url: "/portal/attendance",
+    url: "/portal/parent/attendance",
   },
   { title: "Exams & Results", icon: AwardIcon },
   { title: "Invoices & Payments", icon: WalletCardsIcon },

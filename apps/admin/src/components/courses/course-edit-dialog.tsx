@@ -1,0 +1,254 @@
+"use client"
+
+import { useEffect, useState } from "react"
+import type { FormEvent } from "react"
+
+import { Button } from "@workspace/ui/components/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@workspace/ui/components/dialog"
+import { Input } from "@workspace/ui/components/input"
+import { Label } from "@workspace/ui/components/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@workspace/ui/components/select"
+import { InfoIcon } from "lucide-react"
+
+import { nextCourseStatuses } from "@/hooks/courses/types"
+import type { CourseEdit, CourseRow } from "@/hooks/courses/types"
+import {
+  courseStatusLabels,
+  deliveryModeLabels,
+  type CourseStatus,
+  type DeliveryMode,
+} from "@/lib/courses-data"
+
+const deliveryOptions = (
+  Object.keys(deliveryModeLabels) as DeliveryMode[]
+).map((value) => ({ value, label: deliveryModeLabels[value] }))
+
+type CourseEditDialogProps = {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  course: CourseRow | null
+  /** Saves; rejects with an Error whose message is shown in the dialog. */
+  onSave: (input: CourseEdit, courseId: string) => Promise<void>
+}
+
+export function CourseEditDialog({
+  open,
+  onOpenChange,
+  course,
+  onSave,
+}: CourseEditDialogProps) {
+  const [name, setName] = useState("")
+  const [capacity, setCapacity] = useState("")
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("physical")
+  const [batchLabel, setBatchLabel] = useState("")
+  const [status, setStatus] = useState<CourseStatus>("active")
+  const [errors, setErrors] = useState<{ name?: string; capacity?: string }>({})
+  const [serverError, setServerError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (!open || !course) return
+    setName(course.name)
+    setCapacity(course.capacity === null ? "" : String(course.capacity))
+    setDeliveryMode(course.deliveryMode)
+    setBatchLabel(course.batchLabel ?? "")
+    setStatus(course.status)
+    setErrors({})
+    setServerError(null)
+  }, [open, course?.id])
+
+  if (!course) return null
+  const statusOptions = [course.status, ...nextCourseStatuses[course.status]].map(
+    (value) => ({ value, label: courseStatusLabels[value] })
+  )
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!course) return
+    const n = name.trim().replace(/\s+/g, " ")
+    const cap = capacity.trim()
+    const next: { name?: string; capacity?: string } = {}
+    if (!n) next.name = "Course name is required."
+    let parsed: number | null = null
+    if (cap) {
+      parsed = Number(cap)
+      if (!Number.isInteger(parsed) || parsed < 1)
+        next.capacity = "Capacity is a whole number of 1 or more, or leave it blank."
+      else if (parsed < course.activeEnrollments)
+        next.capacity = `${course.activeEnrollments} students are enrolled; capacity cannot be lower.`
+    }
+    setErrors(next)
+    if (Object.keys(next).length > 0) return
+    setServerError(null)
+    setSaving(true)
+    try {
+      await onSave(
+        {
+          name: n,
+          capacity: parsed,
+          deliveryMode,
+          batchLabel: batchLabel.trim() || null,
+          status,
+        },
+        course.id
+      )
+    } catch (error) {
+      setServerError(
+        error instanceof Error ? error.message : "Could not save the course."
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Edit course</DialogTitle>
+          <DialogDescription>
+            {course.subject.name} · {course.branch.name}
+          </DialogDescription>
+        </DialogHeader>
+
+        <form
+          id="course-edit-form"
+          className="flex flex-col gap-4"
+          onSubmit={handleSubmit}
+          noValidate
+        >
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="course-name">Course name</Label>
+            <Input
+              id="course-name"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              aria-invalid={errors.name ? true : undefined}
+            />
+            {errors.name ? (
+              <p className="text-xs text-destructive">{errors.name}</p>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="course-capacity">Capacity</Label>
+              <Input
+                id="course-capacity"
+                inputMode="numeric"
+                value={capacity}
+                onChange={(event) => setCapacity(event.target.value)}
+                placeholder="No limit"
+                aria-invalid={errors.capacity ? true : undefined}
+              />
+              {errors.capacity ? (
+                <p className="text-xs text-destructive">{errors.capacity}</p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  {course.activeEnrollments} enrolled now.
+                </p>
+              )}
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="course-batch">Batch label</Label>
+              <Input
+                id="course-batch"
+                value={batchLabel}
+                onChange={(event) => setBatchLabel(event.target.value)}
+                maxLength={50}
+                placeholder="e.g. 2027 A/L"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="course-delivery">Delivery mode</Label>
+              <Select
+                items={deliveryOptions}
+                value={deliveryMode}
+                onValueChange={(value) =>
+                  setDeliveryMode((value ?? "physical") as DeliveryMode)
+                }
+              >
+                <SelectTrigger id="course-delivery" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {deliveryOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="course-status">Status</Label>
+              <Select
+                items={statusOptions}
+                value={status}
+                onValueChange={(value) =>
+                  setStatus((value ?? course.status) as CourseStatus)
+                }
+              >
+                <SelectTrigger id="course-status" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {statusOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          {serverError ? (
+            <p role="alert" className="text-sm text-destructive">
+              {serverError}
+            </p>
+          ) : null}
+
+          <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+            <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              Only an active course takes new enrolments. Closing stops them and
+              can be undone; archiving is final and needs no active enrolments.
+              The kind, learning mode, branch and subject cannot change once a
+              course exists.
+            </span>
+          </div>
+        </form>
+
+        <DialogFooter className="gap-2">
+          <Button
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+            disabled={saving}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" form="course-edit-form" disabled={saving}>
+            {saving ? "Saving" : "Save changes"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

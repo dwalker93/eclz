@@ -156,6 +156,9 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
       const headers = new Headers();
       if (input.ip) headers.set("x-sms-client-ip", input.ip);
       if (input.userAgent) headers.set("user-agent", input.userAgent);
+      // Real time, before the password is checked: credential changes stamp `updated_at` on the real clock, and a change that commits after this instant may have
+      // made the password about to be checked out of date (see the guard below).
+      const startedAt = new Date();
       const res = (await auth.api.signInIdentifier({ body: { identifier: input.identifier, password: input.password }, headers, asResponse: true })) as Response;
       if (!res.ok) {
         const code = await errorCode(res);
@@ -171,7 +174,19 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
       }
       const token = await cookieValue(res, "session");
       if (!token) throw new Error("no session was issued");
-      return signedIn(token);
+      const out = await signedIn(token);
+      // Better Auth checks the password and makes the session as separate steps. A password reset or change that commits in between has already ended the sessions
+      // it knew of, so this one would outlive it and belong to a password that no longer works. Under the user-row lock (which those changes hold until they
+      // commit), refuse a session made from a credential that changed since this sign-in began, or that is gone.
+      const stale = await db.transaction(async (tx) => {
+        await tx.select({ id: user.id }).from(user).where(eq(user.id, out.principal.userId)).for("update");
+        const cred = await credentialOf(tx, out.principal.userId);
+        const old = !cred?.password || cred.updatedAt.getTime() >= startedAt.getTime();
+        if (old) await tx.delete(baSession).where(eq(baSession.id, out.principal.sessionId));
+        return old;
+      });
+      if (stale) throw bad();
+      return out;
     },
 
     /**

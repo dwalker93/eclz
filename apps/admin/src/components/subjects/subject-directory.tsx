@@ -17,7 +17,6 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
@@ -49,7 +48,6 @@ import {
   ChevronRightIcon,
   CircleSlashIcon,
   CopyIcon,
-  DownloadIcon,
   EllipsisVerticalIcon,
   EyeIcon,
   InfoIcon,
@@ -57,7 +55,6 @@ import {
   LibraryBigIcon,
   PencilIcon,
   PlusIcon,
-  PresentationIcon,
   RefreshCwIcon,
   SearchIcon,
   XIcon,
@@ -66,13 +63,16 @@ import {
 import { SubjectDetailSheet } from "@/components/subjects/subject-detail-sheet"
 import { SubjectFormDialog } from "@/components/subjects/subject-form-dialog"
 import { usePagination } from "@/hooks/use-pagination"
-import type { SubjectRecord } from "@/lib/courses-data"
-import {
-  getSubjectUsageCounts,
-  subjectCoverageFilterOptions,
-  subjectDirectory,
-  type SubjectDirectoryRecord,
-} from "@/lib/subjects-data"
+import type { SubjectInput, SubjectRow } from "@/hooks/subjects/types"
+import { useCreateSubject } from "@/hooks/subjects/use-create-subject"
+import { useSubjects } from "@/hooks/subjects/use-subjects"
+import { useUpdateSubject } from "@/hooks/subjects/use-update-subject"
+
+const subjectCoverageFilterOptions = [
+  { value: "all", label: "All subjects" },
+  { value: "with-courses", label: "With courses" },
+  { value: "without-courses", label: "No courses" },
+]
 
 const PAGE_SIZE = 8
 
@@ -80,37 +80,26 @@ export function SubjectDirectory() {
   const [search, setSearch] = useState("")
   const [coverageFilter, setCoverageFilter] = useState("all")
   const [page, setPage] = useState(1)
-  const [selectedSubject, setSelectedSubject] =
-    useState<SubjectDirectoryRecord | null>(null)
+  const subjectsQuery = useSubjects()
+  const subjects = useMemo(() => subjectsQuery.data ?? [], [subjectsQuery.data])
+  const createSubject = useCreateSubject()
+  const updateSubject = useUpdateSubject()
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detailOpen, setDetailOpen] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
-  const [editingSubject, setEditingSubject] = useState<SubjectRecord | null>(
+  const [editingSubject, setEditingSubject] = useState<SubjectRow | null>(
     null
   )
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
 
   useEffect(() => {
     setPage(1)
   }, [search, coverageFilter])
 
-  useEffect(() => {
-    if (!isRefreshing) return
-
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Catalog refreshed from local mock data. No server request was made."
-      )
-    }, 500)
-
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
-
   const filteredSubjects = useMemo(() => {
     const query = search.trim().toLowerCase()
 
-    return subjectDirectory.filter((subject) => {
+    return subjects.filter((subject) => {
       const matchesSearch =
         query.length === 0 ||
         [subject.code ?? "", subject.name].some((value) =>
@@ -125,7 +114,7 @@ export function SubjectDirectory() {
 
       return matchesSearch && matchesCoverage
     })
-  }, [search, coverageFilter])
+  }, [subjects, search, coverageFilter])
 
   const totalPages = Math.max(1, Math.ceil(filteredSubjects.length / PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
@@ -142,7 +131,16 @@ export function SubjectDirectory() {
   })
 
   const hasActiveFilters = search.length > 0 || coverageFilter !== "all"
-  const usage = getSubjectUsageCounts()
+  const usage = useMemo(
+    () => ({
+      total: subjects.length,
+      withCourses: subjects.filter((s) => s.courseCount > 0).length,
+      withoutCourses: subjects.filter((s) => s.courseCount === 0).length,
+      courseLinks: subjects.reduce((n, s) => n + s.courseCount, 0),
+    }),
+    [subjects]
+  )
+  const selectedSubject = subjects.find((s) => s.id === selectedId) ?? null
 
   function clearFilters() {
     setSearch("")
@@ -154,17 +152,28 @@ export function SubjectDirectory() {
     setFormOpen(true)
   }
 
-  function openEdit(subject: SubjectRecord) {
+  function openEdit(subject: SubjectRow) {
     setEditingSubject(subject)
     setFormOpen(true)
   }
 
-  function openSubject(subject: SubjectDirectoryRecord) {
-    setSelectedSubject(subject)
+  function openSubject(subject: SubjectRow) {
+    setSelectedId(subject.id)
     setDetailOpen(true)
   }
 
-  async function copyCode(subject: SubjectDirectoryRecord) {
+  async function handleSave(input: SubjectInput, subjectId: string | null) {
+    if (subjectId) {
+      await updateSubject.mutateAsync({ id: subjectId, ...input })
+      setNotice(`“${input.name}” updated.`)
+    } else {
+      await createSubject.mutateAsync(input)
+      setNotice(`“${input.name}” added.`)
+    }
+    setFormOpen(false)
+  }
+
+  async function copyCode(subject: SubjectRow) {
     if (!subject.code) {
       setNotice(`“${subject.name}” has no code set.`)
       return
@@ -186,22 +195,11 @@ export function SubjectDirectory() {
             <h1 className="text-2xl font-semibold tracking-tight">Subjects</h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
               The subject catalog used by courses and class setup. Subjects
-              store only a code and a name; counts and teachers are derived from
-              courses. All records on this page are sample data.
+              store only a code and a name; counts are derived from courses that
+              are not archived.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={() =>
-                setNotice(
-                  "Export is a placeholder in this UI demo. No file was generated."
-                )
-              }
-            >
-              <DownloadIcon data-icon="inline-start" />
-              Export
-            </Button>
             <Button onClick={openCreate}>
               <PlusIcon data-icon="inline-start" />
               Add subject
@@ -214,7 +212,7 @@ export function SubjectDirectory() {
             icon={<LibraryBigIcon aria-hidden="true" />}
             value={usage.total}
             label="Subjects"
-            hint="Catalog entries in the sample data"
+            hint="Entries in the catalog"
           />
           <SummaryCard
             icon={<BookOpenIcon aria-hidden="true" />}
@@ -272,14 +270,14 @@ export function SubjectDirectory() {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => setIsRefreshing(true)}
-              disabled={isRefreshing}
+              onClick={() => void subjectsQuery.refetch()}
+              disabled={subjectsQuery.isFetching}
             >
               <RefreshCwIcon
                 data-icon="inline-start"
-                className={isRefreshing ? "animate-spin" : undefined}
+                className={subjectsQuery.isFetching ? "animate-spin" : undefined}
               />
-              {isRefreshing ? "Refreshing" : "Refresh"}
+              {subjectsQuery.isFetching ? "Refreshing" : "Refresh"}
             </Button>
           </CardHeader>
 
@@ -339,20 +337,34 @@ export function SubjectDirectory() {
                 </TableHead>
                 <TableHead className="text-muted-foreground">Subject</TableHead>
                 <TableHead className="text-muted-foreground">Courses</TableHead>
-                <TableHead className="text-muted-foreground">
-                  Teachers
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  Branches
-                </TableHead>
                 <TableHead className="w-12 pr-4 text-right sm:pr-6">
                   <span className="sr-only">Actions</span>
                 </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {isRefreshing ? (
+              {subjectsQuery.isPending ? (
                 <SubjectTableSkeleton />
+              ) : subjectsQuery.isError ? (
+                <TableRow>
+                  <TableCell colSpan={4} className="h-48 text-center" role="alert">
+                    <div className="flex flex-col items-center gap-3">
+                      <p className="text-sm font-medium">
+                        Could not load subjects
+                      </p>
+                      <p className="text-sm text-muted-foreground">
+                        {subjectsQuery.error.message}
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void subjectsQuery.refetch()}
+                      >
+                        Try again
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
               ) : visibleSubjects.length > 0 ? (
                 visibleSubjects.map((subject) => (
                   <TableRow key={subject.id}>
@@ -411,39 +423,6 @@ export function SubjectDirectory() {
                       </div>
                     </TableCell>
 
-                    <TableCell>
-                      <div className="flex items-center gap-1.5">
-                        <PresentationIcon
-                          className="size-3.5 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        <span className="tabular-nums">
-                          {subject.lecturerCount}
-                        </span>
-                        <span className="text-muted-foreground">
-                          {subject.lecturerCount === 1 ? "teacher" : "teachers"}
-                        </span>
-                      </div>
-                    </TableCell>
-
-                    <TableCell>
-                      {subject.branchNames.length > 0 ? (
-                        <div className="flex max-w-[220px] flex-wrap gap-1">
-                          {subject.branchNames.map((branchName) => (
-                            <Badge
-                              key={branchName}
-                              variant="outline"
-                              className="rounded-full text-xs"
-                            >
-                              {branchName}
-                            </Badge>
-                          ))}
-                        </div>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-
                     <TableCell className="pr-4 text-right sm:pr-6">
                       <DropdownMenu>
                         <DropdownMenuTrigger
@@ -473,7 +452,7 @@ export function SubjectDirectory() {
                             </DropdownMenuItem>
                             <DropdownMenuItem onClick={() => openEdit(subject)}>
                               <PencilIcon aria-hidden="true" />
-                              Edit subject (demo)
+                              Edit subject
                             </DropdownMenuItem>
                             <DropdownMenuItem
                               onClick={() => copyCode(subject)}
@@ -481,17 +460,6 @@ export function SubjectDirectory() {
                             >
                               <CopyIcon aria-hidden="true" />
                               Copy code
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              onClick={() =>
-                                setNotice(
-                                  `Adding a course under “${subject.name}” is a placeholder in this UI demo. Use Create class or Create program on Courses & Classes.`
-                                )
-                              }
-                            >
-                              <BookOpenIcon aria-hidden="true" />
-                              Add course (demo)
                             </DropdownMenuItem>
                           </DropdownMenuGroup>
                         </DropdownMenuContent>
@@ -501,7 +469,7 @@ export function SubjectDirectory() {
                 ))
               ) : (
                 <TableRow>
-                  <TableCell colSpan={6} className="h-64 text-center">
+                  <TableCell colSpan={4} className="h-64 text-center">
                     <div className="flex flex-col items-center gap-3">
                       <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
                         <LibraryBigIcon className="size-5" aria-hidden="true" />
@@ -634,7 +602,8 @@ export function SubjectDirectory() {
         open={formOpen}
         onOpenChange={setFormOpen}
         subject={editingSubject}
-        onSaved={(message) => setNotice(message)}
+        others={subjects}
+        onSave={handleSave}
       />
     </main>
   )
@@ -686,12 +655,6 @@ function SubjectTableSkeleton() {
           </TableCell>
           <TableCell>
             <Skeleton className="h-3.5 w-16" />
-          </TableCell>
-          <TableCell>
-            <Skeleton className="h-3.5 w-16" />
-          </TableCell>
-          <TableCell>
-            <Skeleton className="h-5 w-20 rounded-full" />
           </TableCell>
           <TableCell className="pr-4 sm:pr-6">
             <Skeleton className="ml-auto size-7 rounded-md" />

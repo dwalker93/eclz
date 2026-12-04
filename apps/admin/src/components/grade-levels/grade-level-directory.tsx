@@ -17,7 +17,6 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
@@ -48,7 +47,6 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
-  DownloadIcon,
   EllipsisVerticalIcon,
   EyeIcon,
   InfoIcon,
@@ -67,12 +65,14 @@ import { GradeLevelDetailSheet } from "@/components/grade-levels/grade-level-det
 import { GradeLevelFormDialog } from "@/components/grade-levels/grade-level-form-dialog"
 import { GradeStageBadge } from "@/components/grade-levels/grade-stage-badge"
 import { usePagination } from "@/hooks/use-pagination"
-import {
-  getGradeLevelUsage,
-  gradeLevelDirectory,
-  gradeLevelStageFilterOptions,
-  type GradeLevelDirectoryRecord,
-} from "@/lib/grade-levels-data"
+import { useCreateGradeLevel } from "@/hooks/grade-levels/use-create-grade-level"
+import { useGradeLevels } from "@/hooks/grade-levels/use-grade-levels"
+import { useUpdateGradeLevel } from "@/hooks/grade-levels/use-update-grade-level"
+import type {
+  GradeLevelInput,
+  GradeLevelRow,
+} from "@/hooks/grade-levels/types"
+import { gradeLevelStageFilterOptions } from "@/lib/grade-stages"
 import { stageLabel } from "@/lib/students-data"
 
 const PAGE_SIZE = 8
@@ -81,36 +81,28 @@ export function GradeLevelDirectory() {
   const [search, setSearch] = useState("")
   const [stageFilter, setStageFilter] = useState("all")
   const [page, setPage] = useState(1)
-  const [selectedGradeLevel, setSelectedGradeLevel] =
-    useState<GradeLevelDirectoryRecord | null>(null)
+  const gradeLevelsQuery = useGradeLevels()
+  const gradeLevels = useMemo(
+    () => gradeLevelsQuery.data ?? [],
+    [gradeLevelsQuery.data]
+  )
+  const createGradeLevel = useCreateGradeLevel()
+  const updateGradeLevel = useUpdateGradeLevel()
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detailOpen, setDetailOpen] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
   const [editingGradeLevel, setEditingGradeLevel] =
-    useState<GradeLevelDirectoryRecord | null>(null)
+    useState<GradeLevelRow | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
 
   useEffect(() => {
     setPage(1)
   }, [search, stageFilter])
 
-  useEffect(() => {
-    if (!isRefreshing) return
-
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Grade level list refreshed from local mock data. No server request was made."
-      )
-    }, 500)
-
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
-
   const filteredGradeLevels = useMemo(() => {
     const query = search.trim().toLowerCase()
 
-    return gradeLevelDirectory.filter((gradeLevel) => {
+    return gradeLevels.filter((gradeLevel) => {
       const matchesSearch =
         query.length === 0 ||
         [
@@ -124,7 +116,7 @@ export function GradeLevelDirectory() {
 
       return matchesSearch && matchesStage
     })
-  }, [search, stageFilter])
+  }, [gradeLevels, search, stageFilter])
 
   const totalPages = Math.max(
     1,
@@ -144,7 +136,20 @@ export function GradeLevelDirectory() {
   })
 
   const hasActiveFilters = search.length > 0 || stageFilter !== "all"
-  const usage = getGradeLevelUsage()
+  const usage = useMemo(
+    () => ({
+      total: gradeLevels.length,
+      placedStudents: gradeLevels.reduce((n, g) => n + g.studentCount, 0),
+      coursePlacements: gradeLevels.reduce((n, g) => n + g.courseCount, 0),
+      stages: new Set(gradeLevels.map((g) => g.stage)).size,
+    }),
+    [gradeLevels]
+  )
+  const nextNames = useMemo(
+    () => new Map(gradeLevels.map((g, i) => [g.id, gradeLevels[i + 1]?.name ?? null])),
+    [gradeLevels]
+  )
+  const selectedGradeLevel = gradeLevels.find((g) => g.id === selectedId) ?? null
 
   function clearFilters() {
     setSearch("")
@@ -156,17 +161,28 @@ export function GradeLevelDirectory() {
     setFormOpen(true)
   }
 
-  function openEdit(gradeLevel: GradeLevelDirectoryRecord) {
+  function openEdit(gradeLevel: GradeLevelRow) {
     setEditingGradeLevel(gradeLevel)
     setFormOpen(true)
   }
 
-  function openGradeLevel(gradeLevel: GradeLevelDirectoryRecord) {
-    setSelectedGradeLevel(gradeLevel)
+  function openGradeLevel(gradeLevel: GradeLevelRow) {
+    setSelectedId(gradeLevel.id)
     setDetailOpen(true)
   }
 
-  async function copyName(gradeLevel: GradeLevelDirectoryRecord) {
+  async function handleSave(input: GradeLevelInput, gradeLevelId: string | null) {
+    if (gradeLevelId) {
+      await updateGradeLevel.mutateAsync({ id: gradeLevelId, ...input })
+      setNotice(`“${input.name}” updated.`)
+    } else {
+      await createGradeLevel.mutateAsync(input)
+      setNotice(`“${input.name}” added at the end of the order.`)
+    }
+    setFormOpen(false)
+  }
+
+  async function copyName(gradeLevel: GradeLevelRow) {
     try {
       await navigator.clipboard.writeText(gradeLevel.name)
       setNotice(`${gradeLevel.name} copied to the clipboard.`)
@@ -186,21 +202,10 @@ export function GradeLevelDirectory() {
             <p className="max-w-2xl text-sm text-muted-foreground">
               The ordered grade list used by classes, courses and promotion.
               Each grade stores a name, stage and ordinal; student and course
-              counts are derived. All records on this page are sample data.
+              counts are derived.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={() =>
-                setNotice(
-                  "Export is a placeholder in this UI demo. No file was generated."
-                )
-              }
-            >
-              <DownloadIcon data-icon="inline-start" />
-              Export
-            </Button>
             <Button onClick={openCreate}>
               <PlusIcon data-icon="inline-start" />
               Add grade level
@@ -247,8 +252,9 @@ export function GradeLevelDirectory() {
             <span>
               The list is read in ordinal order and promotion proposes the next
               ordinal as the next grade. Reordering or renumbering a grade can
-              change which grade a promotion run proposes. This demo does not
-              apply any order change.
+              change which grade a promotion run proposes. That is why the order
+              is not editable here: a new grade goes last and a grade keeps its
+              place.
             </span>
           </div>
         </div>
@@ -291,14 +297,16 @@ export function GradeLevelDirectory() {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => setIsRefreshing(true)}
-              disabled={isRefreshing}
+              onClick={() => void gradeLevelsQuery.refetch()}
+              disabled={gradeLevelsQuery.isFetching}
             >
               <RefreshCwIcon
                 data-icon="inline-start"
-                className={isRefreshing ? "animate-spin" : undefined}
+                className={
+                  gradeLevelsQuery.isFetching ? "animate-spin" : undefined
+                }
               />
-              {isRefreshing ? "Refreshing" : "Refresh"}
+              {gradeLevelsQuery.isFetching ? "Refreshing" : "Refresh"}
             </Button>
           </CardHeader>
 
@@ -370,8 +378,28 @@ export function GradeLevelDirectory() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {isRefreshing ? (
+              {gradeLevelsQuery.isPending ? (
                 <GradeLevelTableSkeleton />
+              ) : gradeLevelsQuery.isError ? (
+                <TableRow>
+                  <TableCell colSpan={7} className="h-48 text-center" role="alert">
+                    <div className="flex flex-col items-center gap-3">
+                      <p className="text-sm font-medium">
+                        Could not load grade levels
+                      </p>
+                      <p className="text-sm text-muted-foreground">
+                        {gradeLevelsQuery.error.message}
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void gradeLevelsQuery.refetch()}
+                      >
+                        Try again
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
               ) : visibleGradeLevels.length > 0 ? (
                 visibleGradeLevels.map((gradeLevel) => (
                   <TableRow key={gradeLevel.id}>
@@ -432,9 +460,9 @@ export function GradeLevelDirectory() {
                     </TableCell>
 
                     <TableCell>
-                      {gradeLevel.nextGradeName ? (
+                      {nextNames.get(gradeLevel.id) ? (
                         <span className="text-sm">
-                          {gradeLevel.nextGradeName}
+                          {nextNames.get(gradeLevel.id)}
                         </span>
                       ) : (
                         <span className="text-sm text-muted-foreground">
@@ -474,28 +502,13 @@ export function GradeLevelDirectory() {
                               onClick={() => openEdit(gradeLevel)}
                             >
                               <PencilIcon aria-hidden="true" />
-                              Edit grade level (demo)
+                              Edit grade level
                             </DropdownMenuItem>
                             <DropdownMenuItem
                               onClick={() => copyName(gradeLevel)}
                             >
                               <CopyIcon aria-hidden="true" />
                               Copy name
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              onClick={() =>
-                                setNotice(
-                                  `Ordinal ${gradeLevel.ordinal}: a promotion run would propose the next grade in ordinal order${
-                                    gradeLevel.nextGradeName
-                                      ? ` (${gradeLevel.nextGradeName}).`
-                                      : ", but this is the highest grade so students stay and are skipped."
-                                  } Order changes are not applied in this demo.`
-                                )
-                              }
-                            >
-                              <TriangleAlertIcon aria-hidden="true" />
-                              View promotion impact (demo)
                             </DropdownMenuItem>
                           </DropdownMenuGroup>
                         </DropdownMenuContent>
@@ -626,14 +639,22 @@ export function GradeLevelDirectory() {
             A grade level stores only a name, stage and ordinal. A student's
             current grade is read from the dated <code>student_level</code>{" "}
             history, never from the student profile, and courses link to grades
-            through <code>course_grade_level</code>. This page uses local mock
-            data only; actions do not persist.
+            through <code>course_grade_level</code>. Student counts are active
+            students; course counts leave out archived courses.
           </span>
         </div>
       </div>
 
       <GradeLevelDetailSheet
         gradeLevel={selectedGradeLevel}
+        previousName={
+          selectedGradeLevel
+            ? (gradeLevels[
+                gradeLevels.findIndex((g) => g.id === selectedGradeLevel.id) - 1
+              ]?.name ?? null)
+            : null
+        }
+        nextName={selectedGradeLevel ? (nextNames.get(selectedGradeLevel.id) ?? null) : null}
         open={detailOpen}
         onOpenChange={setDetailOpen}
       />
@@ -642,7 +663,8 @@ export function GradeLevelDirectory() {
         open={formOpen}
         onOpenChange={setFormOpen}
         gradeLevel={editingGradeLevel}
-        onSaved={(message) => setNotice(message)}
+        existingNames={gradeLevels.map((g) => g.name.toLowerCase())}
+        onSave={handleSave}
       />
     </main>
   )

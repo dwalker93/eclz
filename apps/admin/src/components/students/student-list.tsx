@@ -1,7 +1,6 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { keepPreviousData, useQuery } from "@tanstack/react-query"
 
 import { Button } from "@workspace/ui/components/button"
 import { Card, CardDescription, CardHeader, CardTitle } from "@workspace/ui/components/card"
@@ -12,12 +11,8 @@ import { ChevronLeftIcon, ChevronRightIcon, SearchIcon } from "lucide-react"
 
 import { StudentSheet } from "@/components/students/student-sheet"
 import { StudentStatusBadge } from "@/components/students/student-status-badge"
-import { api, ApiError } from "@/lib/api-client"
-import type { StudentStatus } from "@/lib/students-data"
-
-const PAGE_SIZE = 20
-
-type StudentRow = { id: string; studentNo: string; fullName: string; status: StudentStatus; dateOfBirth: string | null }
+import { STUDENT_PAGE_SIZE as PAGE_SIZE, useStudents } from "@/hooks/students/use-students"
+import { ApiError } from "@/lib/api-client"
 
 /** The students of the branches the signed-in user may read, from `GET /admin/students`. Search is done by the server; paging asks for one row more than a page to know if there is a next one. */
 export function StudentList() {
@@ -35,16 +30,7 @@ export function StudentList() {
     return () => window.clearTimeout(t)
   }, [input])
 
-  // One cached result per search and page: going back shows it at once and refreshes it quietly, and the previous page stays on screen while the next loads.
-  const query = useQuery({
-    queryKey: ["students", { search, page }],
-    queryFn: ({ signal }) => {
-      const qs = new URLSearchParams({ limit: String(PAGE_SIZE + 1), offset: String(page * PAGE_SIZE) })
-      if (search) qs.set("q", search)
-      return api<{ students: StudentRow[] }>(`/admin/students?${qs}`, { signal })
-    },
-    placeholderData: keepPreviousData,
-  })
+  const query = useStudents({ search, page })
   const rows = query.data?.students.slice(0, PAGE_SIZE) ?? null
   const hasNext = (query.data?.students.length ?? 0) > PAGE_SIZE
   const error = query.error ? (query.error instanceof ApiError ? query.error.message : "Could not load the students.") : null
@@ -99,9 +85,14 @@ export function StudentList() {
                     </TableRow>
                   )
                 : rows?.map((s) => (
-                    <TableRow key={s.id} tabIndex={0} role="button" className="cursor-pointer" onClick={() => setOpenId(s.id)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpenId(s.id) } }}>
+                    // The row keeps its table semantics; the name is the real button (keyboard and screen readers), and clicking anywhere on the row is a convenience for the mouse.
+                    <TableRow key={s.id} className="cursor-pointer" onClick={() => setOpenId(s.id)}>
                       <TableCell className="font-mono text-sm">{s.studentNo}</TableCell>
-                      <TableCell className="font-medium">{s.fullName}</TableCell>
+                      <TableCell className="font-medium">
+                        <button type="button" className="rounded-sm text-left font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setOpenId(s.id)}>
+                          {s.fullName}
+                        </button>
+                      </TableCell>
                       <TableCell>{s.dateOfBirth ?? "—"}</TableCell>
                       <TableCell>
                         <StudentStatusBadge status={s.status} />

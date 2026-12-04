@@ -301,7 +301,7 @@ export function StudentDashboard() {
                   {activeCourses.length} active
                 </Badge>
                 <Link
-                  href="/portal/courses"
+                  href="/portal/student/courses"
                   className={buttonVariants({ variant: "ghost", size: "xs" })}
                 >
                   View all
@@ -431,7 +431,7 @@ export function StudentDashboard() {
                   {attendanceSummary.rate}% this term
                 </Badge>
                 <Link
-                  href="/portal/attendance"
+                  href="/portal/student/attendance"
                   className={buttonVariants({ variant: "ghost", size: "xs" })}
                 >
                   View all
