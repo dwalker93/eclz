@@ -720,7 +720,9 @@ export function CourseDirectory() {
                                       ? "teacher"
                                       : "teachers"
                                   }`
-                                : "Primary teacher"}
+                                : primaryLecturer.isPrimary
+                                  ? "Primary teacher"
+                                  : "Assigned teacher"}
                             </span>
                           </div>
                         ) : (
