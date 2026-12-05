@@ -122,7 +122,10 @@ export function CourseDirectory() {
   const courseGradeFilterOptions = useMemo(
     () => [
       { value: "all", label: "All grades" },
-      ...uniqueOptions(courses.flatMap((c) => c.grades), (a, b) => a.ordinal - b.ordinal),
+      ...uniqueOptions(
+        courses.flatMap((c) => c.grades),
+        (a, b) => a.ordinal - b.ordinal
+      ),
     ],
     [courses]
   )
@@ -137,7 +140,9 @@ export function CourseDirectory() {
     () => [
       { value: "all", label: "All teachers" },
       ...uniqueOptions(
-        courses.flatMap((c) => c.lecturers.map((l) => ({ id: l.id, name: l.fullName })))
+        courses.flatMap((c) =>
+          c.lecturers.map((l) => ({ id: l.id, name: l.fullName }))
+        )
       ),
     ],
     [courses]
@@ -301,9 +306,9 @@ export function CourseDirectory() {
             <p className="max-w-2xl text-sm text-muted-foreground">
               Course and class directory across branches, with grade, teacher,
               term context. Creating classes and programs, schedules, fees and
-              teacher shares come with later steps; here you can review a
-              course and change its name, capacity, delivery mode, batch label
-              and status.
+              teacher shares come with later steps; here you can review a course
+              and change its name, capacity, delivery mode, batch label and
+              status.
             </p>
           </div>
         </div>
@@ -601,7 +606,11 @@ export function CourseDirectory() {
                 <CourseTableSkeleton />
               ) : coursesQuery.isLoadingError ? (
                 <TableRow>
-                  <TableCell colSpan={10} className="h-48 text-center" role="alert">
+                  <TableCell
+                    colSpan={10}
+                    className="h-48 text-center"
+                    role="alert"
+                  >
                     <div className="flex flex-col items-center gap-3">
                       <p className="text-sm font-medium">
                         Could not load courses
@@ -642,7 +651,7 @@ export function CourseDirectory() {
                             <button
                               type="button"
                               onClick={() => openCourse(course)}
-                              className="w-fit max-w-[240px] truncate text-left font-medium text-card-foreground hover:underline focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                              className="w-fit max-w-60 truncate text-left font-medium text-card-foreground hover:underline focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                             >
                               {course.name}
                             </button>
@@ -689,7 +698,7 @@ export function CourseDirectory() {
 
                       <TableCell>
                         {course.grades.length > 0 ? (
-                          <div className="flex max-w-[180px] flex-wrap gap-1">
+                          <div className="flex max-w-45 flex-wrap gap-1">
                             {course.grades.map((grade) => (
                               <Badge
                                 key={grade.id}
@@ -709,7 +718,7 @@ export function CourseDirectory() {
 
                       <TableCell>
                         {primaryLecturer ? (
-                          <div className="flex max-w-[200px] flex-col">
+                          <div className="flex max-w-50 flex-col">
                             <span className="truncate">
                               {primaryLecturer.fullName}
                             </span>
