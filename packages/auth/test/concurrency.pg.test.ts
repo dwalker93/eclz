@@ -164,6 +164,36 @@ describe.skipIf(!url)("user-row locks and login races (real PostgreSQL)", () => 
     }
   });
 
+  test("a password replaced between the check and the guard ends the session even when the new credential looks older than the sign-in (a slow clock, or the same millisecond)", async () => {
+    const u = await newUser();
+    const newHash = await ctx.password.hash("another long passphrase");
+    const make = ctx.internalAdapter.createSession.bind(ctx.internalAdapter);
+    let held: Awaited<ReturnType<typeof holdUserLock>> | undefined;
+    const spy = spyOn(ctx.internalAdapter, "createSession").mockImplementation(async (...args: Parameters<typeof make>) => {
+      const made = await make(...args);
+      held = await holdUserLock(u.id);
+      return made;
+    });
+    try {
+      const running = track(auth.signIn({ identifier: u.email, password: GOOD }));
+      for (let i = 0; i < 100 && !held; i++) await sleep(50);
+      expect(held).toBeDefined();
+      await sleep(WAIT_MS);
+      expect(running.done).toBe(false);
+      // The replacement is stamped an hour in the past: a time comparison would take the credential for older than the sign-in and let the session stand.
+      await held!.run(`UPDATE account SET password = '${newHash}', updated_at = now() - interval '1 hour' WHERE user_id = '${u.id}' AND provider_id = 'credential'`);
+      await held!.commit();
+      for (let i = 0; i < 100 && !running.done; i++) await sleep(50);
+      failedWith(running, "invalid_credentials");
+      expect(await sessionsOf(u.id)).toBe(0);
+    } catch (e) {
+      await held?.abandon();
+      throw e;
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test("password sign-in with an unchanged credential waits for the lock and then succeeds", async () => {
     const u = await newUser();
     const outcome = await lockedUser(u.id, () => auth.signIn({ identifier: u.email, password: GOOD }));

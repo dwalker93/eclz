@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -58,9 +58,12 @@ export function CourseEditDialog({
   const [errors, setErrors] = useState<{ name?: string; capacity?: string }>({})
   const [serverError, setServerError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  // The values the form opened with: only what differs from these is sent, so a field someone else changed meanwhile is not overwritten by a stale copy.
+  const base = useRef<CourseRow | null>(null)
 
   useEffect(() => {
     if (!open || !course) return
+    base.current = course
     setName(course.name)
     setCapacity(course.capacity === null ? "" : String(course.capacity))
     setDeliveryMode(course.deliveryMode)
@@ -69,6 +72,13 @@ export function CourseEditDialog({
     setErrors({})
     setServerError(null)
   }, [open, course?.id])
+
+  // If the course's status moves while the form is open, a draft that is no longer an allowed choice goes back to the current status; other fields stay.
+  useEffect(() => {
+    if (!course) return
+    const allowed: CourseStatus[] = [course.status, ...nextCourseStatuses[course.status]]
+    setStatus((previous) => (allowed.includes(previous) ? previous : course.status))
+  }, [course?.status])
 
   if (!course) return null
   const statusOptions = [course.status, ...nextCourseStatuses[course.status]].map(
@@ -85,26 +95,33 @@ export function CourseEditDialog({
     let parsed: number | null = null
     if (cap) {
       parsed = Number(cap)
+      // The enrolled count on screen is guidance only (it may be out of date); the server recounts under its lock and says if capacity is too low.
       if (!Number.isInteger(parsed) || parsed < 1)
         next.capacity = "Capacity is a whole number of 1 or more, or leave it blank."
-      else if (parsed < course.activeEnrollments)
-        next.capacity = `${course.activeEnrollments} students are enrolled; capacity cannot be lower.`
+    }
+    const allowedStatuses: CourseStatus[] = [course.status, ...nextCourseStatuses[course.status]]
+    if (!allowedStatuses.includes(status)) {
+      setStatus(course.status)
+      setServerError("The course's status changed while you were editing. Check the status and save again.")
+      return
     }
     setErrors(next)
     if (Object.keys(next).length > 0) return
     setServerError(null)
     setSaving(true)
     try {
-      await onSave(
-        {
-          name: n,
-          capacity: parsed,
-          deliveryMode,
-          batchLabel: batchLabel.trim() || null,
-          status,
-        },
-        course.id
-      )
+      const was = base.current ?? course
+      const label = batchLabel.trim() || null
+      const change: CourseEdit = {
+        ...(n !== was.name ? { name: n } : {}),
+        ...(parsed !== was.capacity ? { capacity: parsed } : {}),
+        ...(deliveryMode !== was.deliveryMode ? { deliveryMode } : {}),
+        ...(label !== (was.batchLabel ?? null) ? { batchLabel: label } : {}),
+        ...(status !== was.status ? { status } : {}),
+      }
+      // Nothing changed: nothing to send.
+      if (Object.keys(change).length > 0) await onSave(change, course.id)
+      else onOpenChange(false)
     } catch (error) {
       setServerError(
         error instanceof Error ? error.message : "Could not save the course."
@@ -115,8 +132,18 @@ export function CourseEditDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // A save in flight cannot be dismissed (Escape, overlay, Close).
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent
+        showCloseButton={!saving}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+      >
         <DialogHeader>
           <DialogTitle>Edit course</DialogTitle>
           <DialogDescription>

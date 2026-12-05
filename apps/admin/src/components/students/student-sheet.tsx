@@ -94,22 +94,26 @@ function Body({ studentId }: { studentId: string }) {
           )}
         </section>
         <Separator />
-        <LoginSection studentId={studentId} login={login} />
+        <LoginSection studentId={studentId} login={login} refreshing={query.isFetching} onRefresh={() => void query.refetch()} />
       </div>
     </>
   )
 }
 
-function LoginSection({ studentId, login }: { studentId: string; login: StudentDetail["login"] }) {
+function LoginSection({ studentId, login, refreshing, onRefresh }: { studentId: string; login: StudentDetail["login"]; refreshing: boolean; onRefresh: () => void }) {
   const [email, setEmail] = useState("")
   const [username, setUsername] = useState("")
   const [issued, setIssued] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   // Set when a new password was asked for while an earlier one was on screen: if that request fails, the earlier one may or may not still work.
   const [replacedUnsure, setReplacedUnsure] = useState(false)
+  // Set the moment the login is created. If the details refresh that follows fails, `login` stays empty although the login exists: the grant form must not be
+  // shown again (a second submit would fail or, worse, look like it did something), so a success state with a refresh action takes its place.
+  const [granted, setGranted] = useState(false)
 
   const grant = useGrantStudentLogin(studentId, {
     onSuccess: () => {
+      setGranted(true)
       setEmail("")
       setUsername("")
     },
@@ -136,6 +140,20 @@ function LoginSection({ studentId, login }: { studentId: string; login: StudentD
     } catch {
       setCopied(false)
     }
+  }
+
+  if (!login && granted) {
+    return (
+      <section className="flex flex-col gap-3">
+        <h3 className="font-medium">Student sign-in</h3>
+        <p role="status" className="text-muted-foreground">
+          The login was created. The details have not refreshed yet, so the sign-in options are not shown.
+        </p>
+        <Button type="button" variant="outline" disabled={refreshing} onClick={onRefresh}>
+          {refreshing ? "Refreshing…" : "Refresh details"}
+        </Button>
+      </section>
+    )
   }
 
   if (!login) {

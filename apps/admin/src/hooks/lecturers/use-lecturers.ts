@@ -8,6 +8,6 @@ import type { LecturerRow } from "./types"
 export function useLecturers() {
   return useQuery({
     queryKey: lecturerKeys.list(),
-    queryFn: ({ signal }) => api<{ lecturers: LecturerRow[] }>("/admin/lecturers", { signal }).then((r) => r.lecturers),
+    queryFn: ({ signal }) => api<{ lecturers: LecturerRow[]; canManage: boolean }>("/admin/lecturers", { signal }),
   })
 }

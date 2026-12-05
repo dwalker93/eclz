@@ -61,6 +61,7 @@ import {
   XIcon,
 } from "lucide-react"
 
+import { RefreshFailedNotice } from "@/components/refresh-failed-notice"
 import { CourseEditDialog } from "@/components/courses/course-edit-dialog"
 import { CourseDetailSheet } from "@/components/courses/course-detail-sheet"
 import { CourseStatusBadge } from "@/components/courses/course-status-badge"
@@ -275,8 +276,8 @@ export function CourseDirectory() {
   }
 
   async function handleSave(input: CourseEdit, courseId: string) {
-    await updateCourse.mutateAsync({ id: courseId, ...input })
-    setNotice(`“${input.name}” updated.`)
+    const saved = await updateCourse.mutateAsync({ id: courseId, ...input })
+    setNotice(`“${saved.name}” updated.`)
     setEditingId(null)
   }
 
@@ -559,6 +560,15 @@ export function CourseDirectory() {
             </div>
           </div>
 
+          {coursesQuery.isRefetchError ? (
+            <RefreshFailedNotice
+              what="courses"
+              message={coursesQuery.error.message}
+              retrying={coursesQuery.isFetching}
+              onRetry={() => void coursesQuery.refetch()}
+            />
+          ) : null}
+
           <Table>
             <TableHeader>
               <TableRow>
@@ -589,7 +599,7 @@ export function CourseDirectory() {
             <TableBody>
               {coursesQuery.isPending ? (
                 <CourseTableSkeleton />
-              ) : coursesQuery.isError ? (
+              ) : coursesQuery.isLoadingError ? (
                 <TableRow>
                   <TableCell colSpan={10} className="h-48 text-center" role="alert">
                     <div className="flex flex-col items-center gap-3">
@@ -611,9 +621,10 @@ export function CourseDirectory() {
                 </TableRow>
               ) : visibleCourses.length > 0 ? (
                 visibleCourses.map((course) => {
-                  const primaryLecturer = course.lecturers.find(
-                    (item) => item.isPrimary
-                  )
+                  // The server lists the primary first; if none is marked, the first assigned lecturer stands in rather than "Unassigned".
+                  const primaryLecturer =
+                    course.lecturers.find((item) => item.isPrimary) ??
+                    course.lecturers[0]
                   const coTeacherCount = course.lecturers.length - 1
 
                   return (

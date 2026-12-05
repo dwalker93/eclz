@@ -29,6 +29,10 @@ type LecturerFormDialogProps = {
   /** Branches to choose from. */
   branches: { id: string; name: string }[]
   branchesLoading: boolean
+  /** Set when the branch lookup failed (not the same as no branches). */
+  branchesError?: string | null
+  /** Tries the branch lookup again. */
+  onRetryBranches?: () => void
   /** Saves; rejects with an Error whose message is shown in the dialog. */
   onSave: (input: LecturerInput, lecturerId: string | null) => Promise<void>
 }
@@ -39,6 +43,8 @@ export function LecturerFormDialog({
   lecturer,
   branches,
   branchesLoading,
+  branchesError = null,
+  onRetryBranches,
   onSave,
 }: LecturerFormDialogProps) {
   const [fullName, setFullName] = useState("")
@@ -62,7 +68,16 @@ export function LecturerFormDialog({
     setServerError(null)
   }, [open, lecturer?.id])
 
+  /** A change to the draft makes an old save failure obsolete. */
+  function edited<T>(set: (value: T) => void) {
+    return (value: T) => {
+      setServerError(null)
+      set(value)
+    }
+  }
+
   function toggleBranch(id: string, checked: boolean | "indeterminate") {
+    setServerError(null)
     setBranchIds((current) =>
       checked === true
         ? [...new Set([...current, id])]
@@ -72,6 +87,8 @@ export function LecturerFormDialog({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    // An old save failure is gone before the draft is checked again, even if the check stops the submit.
+    setServerError(null)
     const name = fullName.trim().replace(/\s+/g, " ")
     const next: { fullName?: string; branchIds?: string } = {}
     if (!name) next.fullName = "Full name is required."
@@ -79,7 +96,6 @@ export function LecturerFormDialog({
       next.branchIds = "Choose at least one branch the lecturer teaches at."
     setErrors(next)
     if (Object.keys(next).length > 0) return
-    setServerError(null)
     setSaving(true)
     try {
       await onSave(
@@ -101,8 +117,15 @@ export function LecturerFormDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // A save in flight cannot be dismissed (Escape, overlay, Close).
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent showCloseButton={!saving} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <PresentationIcon className="size-4" aria-hidden="true" />
@@ -130,8 +153,9 @@ export function LecturerFormDialog({
             </Label>
             <Input
               id="lecturer-name"
+              required
               value={fullName}
-              onChange={(event) => setFullName(event.target.value)}
+              onChange={(event) => edited(setFullName)(event.target.value)}
               aria-invalid={errors.fullName ? true : undefined}
               aria-describedby={errors.fullName ? "lecturer-name-error" : undefined}
             />
@@ -147,7 +171,7 @@ export function LecturerFormDialog({
             <Input
               id="lecturer-qualification"
               value={qualification}
-              onChange={(event) => setQualification(event.target.value)}
+              onChange={(event) => edited(setQualification)(event.target.value)}
               maxLength={200}
               placeholder="e.g. M.Sc. in Mathematics"
             />
@@ -158,26 +182,42 @@ export function LecturerFormDialog({
             <Textarea
               id="lecturer-bio"
               value={bio}
-              onChange={(event) => setBio(event.target.value)}
+              onChange={(event) => edited(setBio)(event.target.value)}
               rows={4}
               maxLength={2000}
               placeholder="Short teaching background and subjects."
             />
           </div>
 
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-sm font-medium">Branches</p>
+          <fieldset className="flex min-w-0 flex-col gap-2" aria-describedby="lecturer-branches-help">
+            <legend className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium">Branches</span>
               <Badge variant="outline" className="rounded-full">
                 {branchIds.length} selected
               </Badge>
-            </div>
-            <p className="text-sm text-muted-foreground">
-              The branches the lecturer teaches at. A branch cannot be removed
-              while the lecturer has a course there that is not archived.
+            </legend>
+            <p id="lecturer-branches-help" className="text-sm text-muted-foreground">
+              Choose at least one branch the lecturer teaches at. A branch
+              cannot be removed while the lecturer has a course there that is
+              not archived.
             </p>
             {branchesLoading ? (
               <p className="text-sm text-muted-foreground">Loading branches</p>
+            ) : branchesError ? (
+              <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+                <span className="text-destructive">
+                  Could not load branches. {branchesError}
+                </span>
+                {onRetryBranches ? (
+                  <Button type="button" variant="outline" size="sm" onClick={onRetryBranches}>
+                    Try again
+                  </Button>
+                ) : null}
+              </div>
+            ) : branches.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                No branches are available to choose from.
+              </p>
             ) : (
               <div
                 className="grid grid-cols-1 gap-2 sm:grid-cols-2"
@@ -208,7 +248,7 @@ export function LecturerFormDialog({
                 {errors.branchIds}
               </p>
             ) : null}
-          </div>
+          </fieldset>
 
           {serverError ? (
             <p role="alert" className="text-sm text-destructive">

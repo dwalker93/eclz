@@ -1246,6 +1246,10 @@ describe("guardians and commission rules", () => {
     eq([made.status, made.json.lecturer.fullName, made.json.lecturer.branches.length, made.json.lecturer.portalEnabled], [201, "API Lecturer", 2, false]);
     const lid = made.json.lecturer.id as string;
 
+    // the list says whether the caller may add and edit, so the screen can hide its controls (the writes still check)
+    eq((await get("/admin/lecturers", rootC)).json.canManage, true);
+    eq((await get("/admin/lecturers", staffC)).json.canManage, false);
+
     // branch staff see the lecturer with their own branch only
     const seen = (await get("/admin/lecturers", staffC)).json.lecturers.find((l: { id: string }) => l.id === lid);
     eq(seen.branches.map((b: { id: string }) => b.id), [b1]);
