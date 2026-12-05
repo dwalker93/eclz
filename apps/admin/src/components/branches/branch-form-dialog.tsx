@@ -79,6 +79,8 @@ export function BranchFormDialog({
   }, [open, branch?.id])
 
   function update<K extends keyof FormState>(key: K, value: FormState[K]) {
+    // An old save failure no longer describes the form once it changes.
+    setServerError(null)
     setForm((previous) => ({ ...previous, [key]: value }))
   }
 
@@ -125,9 +127,17 @@ export function BranchFormDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // A save in flight cannot be dismissed (Escape, overlay, Close).
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
       <DialogContent
         initialFocus={nameRef}
+        showCloseButton={!saving}
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
       >
         <DialogHeader>

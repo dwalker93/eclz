@@ -53,6 +53,8 @@ export function SubjectFormDialog({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    // An old save failure is gone before the draft is checked again, even if the check stops the submit.
+    setServerError(null)
     const n = name.trim().replace(/\s+/g, " ")
     const c = code.trim()
     const next: { name?: string; code?: string } = {}
@@ -66,7 +68,6 @@ export function SubjectFormDialog({
       next.code = `Code “${c.toUpperCase()}” is already used. Codes are unique when set.`
     setErrors(next)
     if (Object.keys(next).length > 0) return
-    setServerError(null)
     setSaving(true)
     try {
       await onSave({ name: n, code: c || null }, subject?.id ?? null)
@@ -80,8 +81,15 @@ export function SubjectFormDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // A save in flight cannot be dismissed (Escape, overlay, Close), so it cannot land in a dialog opened for another subject.
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent showCloseButton={!saving} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <LibraryBigIcon className="size-4" aria-hidden="true" />
@@ -109,8 +117,12 @@ export function SubjectFormDialog({
             </Label>
             <Input
               id="subject-name"
+              required
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setServerError(null)
+                setName(event.target.value)
+              }}
               placeholder="e.g. Combined Mathematics"
               aria-invalid={errors.name ? true : undefined}
               aria-describedby={errors.name ? "subject-name-error" : undefined}
@@ -127,7 +139,10 @@ export function SubjectFormDialog({
             <Input
               id="subject-code"
               value={code}
-              onChange={(event) => setCode(event.target.value)}
+              onChange={(event) => {
+                setServerError(null)
+                setCode(event.target.value)
+              }}
               placeholder="e.g. MATH"
               maxLength={20}
               aria-invalid={errors.code ? true : undefined}

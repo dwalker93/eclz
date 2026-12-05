@@ -60,6 +60,7 @@ import {
   XIcon,
 } from "lucide-react"
 
+import { RefreshFailedNotice } from "@/components/refresh-failed-notice"
 import { SubjectDetailSheet } from "@/components/subjects/subject-detail-sheet"
 import { SubjectFormDialog } from "@/components/subjects/subject-form-dialog"
 import { usePagination } from "@/hooks/use-pagination"
@@ -71,7 +72,7 @@ import { useUpdateSubject } from "@/hooks/subjects/use-update-subject"
 const subjectCoverageFilterOptions = [
   { value: "all", label: "All subjects" },
   { value: "with-courses", label: "With courses" },
-  { value: "without-courses", label: "No courses" },
+  { value: "without-courses", label: "No active course links" },
 ]
 
 const PAGE_SIZE = 8
@@ -218,13 +219,13 @@ export function SubjectDirectory() {
             icon={<BookOpenIcon aria-hidden="true" />}
             value={usage.withCourses}
             label="With courses"
-            hint="Referenced by at least one course"
+            hint="Used by a non-archived course"
           />
           <SummaryCard
             icon={<CircleSlashIcon aria-hidden="true" />}
             value={usage.withoutCourses}
-            label="No courses"
-            hint="Catalog entries not used yet"
+            label="No course links"
+            hint="No non-archived course uses them"
           />
           <SummaryCard
             icon={<LayersIcon aria-hidden="true" />}
@@ -329,6 +330,15 @@ export function SubjectDirectory() {
             </div>
           </div>
 
+          {subjectsQuery.isRefetchError ? (
+            <RefreshFailedNotice
+              what="subjects"
+              message={subjectsQuery.error.message}
+              retrying={subjectsQuery.isFetching}
+              onRetry={() => void subjectsQuery.refetch()}
+            />
+          ) : null}
+
           <Table>
             <TableHeader>
               <TableRow>
@@ -345,7 +355,7 @@ export function SubjectDirectory() {
             <TableBody>
               {subjectsQuery.isPending ? (
                 <SubjectTableSkeleton />
-              ) : subjectsQuery.isError ? (
+              ) : subjectsQuery.isLoadingError ? (
                 <TableRow>
                   <TableCell colSpan={4} className="h-48 text-center" role="alert">
                     <div className="flex flex-col items-center gap-3">
@@ -395,7 +405,7 @@ export function SubjectDirectory() {
                           </button>
                           <span className="text-xs text-muted-foreground">
                             {subject.courseCount === 0
-                              ? "Not used by a course yet"
+                              ? "No non-archived course links"
                               : `${subject.classCount} ${
                                   subject.classCount === 1 ? "class" : "classes"
                                 } · ${subject.programCount} ${
@@ -476,19 +486,30 @@ export function SubjectDirectory() {
                       </div>
                       <div className="flex flex-col gap-1">
                         <p className="text-sm font-medium">
-                          No subjects match these filters
+                          {subjects.length === 0 && !hasActiveFilters
+                            ? "No subjects yet"
+                            : "No subjects match these filters"}
                         </p>
                         <p className="text-sm text-muted-foreground">
-                          Try a different search term or course coverage filter.
+                          {subjects.length === 0 && !hasActiveFilters
+                            ? "Add the first subject to the catalog; courses and class setup pick from it."
+                            : "Try a different search term or course coverage filter."}
                         </p>
                       </div>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={clearFilters}
-                      >
-                        Clear filters
-                      </Button>
+                      {subjects.length === 0 && !hasActiveFilters ? (
+                        <Button size="sm" onClick={openCreate}>
+                          <PlusIcon data-icon="inline-start" />
+                          Add subject
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={clearFilters}
+                        >
+                          Clear filters
+                        </Button>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -585,9 +606,8 @@ export function SubjectDirectory() {
           <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
           <span>
             Subjects only store an optional unique code and a required name.
-            Course counts, branches and teachers are derived from linked course
-            records. This page uses local mock data only; actions do not
-            persist.
+            Saves persist. Course counts include only courses that are not
+            archived, across all branches.
           </span>
         </div>
       </div>

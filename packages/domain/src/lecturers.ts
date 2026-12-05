@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { branch, course, courseLecturer, lecturer, lecturerBranch } from "@workspace/db/schema";
 import { writeAudit } from "./audit";
-import { canonicalUuid, requirePermission, resolveIdentity } from "./authorization";
+import { authorize, canonicalUuid, requirePermission, resolveIdentity } from "./authorization";
 import { ServiceError } from "./errors";
 import type { Db, Tx } from "./types";
 
@@ -109,6 +109,11 @@ export function createLecturerService(db: Db) {
     async list(input: { actor: string }): Promise<LecturerRecord[]> {
       const scope = await visibleIds(db, input.actor);
       return record(db, scope);
+    },
+
+    /** Whether the caller may add and edit lecturers (`lecturers.manage` as an all-branches role): the same test `create` and `update` make, for a screen to show or hide its controls. */
+    async canManage(input: { actor: string }): Promise<boolean> {
+      return authorize(db, input.actor, "lecturers.manage", { branchId: null });
     },
 
     async create(input: { actor: string; fullName: string; qualification?: string | null; bio?: string | null; branchIds: string[] }): Promise<LecturerRecord> {

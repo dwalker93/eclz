@@ -61,6 +61,7 @@ import {
   XIcon,
 } from "lucide-react"
 
+import { RefreshFailedNotice } from "@/components/refresh-failed-notice"
 import { GradeLevelDetailSheet } from "@/components/grade-levels/grade-level-detail-sheet"
 import { GradeLevelFormDialog } from "@/components/grade-levels/grade-level-form-dialog"
 import { GradeStageBadge } from "@/components/grade-levels/grade-stage-badge"
@@ -355,6 +356,15 @@ export function GradeLevelDirectory() {
             </div>
           </div>
 
+          {gradeLevelsQuery.isRefetchError ? (
+            <RefreshFailedNotice
+              what="grade levels"
+              message={gradeLevelsQuery.error.message}
+              retrying={gradeLevelsQuery.isFetching}
+              onRetry={() => void gradeLevelsQuery.refetch()}
+            />
+          ) : null}
+
           <Table>
             <TableHeader>
               <TableRow>
@@ -380,7 +390,7 @@ export function GradeLevelDirectory() {
             <TableBody>
               {gradeLevelsQuery.isPending ? (
                 <GradeLevelTableSkeleton />
-              ) : gradeLevelsQuery.isError ? (
+              ) : gradeLevelsQuery.isLoadingError ? (
                 <TableRow>
                   <TableCell colSpan={7} className="h-48 text-center" role="alert">
                     <div className="flex flex-col items-center gap-3">
@@ -525,19 +535,30 @@ export function GradeLevelDirectory() {
                       </div>
                       <div className="flex flex-col gap-1">
                         <p className="text-sm font-medium">
-                          No grade levels match these filters
+                          {gradeLevels.length === 0 && !hasActiveFilters
+                            ? "No grade levels yet"
+                            : "No grade levels match these filters"}
                         </p>
                         <p className="text-sm text-muted-foreground">
-                          Try a different search term or stage filter.
+                          {gradeLevels.length === 0 && !hasActiveFilters
+                            ? "Add the first grade; new grades go after the last one in the order."
+                            : "Try a different search term or stage filter."}
                         </p>
                       </div>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={clearFilters}
-                      >
-                        Clear filters
-                      </Button>
+                      {gradeLevels.length === 0 && !hasActiveFilters ? (
+                        <Button size="sm" onClick={openCreate}>
+                          <PlusIcon data-icon="inline-start" />
+                          Add grade level
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={clearFilters}
+                        >
+                          Clear filters
+                        </Button>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>

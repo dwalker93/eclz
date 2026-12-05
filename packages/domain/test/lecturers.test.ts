@@ -81,6 +81,21 @@ describe("reading with mixed roles", () => {
   });
 });
 
+describe("canManage", () => {
+  test("true only for lecturers.manage as an all-branches role; false for branch staff, for a branch-scoped holder, and for a user with no role", async () => {
+    const counselor = await newUser();
+    await acl.assignRole({ userId: counselor, roleName: "student_counselor", branchId: bA, actor: root });
+    const scoped = await newUser();
+    await q(`INSERT INTO role (name, description) VALUES ('lect_scoped_mgr', 'custom')`);
+    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'lect_scoped_mgr' AND p.code = 'lecturers.manage'`);
+    await acl.assignRole({ userId: scoped, roleName: "lect_scoped_mgr", branchId: bA, actor: root });
+    eq(await lecturers.canManage({ actor: root }), true);
+    eq(await lecturers.canManage({ actor: counselor }), false);
+    eq(await lecturers.canManage({ actor: scoped }), false);
+    eq(await lecturers.canManage({ actor: await newUser() }), false);
+  });
+});
+
 describe("creating", () => {
   test("needs lecturers.manage as an all-branches role", async () => {
     await fails("forbidden", () => lecturers.create({ actor: staffA, fullName: "Sneaky", branchIds: [bA] }));

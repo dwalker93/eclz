@@ -23,13 +23,13 @@ export type CourseRow = {
   activeEnrollments: number
 }
 
-/** What the edit form sends. The kind, learning mode, branch and subject are fixed once a course exists. */
+/** What the edit form sends: only the fields the person changed. The kind, learning mode, branch and subject are fixed once a course exists. */
 export type CourseEdit = {
-  name: string
-  capacity: number | null
-  deliveryMode: DeliveryMode
-  batchLabel: string | null
-  status: CourseStatus
+  name?: string
+  capacity?: number | null
+  deliveryMode?: DeliveryMode
+  batchLabel?: string | null
+  status?: CourseStatus
 }
 
 /** The statuses a course may move to from each status (the server decides; this only shapes the form). */

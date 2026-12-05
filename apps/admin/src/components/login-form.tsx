@@ -109,8 +109,10 @@ export function LoginForm() {
         const s = await api<Summary>("/auth/mfa/verify", { method: "POST", body: { code: code.trim() } })
         await goTo(s.restriction, "")
       } else if (step === "mfa_setup") {
-        await api<Summary>("/auth/mfa/confirm", { method: "POST", body: { code: code.trim() } })
+        // Set before the request: confirming replaces the session, so a session check that lands while it is in flight (or just after it, before the codes are
+        // on screen) would otherwise send the person away. A failed confirm leaves it set; the page stays on this step either way.
         recoveryShown.current = true
+        await api<Summary>("/auth/mfa/confirm", { method: "POST", body: { code: code.trim() } })
         setRecovery(pendingRecovery ?? [])
         setPendingRecovery(null)
       }

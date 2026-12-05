@@ -62,6 +62,8 @@ export function GradeLevelFormDialog({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    // An old save failure is gone before the draft is checked again, even if the check stops the submit.
+    setServerError(null)
     const trimmed = name.trim().replace(/\s+/g, " ")
     const own = (gradeLevel?.name ?? "").toLowerCase()
     if (!trimmed) {
@@ -76,7 +78,6 @@ export function GradeLevelFormDialog({
       return
     }
     setNameError(null)
-    setServerError(null)
     setSaving(true)
     try {
       await onSave({ name: trimmed, stage }, gradeLevel?.id ?? null)
@@ -90,8 +91,15 @@ export function GradeLevelFormDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // A save in flight cannot be dismissed (Escape, overlay, Close).
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent showCloseButton={!saving} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <LayersIcon className="size-4" aria-hidden="true" />
@@ -119,8 +127,12 @@ export function GradeLevelFormDialog({
             </Label>
             <Input
               id="grade-level-name"
+              required
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setServerError(null)
+                setName(event.target.value)
+              }}
               placeholder="e.g. Grade 14"
               aria-invalid={nameError ? true : undefined}
               aria-describedby={nameError ? "grade-level-name-error" : undefined}
@@ -146,7 +158,10 @@ export function GradeLevelFormDialog({
             <Select
               items={gradeStageOptions}
               value={stage}
-              onValueChange={(value) => setStage((value ?? "primary") as GradeStage)}
+              onValueChange={(value) => {
+                setServerError(null)
+                setStage((value ?? "primary") as GradeStage)
+              }}
             >
               <SelectTrigger id="grade-level-stage" className="w-full">
                 <SelectValue />

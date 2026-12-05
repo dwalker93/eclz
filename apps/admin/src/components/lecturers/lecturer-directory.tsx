@@ -60,6 +60,7 @@ import {
   XIcon,
 } from "lucide-react"
 
+import { RefreshFailedNotice } from "@/components/refresh-failed-notice"
 import { LecturerDetailSheet } from "@/components/lecturers/lecturer-detail-sheet"
 import { LecturerFormDialog } from "@/components/lecturers/lecturer-form-dialog"
 import { LecturerPortalBadge } from "@/components/lecturers/lecturer-portal-badge"
@@ -95,9 +96,11 @@ export function LecturerDirectory() {
   const [page, setPage] = useState(1)
   const lecturersQuery = useLecturers()
   const lecturers = useMemo(
-    () => lecturersQuery.data ?? [],
+    () => lecturersQuery.data?.lecturers ?? [],
     [lecturersQuery.data]
   )
+  // The server's own answer for a write; the API still checks every save.
+  const canManage = lecturersQuery.data?.canManage ?? false
   const branchesQuery = useBranches()
   const createLecturer = useCreateLecturer()
   const updateLecturer = useUpdateLecturer()
@@ -128,7 +131,7 @@ export function LecturerDirectory() {
 
       const matchesBranch =
         branchFilter === "all" ||
-        lecturer.branches.some((branch) => branch.name === branchFilter)
+        lecturer.branches.some((branch) => branch.id === branchFilter)
 
       const matchesPortal =
         portalFilter === "all" ||
@@ -175,7 +178,7 @@ export function LecturerDirectory() {
     () => [
       { value: "all", label: "All branches" },
       ...(branchesQuery.data ?? []).map((branch) => ({
-        value: branch.name,
+        value: branch.id,
         label: branch.name,
       })),
     ],
@@ -228,10 +231,12 @@ export function LecturerDirectory() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={openAddDialog}>
-              <PlusIcon data-icon="inline-start" />
-              Add lecturer
-            </Button>
+            {canManage ? (
+              <Button onClick={openAddDialog}>
+                <PlusIcon data-icon="inline-start" />
+                Add lecturer
+              </Button>
+            ) : null}
           </div>
         </div>
 
@@ -377,6 +382,15 @@ export function LecturerDirectory() {
             </div>
           </div>
 
+          {lecturersQuery.isRefetchError ? (
+            <RefreshFailedNotice
+              what="lecturers"
+              message={lecturersQuery.error.message}
+              retrying={lecturersQuery.isFetching}
+              onRetry={() => void lecturersQuery.refetch()}
+            />
+          ) : null}
+
           <Table>
             <TableHeader>
               <TableRow>
@@ -404,7 +418,7 @@ export function LecturerDirectory() {
             <TableBody>
               {lecturersQuery.isPending ? (
                 <LecturerTableSkeleton />
-              ) : lecturersQuery.isError ? (
+              ) : lecturersQuery.isLoadingError ? (
                 <TableRow>
                   <TableCell colSpan={7} className="h-48 text-center" role="alert">
                     <div className="flex flex-col items-center gap-3">
@@ -528,12 +542,14 @@ export function LecturerDirectory() {
                                 <EyeIcon aria-hidden="true" />
                                 View profile
                               </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onClick={() => openEditDialog(lecturer)}
-                              >
-                                <PencilIcon aria-hidden="true" />
-                                Edit lecturer
-                              </DropdownMenuItem>
+                              {canManage ? (
+                                <DropdownMenuItem
+                                  onClick={() => openEditDialog(lecturer)}
+                                >
+                                  <PencilIcon aria-hidden="true" />
+                                  Edit lecturer
+                                </DropdownMenuItem>
+                              ) : null}
                             </DropdownMenuGroup>
                           </DropdownMenuContent>
                         </DropdownMenu>
@@ -553,19 +569,27 @@ export function LecturerDirectory() {
                       </div>
                       <div className="flex flex-col gap-1">
                         <p className="text-sm font-medium">
-                          No lecturers match these filters
+                          {lecturers.length === 0 && !hasActiveFilters
+                            ? "No lecturers yet"
+                            : "No lecturers match these filters"}
                         </p>
                         <p className="text-sm text-muted-foreground">
-                          Try a different search term, branch or portal state.
+                          {lecturers.length === 0 && !hasActiveFilters
+                            ? canManage
+                              ? "Add the first lecturer to start assigning courses."
+                              : "No lecturers teach at your branches yet. Ask an administrator who manages lecturers to add one."
+                            : "Try a different search term, branch or portal state."}
                         </p>
                       </div>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={clearFilters}
-                      >
-                        Clear filters
-                      </Button>
+                      {lecturers.length === 0 && !hasActiveFilters ? null : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={clearFilters}
+                        >
+                          Clear filters
+                        </Button>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -673,7 +697,7 @@ export function LecturerDirectory() {
         lecturer={selectedLecturer}
         open={detailOpen}
         onOpenChange={setDetailOpen}
-        onEdit={openEditDialog}
+        onEdit={canManage ? openEditDialog : undefined}
       />
 
       <LecturerFormDialog
@@ -682,6 +706,8 @@ export function LecturerDirectory() {
         lecturer={editingLecturer}
         branches={branchesQuery.data ?? []}
         branchesLoading={branchesQuery.isPending}
+        branchesError={branchesQuery.isError ? branchesQuery.error.message : null}
+        onRetryBranches={() => void branchesQuery.refetch()}
         onSave={handleSave}
       />
     </main>

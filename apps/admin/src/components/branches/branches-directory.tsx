@@ -48,6 +48,7 @@ import {
   BranchFormDialog,
   type BranchDraft,
 } from "@/components/branches/branch-form-dialog"
+import { RefreshFailedNotice } from "@/components/refresh-failed-notice"
 import { useBranches } from "@/hooks/branches/use-branches"
 import { useCreateBranch } from "@/hooks/branches/use-create-branch"
 import { useSetDefaultBranch } from "@/hooks/branches/use-set-default-branch"
@@ -126,6 +127,10 @@ export function BranchesDirectory() {
 
   async function handleSave(draft: BranchDraft, branchId: string | null) {
     const { isDefault, ...fields } = draft
+    if (!isCreating && !branchId) {
+      // An edit without an id must never fall through to creating a branch.
+      throw new Error("This branch is no longer available to edit. Close the dialog and try again.")
+    }
     if (branchId) {
       await updateBranch.mutateAsync({ id: branchId, ...fields })
       setNotice(`“${draft.name}” updated.`)
@@ -137,6 +142,7 @@ export function BranchesDirectory() {
   }
 
   async function setDefault(branch: BranchRow) {
+    if (setDefaultBranch.isPending) return
     try {
       await setDefaultBranch.mutateAsync(branch.id)
       setNotice(`“${branch.name}” is now the default branch.`)
@@ -259,9 +265,18 @@ export function BranchesDirectory() {
             </div>
           </CardHeader>
 
+          {branchesQuery.isRefetchError ? (
+            <RefreshFailedNotice
+              what="branches"
+              message={branchesQuery.error.message}
+              retrying={branchesQuery.isFetching}
+              onRetry={() => void branchesQuery.refetch()}
+            />
+          ) : null}
+
           {branchesQuery.isPending ? (
             <BranchesSkeleton />
-          ) : branchesQuery.isError ? (
+          ) : branchesQuery.isLoadingError ? (
             <div
               role="alert"
               className="flex flex-col items-center gap-3 px-4 py-16 text-center"
@@ -307,6 +322,7 @@ export function BranchesDirectory() {
               branches={filtered}
               onEdit={openEdit}
               onSetDefault={setDefault}
+              settingDefault={setDefaultBranch.isPending}
             />
           )}
 
@@ -341,10 +357,13 @@ function BranchesTable({
   branches,
   onEdit,
   onSetDefault,
+  settingDefault,
 }: {
   branches: BranchRow[]
   onEdit: (branch: BranchRow) => void
   onSetDefault: (branch: BranchRow) => void
+  /** One change of the default at a time, so the notice always names the branch that is now the default. */
+  settingDefault: boolean
 }) {
   return (
     <Table>
@@ -432,7 +451,9 @@ function BranchesTable({
                         Edit branch
                       </DropdownMenuItem>
                       <DropdownMenuItem
-                        disabled={branch.isDefault}
+                        disabled={
+                          branch.isDefault || !branch.isActive || settingDefault
+                        }
                         onClick={() => onSetDefault(branch)}
                       >
                         <StarIcon aria-hidden="true" />

@@ -116,6 +116,8 @@ export function createGradeLevelService(db: Db) {
       const stage = input.stage === undefined ? undefined : stageOf(input.stage);
       try {
         return await db.transaction(async (tx) => {
+          // The lock create takes, so a rename is checked against creates and other renames one at a time.
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(7002)`);
           const [before] = await tx.select().from(gradeLevel).where(eq(gradeLevel.id, id)).for("update");
           if (!before) throw new ServiceError("not_found", "Grade level not found.");
           if (n !== undefined && (await nameTaken(tx, n, id))) throw new ServiceError("invalid_input", TAKEN);

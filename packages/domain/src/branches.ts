@@ -105,6 +105,12 @@ export function createBranchService(db: Db) {
 
   const TAKEN = "Another branch already has that name.";
 
+  /**
+   * One change to the branch directory at a time (names and the default). The name check and the choice of the default read rows that the other change
+   * is about to write, and with no row to lock (no default yet, or a name nobody has) row locks cannot serialize them. Held to commit.
+   */
+  const serialize = (tx: Tx) => tx.execute(sql`SELECT pg_advisory_xact_lock(7004)`);
+
   return {
     /** The branches the caller may see, by name, with the counts the directory shows. */
     async list(input: { actor: string }): Promise<BranchRecord[]> {
@@ -119,6 +125,7 @@ export function createBranchService(db: Db) {
       const tel = phone(input.phone);
       try {
         return await db.transaction(async (tx) => {
+          await serialize(tx);
           const org = await loadOrganization(tx);
           if (await nameTaken(tx, n)) throw new ServiceError("invalid_input", TAKEN);
           // A new default replaces the old one in the same transaction; the old one is cleared first because only one row may be the default at any moment.
@@ -143,6 +150,7 @@ export function createBranchService(db: Db) {
       const tel = input.phone === undefined ? undefined : phone(input.phone);
       try {
         return await db.transaction(async (tx) => {
+          await serialize(tx);
           const [before] = await tx.select().from(branch).where(eq(branch.id, id)).for("update");
           if (!before) throw new ServiceError("not_found", "Branch not found.");
           if (n !== undefined && (await nameTaken(tx, n, id))) throw new ServiceError("invalid_input", TAKEN);
@@ -175,6 +183,7 @@ export function createBranchService(db: Db) {
       await requirePermission(db, input.actor, "branches.manage", { branchId: null });
       const id = canonicalUuid(input.branchId);
       return db.transaction(async (tx) => {
+        await serialize(tx);
         // Every branch row in id order, so two changes of the default cannot wait on each other.
         const all = await tx.select({ id: branch.id, isDefault: branch.isDefault, isActive: branch.isActive }).from(branch).orderBy(asc(branch.id)).for("update");
         const target = all.find((b) => b.id === id);

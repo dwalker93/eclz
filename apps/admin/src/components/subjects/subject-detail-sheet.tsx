@@ -88,15 +88,15 @@ export function SubjectDetailSheet({
                 </dl>
                 <p className="text-xs text-muted-foreground">
                   Counts are for courses that are not archived, across every
-                  branch. The courses, teachers and branches behind them come
-                  with the Courses page.
+                  branch. The Courses page lists only the branches you are
+                  assigned to, so it may omit some of the courses counted here.
                 </p>
               </section>
             </div>
 
             <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 border-t bg-popover p-4">
               <span className="text-xs text-muted-foreground">
-                Sample subject record · no changes are saved
+                Subject record
               </span>
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 Close

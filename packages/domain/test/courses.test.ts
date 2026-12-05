@@ -106,12 +106,21 @@ describe("updating", () => {
     await fails("not_found", () => courses.update({ actor: root, courseId: "00000000-0000-4000-8000-000000000000", name: "Ghost" }));
   });
 
+  test("a partial change (the name only) leaves every omitted field as it was", async () => {
+    const c = await mk(bA, "Partial class", "9");
+    await courses.update({ actor: root, courseId: c, deliveryMode: "hybrid", batchLabel: "Batch 7", status: "active" });
+    const r = await courses.update({ actor: root, courseId: c, name: "Partial renamed" });
+    eq([r.name, r.capacity, r.deliveryMode, r.batchLabel, r.status], ["Partial renamed", 9, "hybrid", "Batch 7", "active"]);
+  });
+
   test("capacity cannot drop below the active enrolments (ended ones do not count)", async () => {
     const c = await mk(bA, "Capped class", "5");
     await enrol(c);
     await enrol(c);
     await enrol(c, "dropped");
     await fails("invalid_input", () => courses.update({ actor: root, courseId: c, capacity: 1 }));
+    // a refused change leaves the capacity as it was, and records nothing
+    eq((await q(`SELECT capacity FROM course WHERE id = $1`, [c]))[0]!.capacity, 5);
     eq((await courses.update({ actor: root, courseId: c, capacity: 2 })).capacity, 2);
     eq((await courses.update({ actor: root, courseId: c, capacity: null })).capacity, null);
   });
