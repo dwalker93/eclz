@@ -4,7 +4,7 @@
 import { afterAll, describe, test } from "bun:test";
 import { createApi, withPeerAddress } from "../src";
 import { createBetterAuth, createAuthService, totp } from "@workspace/auth";
-import { createAccessService, createNotificationService, createAccessControlService, createContentService, createAttendanceService, createEnrollmentService, createExamService, createFeeExceptionService, createCommissionRuleService, createBranchService, createGradeLevelService, createSubjectService, createLecturerService, createCourseService, createGuardianService, createNoticeService, createPayoutService, createReportService, createPromotionService, createPaymentService, createStudentService, hmacSigner } from "@workspace/domain";
+import { createAccessService, createNotificationService, createAccessControlService, createContentService, createAttendanceService, createEnrollmentService, createExamService, createFeeExceptionService, createCommissionRuleService, createBranchService, createGradeLevelService, createSubjectService, createLecturerService, createCourseService, createTermService, createIntakeService, createFeeStructureService, createScheduleSlotService, createGuardianService, createNoticeService, createPayoutService, createReportService, createPromotionService, createPaymentService, createStudentService, hmacSigner } from "@workspace/domain";
 import { eq } from "./helpers";
 import { createScenarioDb } from "./setup";
 
@@ -31,6 +31,10 @@ const gradeLevels = createGradeLevelService(db);
 const subjects = createSubjectService(db);
 const lecturers = createLecturerService(db);
 const courses = createCourseService(db);
+const terms = createTermService(db);
+const intakes = createIntakeService(db);
+const feeStructures = createFeeStructureService(db);
+const scheduleSlots = createScheduleSlotService(db);
 const payments = createPaymentService(db, { signer: hmacSigner("s"), now, hooks: content.hooks });
 const students = createStudentService(db, { now });
 const enrollment = createEnrollmentService(db, { now });
@@ -40,7 +44,7 @@ const feeExceptions = createFeeExceptionService(db, { now });
 const promotion = createPromotionService(db, { now });
 const payouts = createPayoutService(db, { now });
 const ORIGIN = "https://admin.example.test";
-const app = createApi({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, config: { trustedOrigins: [ORIGIN], secureCookie: true } });
+const app = createApi({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, config: { trustedOrigins: [ORIGIN], secureCookie: true } });
 
 type Res = { status: number; json: any; cookie: string | null };
 async function call(method: string, path: string, opts: { body?: unknown; cookie?: string | null; origin?: string | null; raw?: string } = {}): Promise<Res> {
@@ -107,7 +111,7 @@ describe("guards and errors", () => {
   test("an empty trusted-origin list is refused at start-up", () => {
     let err: unknown;
     try {
-      createApi({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, config: { trustedOrigins: [] } });
+      createApi({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, config: { trustedOrigins: [] } });
     } catch (e) {
       err = e;
     }
@@ -1269,6 +1273,216 @@ describe("guardians and commission rules", () => {
     eq((await call("PATCH", "/admin/lecturers/00000000-0000-4000-8000-000000000000", { body: { fullName: "x" }, cookie: rootC })).status, 404);
   });
 
+  test("class setup route: both permissions in the branch, one class per grade with its own price, strict bodies, nothing saved on a refusal", async () => {
+    const rootC = await staffCookie(root);
+    const subjId = await id(`INSERT INTO subject (name) VALUES ('Class Route Subject')`);
+    const termId = await id(`INSERT INTO academic_term (name, starts_on, ends_on) VALUES ('Class Route Term', '2060-01-01', '2060-12-31')`);
+    const grades = await q(`SELECT id FROM grade_level ORDER BY ordinal LIMIT 2`);
+    const [ga, gb] = [String(grades[0]!.id), String(grades[1]!.id)];
+    await q(`INSERT INTO role (name, description) VALUES ('class_route_both', 'custom'), ('class_route_courses', 'custom')`);
+    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'class_route_both' AND p.code IN ('courses.manage', 'fees.manage')`);
+    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'class_route_courses' AND p.code = 'courses.manage'`);
+    const cookieFor = async (roleName: string, branch: string) => {
+      const u = await newUser();
+      await acl.assignRole({ userId: u, roleName, branchId: branch, actor: root });
+      return staffCookie(u);
+    };
+    const both = await cookieFor("class_route_both", b1);
+    const coursesOnly = await cookieFor("class_route_courses", b1);
+    const counselor = await cookieFor("student_counselor", b1);
+    const teacher = await id(`INSERT INTO lecturer (full_name) VALUES ('Class Route Teacher')`);
+    await q(`INSERT INTO lecturer_branch (lecturer_id, branch_id) VALUES ($1, $2)`, [teacher, b1]);
+    const body = (extra: Record<string, unknown> = {}) => ({
+      branchId: b1,
+      subjectId: subjId,
+      termId,
+      groupName: "Class route group",
+      deliveryMode: "physical",
+      frequency: "monthly",
+      grades: [
+        { gradeLevelId: ga, amount: "1000.00", slot: { weekday: 6, startsAt: "08:00", endsAt: "10:00", room: "Hall A" } },
+        { gradeLevelId: gb, amount: "1200.00", capacity: 20, slot: { weekday: 3, startsAt: "16:30", endsAt: "18:00" } },
+      ],
+      lecturerId: teacher,
+      ...extra,
+    });
+    const groups = async () => Number((await q(`SELECT count(*)::int AS c FROM course_group WHERE name = 'Class route group'`))[0]!.c);
+
+    eq((await post("/admin/courses/classes", body(), "sms_session=bogus")).status, 401);
+    eq((await post("/admin/courses/classes", body(), counselor)).status, 403);
+    eq((await post("/admin/courses/classes", body(), coursesOnly)).status, 403);
+    eq((await post("/admin/courses/classes", body({ branchId: b2, lecturerId: null }), both)).status, 403);
+    eq((await post("/admin/courses/classes", body({ extra: 1 }), both)).status, 400);
+    eq((await post("/admin/courses/classes", body({ slot: { weekday: 6, startsAt: "08:00", endsAt: "10:00" } }), both)).status, 400); // the shared slot is gone
+    eq((await post("/admin/courses/classes", body({ grades: [{ gradeLevelId: ga, amount: "1", slot: { weekday: 6, startsAt: "08:00", endsAt: "10:00", floor: 2 } }] }), both)).status, 400);
+    eq((await post("/admin/courses/classes", body({ grades: [{ gradeLevelId: ga, amount: "1" }] }), both)).status, 400);
+    eq((await post("/admin/courses/classes", body({ grades: [{ gradeLevelId: ga, amount: "1", price: 1, slot: { weekday: 6, startsAt: "08:00", endsAt: "10:00" } }] }), both)).status, 400);
+    eq((await post("/admin/courses/classes", body({ termId: "not-a-uuid" }), both)).status, 400);
+    eq((await post("/admin/courses/classes", body({ grades: [{ gradeLevelId: ga, amount: "1", slot: { weekday: 6, startsAt: "10:00", endsAt: "08:00" } }] }), both)).json.error.code, "invalid_input");
+    eq((await post("/admin/courses/classes", body({ grades: [] }), both)).json.error.code, "invalid_input");
+    eq(await groups(), 0);
+
+    const made = await post("/admin/courses/classes", body({ batchLabel: "Evening" }), both);
+    eq(made.status, 201);
+    const s = made.json.setup;
+    eq([s.group.name, s.group.batchLabel, s.classes.length], ["Class route group", "Evening", 2]);
+    eq(s.classes.map((c: { fee: { amount: string } }) => c.fee.amount), ["1000.00", "1200.00"]);
+    eq(s.classes.map((c: { course: { kind: string; status: string; capacity: number | null } }) => [c.course.kind, c.course.status, c.course.capacity]), [["class", "draft", null], ["class", "draft", 20]]);
+    eq(s.classes.map((c: { course: { name: string } }) => c.course.name.split(" — ")[1]), ["Saturday", "Wednesday"]);
+    eq(s.classes[0].course.lecturers.map((l: { fullName: string }) => l.fullName), ["Class Route Teacher"]);
+    eq((await get(`/admin/courses/${s.classes[1].course.id}`, rootC)).json.course.group.name, "Class route group");
+    eq(await groups(), 1);
+  });
+
+  test("term and intake routes: staff read, courses.manage changes, strict bodies, the program of an intake and a locked date", async () => {
+    const rootC = await staffCookie(root);
+    const subjId = await id(`INSERT INTO subject (name) VALUES ('Term Route Subject')`);
+    const prog = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, status, attendance_enabled) VALUES ($1, $2, 'Term route program', 'program', 'scheduled', 'active', true)`, [subjId, b1]);
+    await q(`INSERT INTO role (name, description) VALUES ('term_route_manager', 'custom')`);
+    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'term_route_manager' AND p.code = 'courses.manage'`);
+    const manager = await newUser();
+    await acl.assignRole({ userId: manager, roleName: "term_route_manager", branchId: b1, actor: root });
+    const managerC = await staffCookie(manager);
+    const staff = await newUser();
+    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
+    const staffC = await staffCookie(staff);
+
+    eq((await get("/admin/terms", "sms_session=bogus")).status, 401);
+    eq((await get("/admin/intakes", "sms_session=bogus")).status, 401);
+    eq((await post("/admin/terms", { name: "No", startsOn: "2050-01-01", endsOn: "2050-02-01" }, staffC)).status, 403);
+    eq((await post("/admin/terms", { name: "No", startsOn: "2050-01-01", endsOn: "2050-02-01" }, managerC)).status, 403); // a branch manager is not all-branches
+    const made = await post("/admin/terms", { name: " Route term ", startsOn: "2050-01-01", endsOn: "2050-03-31", isCurrent: true }, rootC);
+    eq([made.status, made.json.term.name, made.json.term.isCurrent, made.json.term.datesLocked], [201, "Route term", true, false]);
+    const tid = made.json.term.id as string;
+    eq((await post("/admin/terms", { name: "Extra", startsOn: "2050-01-01", endsOn: "2050-03-31", phase: "ended" }, rootC)).status, 400);
+    eq((await post("/admin/terms", { name: "Backwards", startsOn: "2050-03-01", endsOn: "2050-01-01" }, rootC)).json.error.code, "invalid_input");
+    eq((await get("/admin/terms", staffC)).json.terms.some((t: { id: string }) => t.id === tid), true);
+    const swapped = await call("PATCH", `/admin/terms/${tid}`, { body: { name: "Renamed term", isCurrent: false }, cookie: rootC });
+    eq([swapped.status, swapped.json.term.name, swapped.json.term.isCurrent], [200, "Renamed term", false]);
+    eq((await call("PATCH", `/admin/terms/${tid}`, { body: { name: "No" }, cookie: managerC })).status, 403);
+    eq((await call("PATCH", `/admin/terms/${tid}`, { body: { courseCount: 3 }, cookie: rootC })).status, 400);
+    eq((await call("PATCH", "/admin/terms/not-a-uuid", { body: { name: "x" }, cookie: rootC })).status, 400);
+    eq((await call("PATCH", "/admin/terms/00000000-0000-4000-8000-000000000000", { body: { name: "x" }, cookie: rootC })).status, 404);
+
+    eq((await post("/admin/intakes", { courseId: prog, name: "No", startsOn: "2050-02-01" }, staffC)).status, 403);
+    const intake = await post("/admin/intakes", { courseId: prog, name: " Route intake ", startsOn: "2050-02-01", capacity: 12 }, managerC);
+    eq([intake.status, intake.json.intake.name, intake.json.intake.status, intake.json.intake.capacity, intake.json.intake.enrolledCount], [201, "Route intake", "open", 12, 0]);
+    const iid = intake.json.intake.id as string;
+    eq((await post("/admin/intakes", { courseId: prog, name: "Extra", startsOn: "2050-02-01", enrolledCount: 5 }, managerC)).status, 400);
+    eq((await post("/admin/intakes", { courseId: "not-a-uuid", name: "x", startsOn: "2050-02-01" }, managerC)).status, 400);
+    eq((await post("/admin/intakes", { courseId: prog, name: "Bad", startsOn: "2050-02-30" }, managerC)).json.error.code, "invalid_input");
+    eq((await get("/admin/intakes", staffC)).json.intakes.some((i: { id: string }) => i.id === iid), true);
+    const edited = await call("PATCH", `/admin/intakes/${iid}`, { body: { status: "closed", endsOn: "2050-04-01", capacity: null }, cookie: managerC });
+    eq([edited.status, edited.json.intake.status, edited.json.intake.endsOn, edited.json.intake.capacity], [200, "closed", "2050-04-01", null]);
+    eq((await call("PATCH", `/admin/intakes/${iid}`, { body: { courseId: prog }, cookie: managerC })).status, 400); // the program never changes
+    eq((await call("PATCH", `/admin/intakes/${iid}`, { body: { name: "No" }, cookie: staffC })).status, 403);
+    eq((await call("PATCH", "/admin/intakes/00000000-0000-4000-8000-000000000000", { body: { name: "x" }, cookie: managerC })).status, 404);
+  });
+
+  test("fee structure routes: staff read, fees.manage changes, strict bodies, dated rates, the billing type lock and installment plans", async () => {
+    const subjId = await id(`INSERT INTO subject (name) VALUES ('Fee Route Subject')`);
+    const cls = await id(`INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, 'Fee route class', 'class', 'active')`, [subjId, b1]);
+    await q(`INSERT INTO role (name, description) VALUES ('fee_route_manager', 'custom')`);
+    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'fee_route_manager' AND p.code = 'fees.manage'`);
+    const manager = await newUser();
+    await acl.assignRole({ userId: manager, roleName: "fee_route_manager", branchId: b1, actor: root });
+    const managerC = await staffCookie(manager);
+    const staff = await newUser();
+    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
+    const staffC = await staffCookie(staff);
+    const body = { courseId: cls, name: " Route fee ", billingType: "recurring", frequency: "monthly", isDefault: true, rate: { amount: "1500", effectiveFrom: "2050-01-01" } };
+
+    eq((await get("/admin/fee-structures", "sms_session=bogus")).status, 401);
+    eq((await post("/admin/fee-structures", body, staffC)).status, 403);
+    const made = await post("/admin/fee-structures", body, managerC);
+    eq([made.status, made.json.feeStructure.name, made.json.feeStructure.isDefault, made.json.feeStructure.rates[0].amount], [201, "Route fee", true, "1500.00"]);
+    const fid = made.json.feeStructure.id as string;
+    eq((await post("/admin/fee-structures", { ...body, activeEnrollments: 3 }, managerC)).status, 400);
+    eq((await post("/admin/fee-structures", { ...body, rate: { amount: "1", extra: 1 } }, managerC)).status, 400);
+    eq((await post("/admin/fee-structures", { ...body, courseId: "not-a-uuid" }, managerC)).status, 400);
+    eq((await post("/admin/fee-structures", { ...body, isDefault: false, rate: { amount: "0" } }, managerC)).json.error.code, "invalid_input");
+    eq((await get("/admin/fee-structures", staffC)).json.feeStructures.some((f: { id: string }) => f.id === fid), true);
+
+    const edited = await call("PATCH", `/admin/fee-structures/${fid}`, { body: { name: "Renamed fee", overdueGraceDays: 5, overdueAction: "notify" }, cookie: managerC });
+    eq([edited.status, edited.json.feeStructure.name, edited.json.feeStructure.overdueGraceDays], [200, "Renamed fee", 5]);
+    eq((await call("PATCH", `/admin/fee-structures/${fid}`, { body: { name: "No" }, cookie: staffC })).status, 403);
+    eq((await call("PATCH", `/admin/fee-structures/${fid}`, { body: { courseId: cls }, cookie: managerC })).status, 400);
+    eq((await call("PATCH", "/admin/fee-structures/00000000-0000-4000-8000-000000000000", { body: { name: "x" }, cookie: managerC })).status, 404);
+
+    const rated = await post(`/admin/fee-structures/${fid}/rates`, { amount: "1800.50", effectiveFrom: "2050-06-01" }, managerC);
+    eq([rated.status, rated.json.feeStructure.rates.map((r: { amount: string; effectiveTo: string | null }) => [r.amount, r.effectiveTo])], [201, [["1500.00", "2050-06-01"], ["1800.50", null]]]);
+    eq((await post(`/admin/fee-structures/${fid}/rates`, { amount: "1", effectiveFrom: "2050-05-01" }, managerC)).json.error.code, "invalid_input");
+    eq((await post(`/admin/fee-structures/${fid}/rates`, { amount: "1", effectiveFrom: "2050-07-01", amountOff: 1 }, managerC)).status, 400);
+    const scheduled = rated.json.feeStructure.rates[1].id as string;
+    const removed = await call("PATCH", `/admin/fee-rates/${scheduled}`, { body: {}, cookie: managerC });
+    eq([removed.status, removed.json.feeStructure.rates.map((r: { effectiveTo: string | null }) => r.effectiveTo)], [200, [null]]);
+    eq((await call("PATCH", `/admin/fee-rates/${fid}`, { body: { effectiveTo: "2050-09-01" }, cookie: managerC })).status, 404); // a structure id is not a rate id
+    eq((await call("PATCH", "/admin/fee-rates/not-a-uuid", { body: {}, cookie: managerC })).status, 400);
+
+    const studentId = await id(`INSERT INTO student (student_no, full_name, date_of_birth, status) VALUES ('FSR-1', 'S', '2010-01-01', 'active')`);
+    await q(`INSERT INTO enrollment (course_id, student_id, fee_structure_id, status) VALUES ($1, $2, $3, 'active')`, [cls, studentId, fid]);
+    eq((await call("PATCH", `/admin/fee-structures/${fid}`, { body: { billingType: "one_time_package" }, cookie: managerC })).json.error.code, "invalid_input");
+
+    const pkg = await post("/admin/fee-structures", { courseId: cls, name: "Route package", billingType: "one_time_package", accessDurationMonths: 6, rate: { amount: "45000" } }, managerC);
+    const pid = pkg.json.feeStructure.id as string;
+    const plan = await post(`/admin/fee-structures/${pid}/installment-options`, { name: "Two", installmentCount: 2, downPaymentPercent: "50", intervalDays: 30, surchargePercent: "2.5" }, managerC);
+    eq([plan.status, plan.json.feeStructure.installmentOptions[0].downPaymentPercent], [201, "50.00"]);
+    eq((await post(`/admin/fee-structures/${pid}/installment-options`, { name: "Two", installmentCount: 2, intervalDays: 30 }, managerC)).json.error.code, "invalid_input");
+    eq((await post(`/admin/fee-structures/${fid}/installment-options`, { name: "Rec", installmentCount: 2, intervalDays: 30 }, managerC)).json.error.code, "invalid_input");
+    const oid = plan.json.feeStructure.installmentOptions[0].id as string;
+    const off = await call("PATCH", `/admin/installment-options/${oid}`, { body: { isActive: false }, cookie: managerC });
+    eq([off.status, off.json.feeStructure.installmentOptions[0].isActive], [200, false]);
+    eq((await call("PATCH", `/admin/installment-options/${oid}`, { body: { isActive: true }, cookie: staffC })).status, 403);
+    eq((await call("PATCH", `/admin/installment-options/${oid}`, { body: { feeStructureId: fid }, cookie: managerC })).status, 400);
+  });
+
+  test("timetable routes: staff read, courses.manage changes, strict bodies, clashes are 409, deleting keeps sessions", async () => {
+    const subjId = await id(`INSERT INTO subject (name) VALUES ('Slot Route Subject')`);
+    const mkClass = (name: string) => id(`INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, $3, 'class', 'active')`, [subjId, b1, name]);
+    const c1 = await mkClass("Slot route one");
+    const c2 = await mkClass("Slot route two");
+    await q(`INSERT INTO role (name, description) VALUES ('slot_route_manager', 'custom')`);
+    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'slot_route_manager' AND p.code = 'courses.manage'`);
+    const manager = await newUser();
+    await acl.assignRole({ userId: manager, roleName: "slot_route_manager", branchId: b1, actor: root });
+    const managerC = await staffCookie(manager);
+    const staff = await newUser();
+    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
+    const staffC = await staffCookie(staff);
+    const body = { courseId: c1, weekday: 2, startsAt: "09:00", endsAt: "10:30", room: " Route  room " };
+
+    eq((await get("/admin/schedule-slots", "sms_session=bogus")).status, 401);
+    eq((await post("/admin/schedule-slots", body, staffC)).status, 403);
+    const made = await post("/admin/schedule-slots", body, managerC);
+    eq([made.status, made.json.slot.room, made.json.slot.startsAt, made.json.slot.course.id], [201, "Route room", "09:00", c1]);
+    const sid = made.json.slot.id as string;
+    eq((await post("/admin/schedule-slots", { ...body, extra: 1 }, managerC)).status, 400);
+    eq((await post("/admin/schedule-slots", { ...body, courseId: "nope" }, managerC)).status, 400);
+    eq((await post("/admin/schedule-slots", { ...body, weekday: 9 }, managerC)).json.error.code, "invalid_input");
+    eq((await get("/admin/schedule-slots", staffC)).json.slots.some((s: { id: string }) => s.id === sid), true);
+
+    const clash = await post("/admin/schedule-slots", { courseId: c2, weekday: 2, startsAt: "10:00", endsAt: "11:00", room: "route ROOM" }, managerC);
+    eq([clash.status, clash.json.error.code], [409, "slot_clash"]);
+    const moved = await call("PATCH", `/admin/schedule-slots/${sid}`, { body: { weekday: 3, room: null }, cookie: managerC });
+    eq([moved.status, moved.json.slot.weekday, moved.json.slot.room], [200, 3, null]);
+    eq((await call("PATCH", `/admin/schedule-slots/${sid}`, { body: { weekday: 4 }, cookie: staffC })).status, 403);
+    eq((await call("PATCH", `/admin/schedule-slots/${sid}`, { body: { courseId: c2 }, cookie: managerC })).status, 400);
+    eq((await call("PATCH", "/admin/schedule-slots/00000000-0000-4000-8000-000000000000", { body: { weekday: 4 }, cookie: managerC })).status, 404);
+
+    await id(`INSERT INTO class_session (course_id, session_date, starts_at, ends_at) VALUES ($1, '2999-01-01', '09:00', '10:00')`, [c1]);
+    const up = await get("/admin/schedule-slots/sessions?scope=upcoming", staffC);
+    eq([up.status, up.json.sessions.some((s: { courseId: string }) => s.courseId === c1)], [200, true]);
+    eq((await get("/admin/schedule-slots/sessions?scope=past", staffC)).json.sessions.some((s: { courseId: string }) => s.courseId === c1), false);
+    eq((await get("/admin/schedule-slots/sessions?scope=bogus", staffC)).status, 400);
+
+    eq((await call("DELETE", `/admin/schedule-slots/${sid}`, { cookie: staffC })).status, 403);
+    const gone = await call("DELETE", `/admin/schedule-slots/${sid}`, { cookie: managerC });
+    eq([gone.status, gone.json.id], [200, sid]);
+    eq((await call("DELETE", `/admin/schedule-slots/${sid}`, { cookie: managerC })).status, 404);
+    eq((await call("DELETE", "/admin/schedule-slots/not-a-uuid", { cookie: managerC })).status, 400);
+    eq(Number((await q(`SELECT count(*)::int AS c FROM class_session WHERE course_id = $1`, [c1]))[0]!.c), 1);
+  });
+
   test("course routes: staff see their branches' courses, courses.manage in the course's branch changes them, fixed fields are not accepted", async () => {
     const rootC = await staffCookie(root);
     const subjId = await id(`INSERT INTO subject (name) VALUES ('Course Route Subject')`);
@@ -1300,6 +1514,88 @@ describe("guardians and commission rules", () => {
     eq((await call("PATCH", `/admin/courses/${own}`, { body: { branchId: b2 }, cookie: rootC })).status, 400);
     eq((await call("PATCH", `/admin/courses/${own}`, { body: { capacity: 1.5 }, cookie: rootC })).status, 400);
     eq((await call("PATCH", `/admin/courses/00000000-0000-4000-8000-000000000000`, { body: { name: "x" }, cookie: rootC })).status, 404);
+  });
+
+  test("program routes: courses.manage and fees.manage in the branch create a program with intake, fee and teacher; unknown or fixed fields are refused", async () => {
+    const rootC = await staffCookie(root);
+    const subjId = await id(`INSERT INTO subject (name) VALUES ('Program Route Subject')`);
+    const mkRole = async (name: string, codes: string[]) => {
+      await q(`INSERT INTO role (name, description) VALUES ($1, 'custom')`, [name]);
+      await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = $1 AND p.code = ANY($2)`, [name, codes]);
+    };
+    await mkRole("program_both_api", ["courses.manage", "fees.manage"]);
+    await mkRole("program_courses_only_api", ["courses.manage"]);
+    await mkRole("program_fees_only_api", ["fees.manage"]);
+    const cookieFor = async (roleName: string, branch: string) => {
+      const u = await newUser();
+      await acl.assignRole({ userId: u, roleName, branchId: branch, actor: root });
+      return staffCookie(u);
+    };
+    const both = await cookieFor("program_both_api", b1);
+    const coursesOnly = await cookieFor("program_courses_only_api", b1);
+    const feesOnly = await cookieFor("program_fees_only_api", b1);
+    const counselor = await cookieFor("student_counselor", b1);
+    const teacher = await id(`INSERT INTO lecturer (full_name) VALUES ('Program Route Teacher')`);
+    await q(`INSERT INTO lecturer_branch (lecturer_id, branch_id) VALUES ($1, $2)`, [teacher, b1]);
+    const body = (name: string, extra: Record<string, unknown> = {}) => ({
+      name,
+      branchId: b1,
+      subjectId: subjId,
+      learningMode: "scheduled",
+      deliveryMode: "hybrid",
+      capacity: 30,
+      intake: { name: "June intake", startsOn: "2027-06-01", endsOn: "2027-11-30", capacity: 15 },
+      fee: { name: "Route package", amount: "52000.00", accessDurationMonths: 12 },
+      lecturerId: teacher,
+      ...extra,
+    });
+    const none = async (name: string) => eq(Number((await q(`SELECT count(*)::int AS c FROM course WHERE name = $1`, [name]))[0]!.c), 0, `no course ${name}`);
+
+    eq((await post("/admin/courses/programs", body("Unauth program"), "sms_session=bogus")).status, 401);
+    eq((await post("/admin/courses/programs", body("Counselor program"), counselor)).status, 403);
+    eq((await post("/admin/courses/programs", body("Courses only program"), coursesOnly)).status, 403);
+    eq((await post("/admin/courses/programs", body("Fees only program"), feesOnly)).status, 403);
+    eq((await post("/admin/courses/programs", body("Other branch program", { branchId: b2, lecturerId: null }), both)).status, 403);
+    for (const n of ["Unauth program", "Counselor program", "Courses only program", "Fees only program", "Other branch program"]) await none(n);
+
+    const made = await post("/admin/courses/programs", body("Route Program"), both);
+    eq(made.status, 201);
+    const p = made.json.program;
+    eq([p.course.name, p.course.kind, p.course.status, p.course.learningMode, p.course.attendanceEnabled, p.course.capacity], ["Route Program", "program", "draft", "scheduled", true, 30]);
+    eq(p.course.lecturers.map((l: { fullName: string; sharePercent: string }) => [l.fullName, l.sharePercent]), [["Program Route Teacher", "100.00"]]);
+    eq([p.intake.name, p.intake.startsOn, p.intake.endsOn, p.intake.capacity], ["June intake", "2027-06-01", "2027-11-30", 15]);
+    eq([p.fee.name, p.fee.amount, p.fee.accessDurationMonths], ["Route package", "52000.00", 12]);
+    eq((await get(`/admin/courses/${p.course.id}`, rootC)).json.course.kind, "program");
+
+    // a self-paced program, with nulls where the client has nothing to say
+    const sp = await post("/admin/courses/programs", body("Route Self Paced", { learningMode: "self_paced", intake: null, lecturerId: null, capacity: null, status: "active", fee: { amount: "9000" } }), both);
+    eq([sp.status, sp.json.program.course.attendanceEnabled, sp.json.program.course.status, sp.json.program.intake, sp.json.program.fee.accessDurationMonths], [201, false, "active", null, null]);
+
+    // the domain's refusals come back as 400 invalid_input; nothing is written
+    eq((await post("/admin/courses/programs", body("Route Wrong Teacher", { branchId: b1, lecturerId: await id(`INSERT INTO lecturer (full_name) VALUES ('Route Elsewhere')`) }), both)).json.error.code, "invalid_input");
+    eq((await post("/admin/courses/programs", body("Route Zero Fee", { fee: { amount: "0" } }), both)).json.error.code, "invalid_input");
+    eq((await post("/admin/courses/programs", body("Route No Intake", { intake: undefined }), both)).json.error.code, "invalid_input");
+    for (const n of ["Route Wrong Teacher", "Route Zero Fee", "Route No Intake"]) await none(n);
+
+    // shape: unknown or fixed fields, wrong types and bad ids are 400 before the service runs
+    for (const [label, extra] of [
+      ["kind", { kind: "class" }],
+      ["term", { termId: b1 }],
+      ["batch", { batchLabel: "x" }],
+      ["fee extra key", { fee: { amount: "10", isDefault: false } }],
+      ["intake extra key", { intake: { name: "I", startsOn: "2027-06-01", status: "closed" } }],
+      ["amount as number", { fee: { amount: 5000 } }],
+      ["fee missing", { fee: undefined }],
+      ["bad branch id", { branchId: "not-a-uuid" }],
+      ["bad subject id", { subjectId: "not-a-uuid" }],
+      ["bad lecturer id", { lecturerId: "not-a-uuid" }],
+      ["fractional capacity", { capacity: 1.5 }],
+      ["fractional months", { fee: { amount: "10", accessDurationMonths: 1.5 } }],
+    ] as const) {
+      eq((await post("/admin/courses/programs", body(`Route Bad ${label}`, extra), both)).status, 400, label);
+      await none(`Route Bad ${label}`);
+    }
+    eq((await post("/admin/courses/programs", "not json", both)).status, 400);
   });
 
   test("commission rule routes need an all-branches commissions.manage", async () => {
@@ -1352,7 +1648,7 @@ describe("guardians and commission rules", () => {
 
 // ---- review hardening
 
-const deps = { db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, students, enrollment, attendance, exams, feeExceptions, promotion, payouts };
+const deps = { db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts };
 const appWith = (config: Record<string, unknown>, over: Record<string, unknown> = {}) => createApi({ ...deps, ...over, config: { trustedOrigins: [ORIGIN], secureCookie: true, ...config } } as Parameters<typeof createApi>[0]);
 const signInWrong = (a: ReturnType<typeof appWith>, headers: Record<string, string> = {}, env?: unknown) =>
   a.request("/auth/sign-in", { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", ...headers }, body: JSON.stringify({ identifier: "nobody@example.com", password: "wrong password!!" }) }, env);

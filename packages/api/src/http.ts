@@ -36,6 +36,7 @@ const STATUS: Partial<Record<ServiceErrorCode, Status>> = {
   
   phone_taken: 409,
   rule_overlap: 409,
+  slot_clash: 409,
   rule_in_use: 409,
 };
 

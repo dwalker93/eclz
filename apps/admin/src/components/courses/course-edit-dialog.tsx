@@ -55,6 +55,8 @@ export function CourseEditDialog({
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("physical")
   const [batchLabel, setBatchLabel] = useState("")
   const [status, setStatus] = useState<CourseStatus>("active")
+  // Whether the admin chose the status. Keeping the draft in step with a status that moved elsewhere is display only; it is not an edit and is not sent.
+  const [statusEdited, setStatusEdited] = useState(false)
   const [errors, setErrors] = useState<{ name?: string; capacity?: string }>({})
   const [serverError, setServerError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -69,6 +71,7 @@ export function CourseEditDialog({
     setDeliveryMode(course.deliveryMode)
     setBatchLabel(course.batchLabel ?? "")
     setStatus(course.status)
+    setStatusEdited(false)
     setErrors({})
     setServerError(null)
   }, [open, course?.id])
@@ -117,7 +120,7 @@ export function CourseEditDialog({
         ...(parsed !== was.capacity ? { capacity: parsed } : {}),
         ...(deliveryMode !== was.deliveryMode ? { deliveryMode } : {}),
         ...(label !== (was.batchLabel ?? null) ? { batchLabel: label } : {}),
-        ...(status !== was.status ? { status } : {}),
+        ...(statusEdited && status !== was.status ? { status } : {}),
       }
       // Nothing changed: nothing to send.
       if (Object.keys(change).length > 0) await onSave(change, course.id)
@@ -228,9 +231,10 @@ export function CourseEditDialog({
               <Select
                 items={statusOptions}
                 value={status}
-                onValueChange={(value) =>
+                onValueChange={(value) => {
+                  setStatusEdited(true)
                   setStatus((value ?? course.status) as CourseStatus)
-                }
+                }}
               >
                 <SelectTrigger id="course-status" className="w-full">
                   <SelectValue />

@@ -45,6 +45,7 @@ export type ServiceErrorCode =
   | "guardian_linked"
   | "phone_taken"
   | "rule_overlap"
+  | "slot_clash"
   | "rule_in_use"
   | "question_invalid"
   | "exam_invalid"

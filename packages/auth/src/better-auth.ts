@@ -4,7 +4,7 @@ import { APIError, createAuthEndpoint } from "better-auth/api";
 import { twoFactor, username } from "better-auth/plugins";
 import { setSessionCookie } from "better-auth/cookies";
 import { randomBytes } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import * as z from "zod";
 import { baAccount, baSession, baTwoFactor, baVerification, user } from "@workspace/db/schema";
 import { createAccessControlService, firstLoginStillValidIn, normalizeSriLankaPhone, resolveIdentity, ServiceError, type Db } from "@workspace/domain";
@@ -141,11 +141,27 @@ export function createBetterAuth(db: Db, o: BetterAuthOptions) {
           throw e;
         }
         tried++;
+        // The stored credential as it is before the password is checked. Better Auth checks the password and makes the session as separate steps, so a reset or
+        // change that commits in between (a same-password change included: it still ends the sessions it knew of and stores a new hash) must not leave this
+        // session standing. Compared below, under the user-row lock those changes hold until they commit.
+        const [credBefore] = await db.select({ password: baAccount.password }).from(baAccount).where(and(eq(baAccount.userId, cand.id), eq(baAccount.providerId, "credential")));
         const res = await (cand.username ? signInWith("username", cand.username, password, c.headers) : signInWith("email", cand.email!, password, c.headers)).catch((e: unknown) => {
           if (e instanceof APIError) return null;
           throw e;
         });
         if (res && res.ok) {
+          const made = (await res.clone().json().catch(() => null)) as { token?: string } | null;
+          if (made?.token) {
+            const unchanged = await db.transaction(async (tx) => {
+              await tx.select({ id: user.id }).from(user).where(eq(user.id, cand.id)).for("update");
+              const [now_] = await tx.select({ password: baAccount.password }).from(baAccount).where(and(eq(baAccount.userId, cand.id), eq(baAccount.providerId, "credential")));
+              const same = !!credBefore?.password && !!now_?.password && now_.password === credBefore.password;
+              if (!same) await tx.delete(baSession).where(eq(baSession.token, made.token!));
+              return same;
+            });
+            // The password that was checked is no longer the stored one: no session, and this account does not count as signed in.
+            if (!unchanged) continue;
+          }
           await clear(db, accountSignInKey(cand.id));
           // The input counter is cleared only when the identifier named this one account; for an identifier that names two, a success proves nothing about the other.
           if (candidates.length === 1) await clear(db, idKey);

@@ -10,10 +10,10 @@ import {
 } from "lucide-react"
 
 import {
-  feeBillingTypeLabels,
-  feeStructureStatusLabels,
+  billingTypeLabels as feeBillingTypeLabels,
+  statusLabels as feeStructureStatusLabels,
   type FeeStructureStatus,
-} from "@/lib/fee-structures-data"
+} from "@/hooks/fee-structures/fee-view"
 import type { FeeBillingType } from "@/lib/courses-data"
 
 const billingConfig: Record<

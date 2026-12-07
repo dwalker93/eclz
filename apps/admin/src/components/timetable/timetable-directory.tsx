@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import type { ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
@@ -59,162 +59,99 @@ import {
 import { SessionStatusBadge } from "@/components/timetable/session-status-badge"
 import { SlotDetailSheet } from "@/components/timetable/slot-detail-sheet"
 import { SlotFormDialog } from "@/components/timetable/slot-form-dialog"
+import { useCourses } from "@/hooks/courses/use-courses"
+import { useIntakes } from "@/hooks/intakes/use-intakes"
 import {
-  courseKindLabels,
+  filterOptions,
+  filterSessions,
+  filterSlots,
+  hasFilters,
+  NO_FILTERS,
+  sessionLinkLabel,
+  usage as slotUsage,
+  WEEKDAYS,
+  weekdayName,
+  type SlotFilters,
+} from "@/hooks/timetable/slot-view"
+import type { SessionRow, SlotRow } from "@/hooks/timetable/types"
+import {
+  useScheduleSessions,
+  useScheduleSlots,
+} from "@/hooks/timetable/use-schedule-slots"
+import {
   deliveryModeLabels,
   formatTimeValue,
-  type CourseRecord,
+  courseKindLabels,
 } from "@/lib/courses-data"
-import { formatDisplayDate, MOCK_TODAY } from "@/lib/students-data"
-import {
-  getTimetableUsage,
-  timetableBranchFilterOptions,
-  timetableCourseFilterOptions,
-  timetableDeliveryFilterOptions,
-  timetableGradeFilterOptions,
-  timetableLecturerFilterOptions,
-  timetableSessions,
-  timetableSlots,
-  timetableWeekdays,
-  type TimetableSessionRecord,
-  type TimetableSlotRecord,
-} from "@/lib/timetable-data"
+import { formatDisplayDate } from "@/lib/students-data"
 
 type TimetableView = "week" | "list"
 type SessionTab = "upcoming" | "past"
 
+const deliveryOptions = [
+  { value: "all", label: "All delivery modes" },
+  ...Object.entries(deliveryModeLabels).map(([value, label]) => ({
+    value,
+    label,
+  })),
+]
+
 export function TimetableDirectory() {
   const [view, setView] = useState<TimetableView>("week")
   const [sessionTab, setSessionTab] = useState<SessionTab>("upcoming")
-  const [search, setSearch] = useState("")
-  const [branchFilter, setBranchFilter] = useState("all")
-  const [courseFilter, setCourseFilter] = useState("all")
-  const [gradeFilter, setGradeFilter] = useState("all")
-  const [lecturerFilter, setLecturerFilter] = useState("all")
-  const [deliveryFilter, setDeliveryFilter] = useState("all")
-  const [selectedSlot, setSelectedSlot] = useState<TimetableSlotRecord | null>(
-    null
-  )
+  const [filters, setFilters] = useState<SlotFilters>(NO_FILTERS)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detailOpen, setDetailOpen] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
-  const [editingSlot, setEditingSlot] = useState<TimetableSlotRecord | null>(
-    null
-  )
+  const [editingSlot, setEditingSlot] = useState<SlotRow | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
 
-  useEffect(() => {
-    if (!isRefreshing) return
+  const slotsQuery = useScheduleSlots()
+  const upcomingQuery = useScheduleSessions("upcoming")
+  const sessionsQuery = useScheduleSessions(sessionTab)
+  const coursesQuery = useCourses()
+  const intakesQuery = useIntakes()
 
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Timetable refreshed from local mock data. No server request was made."
-      )
-    }, 500)
+  const slots = useMemo(() => slotsQuery.data ?? [], [slotsQuery.data])
+  const selectedSlot = slots.find((slot) => slot.id === selectedId) ?? null
+  const hasActiveFilters = hasFilters(filters)
+  const options = useMemo(() => filterOptions(slots), [slots])
+  const filteredSlots = useMemo(
+    () => filterSlots(slots, filters),
+    [slots, filters]
+  )
+  const sessionsForTab = useMemo(
+    () => filterSessions(sessionsQuery.data ?? [], slots, filters),
+    [sessionsQuery.data, slots, filters]
+  )
+  const usage = slotUsage(slots)
+  const isRefreshing = slotsQuery.isFetching || sessionsQuery.isFetching
+  const schedulable = useMemo(
+    () =>
+      (coursesQuery.data ?? []).filter(
+        (course) =>
+          course.learningMode === "scheduled" &&
+          (course.status === "draft" || course.status === "active")
+      ),
+    [coursesQuery.data]
+  )
 
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
-
-  const query = search.trim().toLowerCase()
-  const hasActiveFilters =
-    search.length > 0 ||
-    branchFilter !== "all" ||
-    courseFilter !== "all" ||
-    gradeFilter !== "all" ||
-    lecturerFilter !== "all" ||
-    deliveryFilter !== "all"
-
-  const courseMatchesFilters = useMemo(() => {
-    return (course: CourseRecord) => {
-      if (branchFilter !== "all" && course.branchId !== branchFilter) {
-        return false
-      }
-      if (courseFilter !== "all" && course.id !== courseFilter) {
-        return false
-      }
-      if (gradeFilter !== "all" && !course.gradeIds.includes(gradeFilter)) {
-        return false
-      }
-      if (
-        lecturerFilter !== "all" &&
-        !course.lecturers.some(
-          (lecturer) => lecturer.lecturerId === lecturerFilter
-        )
-      ) {
-        return false
-      }
-      if (deliveryFilter !== "all" && course.deliveryMode !== deliveryFilter) {
-        return false
-      }
-      return true
-    }
-  }, [branchFilter, courseFilter, gradeFilter, lecturerFilter, deliveryFilter])
-
-  const filteredSlots = useMemo(() => {
-    return timetableSlots.filter((slot) => {
-      if (!courseMatchesFilters(slot.course)) return false
-
-      if (query.length === 0) return true
-
-      return [
-        slot.course.name,
-        slot.subjectName,
-        slot.branchName,
-        slot.room ?? "",
-        slot.lecturerNames.join(" "),
-        slot.gradeNames.join(" "),
-      ].some((value) => value.toLowerCase().includes(query))
-    })
-  }, [courseMatchesFilters, query])
-
-  const filteredSessions = useMemo(() => {
-    return timetableSessions.filter((session) => {
-      if (!courseMatchesFilters(session.course)) return false
-
-      if (query.length === 0) return true
-
-      return [
-        session.course.name,
-        session.course.subjectName,
-        session.topic,
-      ].some((value) => value.toLowerCase().includes(query))
-    })
-  }, [courseMatchesFilters, query])
-
-  const sessionsForTab = useMemo(() => {
-    if (sessionTab === "upcoming") {
-      return filteredSessions
-        .filter((session) => session.sessionDate >= MOCK_TODAY)
-        .sort(
-          (left, right) =>
-            left.sessionDate.localeCompare(right.sessionDate) ||
-            left.startsAt.localeCompare(right.startsAt)
-        )
-    }
-
-    return filteredSessions
-      .filter((session) => session.sessionDate < MOCK_TODAY)
-      .sort(
-        (left, right) =>
-          right.sessionDate.localeCompare(left.sessionDate) ||
-          left.startsAt.localeCompare(right.startsAt)
-      )
-  }, [filteredSessions, sessionTab])
-
-  const usage = getTimetableUsage()
-
-  function clearFilters() {
-    setSearch("")
-    setBranchFilter("all")
-    setCourseFilter("all")
-    setGradeFilter("all")
-    setLecturerFilter("all")
-    setDeliveryFilter("all")
+  function setFilter<K extends keyof SlotFilters>(key: K, value: string) {
+    setFilters((previous) => ({ ...previous, [key]: value }))
   }
 
-  function openSlot(slot: TimetableSlotRecord) {
-    setSelectedSlot(slot)
+  function refresh() {
+    void slotsQuery.refetch()
+    void upcomingQuery.refetch()
+    void sessionsQuery.refetch()
+  }
+
+  function clearFilters() {
+    setFilters(NO_FILTERS)
+  }
+
+  function openSlot(slot: SlotRow) {
+    setSelectedId(slot.id)
     setDetailOpen(true)
   }
 
@@ -223,14 +160,13 @@ export function TimetableDirectory() {
     setFormOpen(true)
   }
 
-  function openEdit(slot: TimetableSlotRecord) {
-    setSelectedSlot(null)
+  function openEdit(slot: SlotRow) {
     setDetailOpen(false)
     setEditingSlot(slot)
     setFormOpen(true)
   }
 
-  async function copyCourseName(course: CourseRecord) {
+  async function copyCourseName(course: SlotRow["course"]) {
     try {
       await navigator.clipboard.writeText(course.name)
       setNotice(`${course.name} copied to the clipboard.`)
@@ -246,15 +182,13 @@ export function TimetableDirectory() {
           <div className="flex flex-col gap-1">
             <h1 className="text-2xl font-semibold tracking-tight">Timetable</h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
-              Weekly class schedule from recurring <code>schedule_slot</code>{" "}
-              templates, with a separate view of dated{" "}
-              <code>class_session</code> records. Weekly slots are templates;
-              they are never attendance events. All records on this page are
-              sample data.
+              The weekly class schedule: when each class normally meets, in
+              which room and with which teacher. Weekly slots are templates; the
+              dated sessions below come from attendance and are read only here.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={openCreate}>
+            <Button onClick={openCreate} disabled={schedulable.length === 0}>
               <PlusIcon data-icon="inline-start" />
               Add slot
             </Button>
@@ -282,9 +216,9 @@ export function TimetableDirectory() {
           />
           <SummaryCard
             icon={<CalendarDaysIcon aria-hidden="true" />}
-            value={usage.upcomingSessions}
+            value={upcomingQuery.data?.length ?? 0}
             label="Upcoming sessions"
-            hint={`${usage.cancelledSessions} of all sessions cancelled`}
+            hint="From today, up to 200"
           />
         </div>
 
@@ -337,8 +271,8 @@ export function TimetableDirectory() {
               />
               <Input
                 type="search"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                value={filters.query}
+                onChange={(event) => setFilter("query", event.target.value)}
                 placeholder="Search by course, subject, teacher, grade or room"
                 aria-label="Search the timetable"
                 className="pl-8"
@@ -347,15 +281,15 @@ export function TimetableDirectory() {
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
               <Select
-                items={timetableBranchFilterOptions}
-                value={branchFilter}
-                onValueChange={(value) => setBranchFilter(value ?? "all")}
+                items={options.branch}
+                value={filters.branch}
+                onValueChange={(value) => setFilter("branch", value ?? "all")}
               >
                 <SelectTrigger className="w-full" aria-label="Filter by branch">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {timetableBranchFilterOptions.map((option) => (
+                  {options.branch.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -364,15 +298,15 @@ export function TimetableDirectory() {
               </Select>
 
               <Select
-                items={timetableCourseFilterOptions}
-                value={courseFilter}
-                onValueChange={(value) => setCourseFilter(value ?? "all")}
+                items={options.course}
+                value={filters.course}
+                onValueChange={(value) => setFilter("course", value ?? "all")}
               >
                 <SelectTrigger className="w-full" aria-label="Filter by course">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {timetableCourseFilterOptions.map((option) => (
+                  {options.course.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -381,15 +315,15 @@ export function TimetableDirectory() {
               </Select>
 
               <Select
-                items={timetableGradeFilterOptions}
-                value={gradeFilter}
-                onValueChange={(value) => setGradeFilter(value ?? "all")}
+                items={options.grade}
+                value={filters.grade}
+                onValueChange={(value) => setFilter("grade", value ?? "all")}
               >
                 <SelectTrigger className="w-full" aria-label="Filter by grade">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {timetableGradeFilterOptions.map((option) => (
+                  {options.grade.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -398,9 +332,9 @@ export function TimetableDirectory() {
               </Select>
 
               <Select
-                items={timetableLecturerFilterOptions}
-                value={lecturerFilter}
-                onValueChange={(value) => setLecturerFilter(value ?? "all")}
+                items={options.teacher}
+                value={filters.teacher}
+                onValueChange={(value) => setFilter("teacher", value ?? "all")}
               >
                 <SelectTrigger
                   className="w-full"
@@ -409,7 +343,7 @@ export function TimetableDirectory() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {timetableLecturerFilterOptions.map((option) => (
+                  {options.teacher.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -418,9 +352,9 @@ export function TimetableDirectory() {
               </Select>
 
               <Select
-                items={timetableDeliveryFilterOptions}
-                value={deliveryFilter}
-                onValueChange={(value) => setDeliveryFilter(value ?? "all")}
+                items={deliveryOptions}
+                value={filters.delivery}
+                onValueChange={(value) => setFilter("delivery", value ?? "all")}
               >
                 <SelectTrigger
                   className="w-full"
@@ -429,7 +363,7 @@ export function TimetableDirectory() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {timetableDeliveryFilterOptions.map((option) => (
+                  {deliveryOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -480,7 +414,7 @@ export function TimetableDirectory() {
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => setIsRefreshing(true)}
+                onClick={refresh}
                 disabled={isRefreshing}
               >
                 <RefreshCwIcon
@@ -492,8 +426,13 @@ export function TimetableDirectory() {
             </div>
           </CardHeader>
 
-          {isRefreshing ? (
+          {slotsQuery.isLoading ? (
             <TimetableSkeleton view={view} />
+          ) : slotsQuery.isError ? (
+            <LoadError
+              what="the weekly schedule"
+              onRetry={() => void slotsQuery.refetch()}
+            />
           ) : filteredSlots.length === 0 ? (
             <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
               <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
@@ -501,11 +440,14 @@ export function TimetableDirectory() {
               </div>
               <div className="flex flex-col gap-1">
                 <p className="text-sm font-medium">
-                  No weekly slots match these filters
+                  {slots.length === 0
+                    ? "No weekly slots yet"
+                    : "No weekly slots match these filters"}
                 </p>
                 <p className="max-w-md text-sm text-muted-foreground">
-                  Self-paced programs have no weekly schedule. Try a different
-                  branch, course, grade, teacher or delivery filter.
+                  {slots.length === 0
+                    ? "Add a slot to a class or program. Self-paced programs have no weekly schedule."
+                    : "Try a different branch, course, grade, teacher or delivery filter."}
                 </p>
               </div>
               <Button
@@ -564,8 +506,13 @@ export function TimetableDirectory() {
             </div>
           </CardHeader>
 
-          {isRefreshing ? (
+          {sessionsQuery.isLoading ? (
             <SessionSkeleton />
+          ) : sessionsQuery.isError ? (
+            <LoadError
+              what="the sessions"
+              onRetry={() => void sessionsQuery.refetch()}
+            />
           ) : sessionsForTab.length === 0 ? (
             <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
               <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
@@ -578,8 +525,8 @@ export function TimetableDirectory() {
                     : "No past sessions"}
                 </p>
                 <p className="max-w-md text-sm text-muted-foreground">
-                  Sessions come from <code>class_session</code>. Weekly slots
-                  are recurring templates, not attendance events.
+                  Sessions are made in attendance. Weekly slots are recurring
+                  templates, not attendance events.
                 </p>
               </div>
             </div>
@@ -588,7 +535,7 @@ export function TimetableDirectory() {
               sessions={sessionsForTab}
               onView={(session) =>
                 setNotice(
-                  `“${session.topic}” on ${formatDisplayDate(session.sessionDate)} is a read-only sample session. Attendance is managed on the Attendance page.`
+                  `${session.courseName} on ${formatDisplayDate(session.sessionDate)} is managed on the Attendance page; it is read only here.`
                 )
               }
             />
@@ -598,8 +545,8 @@ export function TimetableDirectory() {
             <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>
               Weekly slots show when a class normally meets; sessions are the
-              actual dated occurrences. Meeting-link status and statuses are
-              sample data. No attendance, messaging or saving happens here.
+              actual dated occurrences, made and marked in attendance. The list
+              shows at most 200 sessions.
             </span>
           </div>
         </Card>
@@ -610,12 +557,19 @@ export function TimetableDirectory() {
         open={detailOpen}
         onOpenChange={setDetailOpen}
         onEdit={openEdit}
+        onDeleted={(message) => {
+          setDetailOpen(false)
+          setSelectedId(null)
+          setNotice(message)
+        }}
       />
 
       <SlotFormDialog
         open={formOpen}
         onOpenChange={setFormOpen}
         slot={editingSlot}
+        courses={schedulable}
+        intakes={intakesQuery.data ?? []}
         onSaved={(message) => setNotice(message)}
       />
     </main>
@@ -626,13 +580,13 @@ function WeekGrid({
   slots,
   onOpen,
 }: {
-  slots: TimetableSlotRecord[]
-  onOpen: (slot: TimetableSlotRecord) => void
+  slots: SlotRow[]
+  onOpen: (slot: SlotRow) => void
 }) {
   return (
     <div className="overflow-x-auto p-4 sm:p-6">
       <div className="grid min-w-[1000px] grid-cols-7 gap-2">
-        {timetableWeekdays.map((day) => {
+        {WEEKDAYS.map((day) => {
           const daySlots = slots.filter((slot) => slot.weekday === day.value)
 
           return (
@@ -666,8 +620,8 @@ function SlotCard({
   slot,
   onOpen,
 }: {
-  slot: TimetableSlotRecord
-  onOpen: (slot: TimetableSlotRecord) => void
+  slot: SlotRow
+  onOpen: (slot: SlotRow) => void
 }) {
   return (
     <button
@@ -683,16 +637,18 @@ function SlotCard({
         {slot.course.name}
       </span>
       <span className="truncate text-xs text-muted-foreground">
-        {courseKindLabels[slot.course.kind]} · {slot.subjectName}
-        {slot.lecturerNames.length > 0 ? ` · ${slot.lecturerNames[0]}` : ""}
+        {courseKindLabels[slot.course.kind]} · {slot.course.subjectName}
+        {slot.course.lecturers.length > 0
+          ? ` · ${slot.course.lecturers[0]!.fullName}`
+          : ""}
       </span>
       <span className="flex items-center gap-1 truncate text-xs text-muted-foreground">
         <MapPinIcon className="size-3.5 shrink-0" aria-hidden="true" />
-        {slot.branchName}
+        {slot.branch.name}
         {slot.room ? ` · ${slot.room}` : ""}
       </span>
       <Badge variant="outline" className="w-fit rounded-full text-xs">
-        {deliveryModeLabels[slot.deliveryMode]}
+        {deliveryModeLabels[slot.course.deliveryMode]}
       </Badge>
     </button>
   )
@@ -704,10 +660,10 @@ function SlotListTable({
   onEdit,
   onCopy,
 }: {
-  slots: TimetableSlotRecord[]
-  onOpen: (slot: TimetableSlotRecord) => void
-  onEdit: (slot: TimetableSlotRecord) => void
-  onCopy: (course: CourseRecord) => void
+  slots: SlotRow[]
+  onOpen: (slot: SlotRow) => void
+  onEdit: (slot: SlotRow) => void
+  onCopy: (course: SlotRow["course"]) => void
 }) {
   return (
     <Table>
@@ -732,7 +688,7 @@ function SlotListTable({
         {slots.map((slot) => (
           <TableRow key={slot.id}>
             <TableCell className="py-3 pl-4 font-medium sm:pl-6">
-              {slot.weekdayName}
+              {weekdayName(slot.weekday)}
             </TableCell>
             <TableCell className="text-muted-foreground tabular-nums">
               {formatTimeValue(slot.startsAt)} – {formatTimeValue(slot.endsAt)}
@@ -747,24 +703,25 @@ function SlotListTable({
               </button>
               <div className="text-xs text-muted-foreground">
                 {courseKindLabels[slot.course.kind]}
-                {slot.gradeNames.length > 0
-                  ? ` · ${slot.gradeNames.join(", ")}`
+                {slot.course.grades.length > 0
+                  ? ` · ${slot.course.grades.map((g) => g.name).join(", ")}`
                   : ""}
+                {slot.intake ? ` · ${slot.intake.name}` : ""}
               </div>
             </TableCell>
-            <TableCell>{slot.subjectName}</TableCell>
+            <TableCell>{slot.course.subjectName}</TableCell>
             <TableCell>
-              {slot.lecturerNames.length > 0
-                ? slot.lecturerNames.join(", ")
+              {slot.course.lecturers.length > 0
+                ? slot.course.lecturers.map((l) => l.fullName).join(", ")
                 : "—"}
             </TableCell>
-            <TableCell>{slot.branchName}</TableCell>
+            <TableCell>{slot.branch.name}</TableCell>
             <TableCell className="text-muted-foreground">
               {slot.room ?? "—"}
             </TableCell>
             <TableCell>
               <Badge variant="outline" className="rounded-full">
-                {deliveryModeLabels[slot.deliveryMode]}
+                {deliveryModeLabels[slot.course.deliveryMode]}
               </Badge>
             </TableCell>
             <TableCell className="pr-4 text-right sm:pr-6">
@@ -774,7 +731,7 @@ function SlotListTable({
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={`Actions for ${slot.course.name} on ${slot.weekdayName}`}
+                      aria-label={`Actions for ${slot.course.name} on ${weekdayName(slot.weekday)}`}
                     />
                   }
                 >
@@ -783,7 +740,8 @@ function SlotListTable({
                 <DropdownMenuContent align="end" className="w-56">
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>
-                      {slot.weekdayName} · {formatTimeValue(slot.startsAt)}
+                      {weekdayName(slot.weekday)} ·{" "}
+                      {formatTimeValue(slot.startsAt)}
                     </DropdownMenuLabel>
                     <DropdownMenuItem onClick={() => onOpen(slot)}>
                       <EyeIcon aria-hidden="true" />
@@ -791,7 +749,7 @@ function SlotListTable({
                     </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => onEdit(slot)}>
                       <PencilIcon aria-hidden="true" />
-                      Edit slot (demo)
+                      Edit slot
                     </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => onCopy(slot.course)}>
                       <CopyIcon aria-hidden="true" />
@@ -812,8 +770,8 @@ function SessionTable({
   sessions,
   onView,
 }: {
-  sessions: TimetableSessionRecord[]
-  onView: (session: TimetableSessionRecord) => void
+  sessions: SessionRow[]
+  onView: (session: SessionRow) => void
 }) {
   return (
     <Table>
@@ -843,20 +801,24 @@ function SessionTable({
               {formatTimeValue(session.endsAt)}
             </TableCell>
             <TableCell>
-              <div className="max-w-[220px] truncate">
-                {session.course.name}
-              </div>
+              <div className="max-w-[220px] truncate">{session.courseName}</div>
               <div className="text-xs text-muted-foreground">
-                {session.course.subjectName} · {session.course.branchName}
+                {session.branchName}
               </div>
             </TableCell>
             <TableCell>
-              <div className="max-w-[260px] truncate" title={session.topic}>
-                {session.topic}
+              <div
+                className="max-w-[260px] truncate"
+                title={session.topic ?? undefined}
+              >
+                {session.topic ?? "—"}
               </div>
             </TableCell>
             <TableCell className="text-xs text-muted-foreground">
-              {sessionLinkLabel(session)}
+              {sessionLinkLabel(
+                session,
+                deliveryModeLabels[session.deliveryMode]
+              )}
             </TableCell>
             <TableCell>
               <SessionStatusBadge status={session.status} />
@@ -880,22 +842,18 @@ function SessionTable({
   )
 }
 
-function sessionLinkLabel(session: TimetableSessionRecord) {
-  const mode = deliveryModeLabels[session.deliveryMode]
-
-  if (session.status === "cancelled") {
-    return `${mode} · link withdrawn`
-  }
-
-  if (session.meetingProvider === "zoom") {
-    return `${mode} · Zoom link ready`
-  }
-
-  if (session.meetingProvider === "teams") {
-    return `${mode} · Teams link ready`
-  }
-
-  return `${mode} · no meeting link`
+function LoadError({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-col items-center gap-3 px-4 py-16 text-center"
+    >
+      <p className="text-sm font-medium">Could not load {what}</p>
+      <Button variant="outline" size="sm" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  )
 }
 
 function TimetableSkeleton({ view }: { view: TimetableView }) {
@@ -903,7 +861,7 @@ function TimetableSkeleton({ view }: { view: TimetableView }) {
     return (
       <div className="overflow-x-auto p-4 sm:p-6">
         <div className="grid min-w-[1000px] grid-cols-7 gap-2">
-          {timetableWeekdays.map((day) => (
+          {WEEKDAYS.map((day) => (
             <div key={day.value} className="flex flex-col gap-2">
               <Skeleton className="h-7 w-full rounded-md" />
               <Skeleton className="h-24 w-full rounded-md" />

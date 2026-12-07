@@ -206,7 +206,8 @@ export function createInvoicingService(db: Db, opts: { now?: () => Date } = {}) 
               failures.push({ enrollmentId: enr.id, periodStart: null, code: "invalid_input", message: "A per-term fee needs the course to have a term." });
               continue;
             }
-            const [term] = await tx.select().from(academicTerm).where(eq(academicTerm.id, c.termId));
+            // FOR SHARE: a term's dates cannot change while a run that reads them is open, and `terms.update` refuses date changes once a per-term item exists.
+            const [term] = await tx.select().from(academicTerm).where(eq(academicTerm.id, c.termId)).for("share");
             periods = term ? [{ start: term.startsOn, end: addDays(term.endsOn, 1) }] : [];
             periods = periods.filter((p) => p.start <= upTo);
           } else {

@@ -55,6 +55,7 @@ import {
   InfoIcon,
   LayersIcon,
   MapPinIcon,
+  PlusIcon,
   RefreshCwIcon,
   SearchIcon,
   UsersRoundIcon,
@@ -63,12 +64,21 @@ import {
 
 import { RefreshFailedNotice } from "@/components/refresh-failed-notice"
 import { CourseEditDialog } from "@/components/courses/course-edit-dialog"
+import { CourseClassDialog } from "@/components/courses/course-class-dialog"
+import { CourseProgramDialog } from "@/components/courses/course-program-dialog"
 import { CourseDetailSheet } from "@/components/courses/course-detail-sheet"
 import { CourseStatusBadge } from "@/components/courses/course-status-badge"
 import { usePagination } from "@/hooks/use-pagination"
 import { useCourses } from "@/hooks/courses/use-courses"
+import { useCreateClasses } from "@/hooks/courses/use-create-classes"
+import { useCreateProgram } from "@/hooks/courses/use-create-program"
 import { useUpdateCourse } from "@/hooks/courses/use-update-course"
-import type { CourseEdit, CourseRow } from "@/hooks/courses/types"
+import type {
+  ClassSetupInput,
+  CourseEdit,
+  CourseRow,
+  ProgramInput,
+} from "@/hooks/courses/types"
 import {
   courseDeliveryFilterOptions,
   courseKindLabels,
@@ -97,6 +107,10 @@ export function CourseDirectory() {
   const coursesQuery = useCourses()
   const courses = useMemo(() => coursesQuery.data ?? [], [coursesQuery.data])
   const updateCourse = useUpdateCourse()
+  const createProgram = useCreateProgram()
+  const [creatingProgram, setCreatingProgram] = useState(false)
+  const createClasses = useCreateClasses()
+  const [creatingClasses, setCreatingClasses] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detailOpen, setDetailOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -286,6 +300,27 @@ export function CourseDirectory() {
     setEditingId(null)
   }
 
+  async function handleCreateProgram(input: ProgramInput) {
+    const made = await createProgram.mutateAsync(input)
+    setNotice(
+      made.course.status === "active"
+        ? `“${made.course.name}” created and open for enrolment.`
+        : `“${made.course.name}” created as a draft. Make it active when it is ready for enrolment.`
+    )
+    setCreatingProgram(false)
+  }
+
+  async function handleCreateClasses(input: ClassSetupInput) {
+    const made = await createClasses.mutateAsync(input)
+    const n = made.classes.length
+    setNotice(
+      input.status === "active"
+        ? `${n} ${n === 1 ? "class" : "classes"} created in “${made.group.name}” and open for enrolment.`
+        : `${n} ${n === 1 ? "class" : "classes"} created in “${made.group.name}” as ${n === 1 ? "a draft" : "drafts"}. Make ${n === 1 ? "it" : "them"} active when ready for enrolment.`
+    )
+    setCreatingClasses(false)
+  }
+
   async function copyCourseReference(course: CourseRow) {
     try {
       await navigator.clipboard.writeText(course.id)
@@ -305,11 +340,22 @@ export function CourseDirectory() {
             </h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
               Course and class directory across branches, with grade, teacher,
-              term context. Creating classes and programs, schedules, fees and
-              teacher shares come with later steps; here you can review a course
-              and change its name, capacity, delivery mode, batch label and
-              status.
+              term context. You can create a program here with its intake,
+              default fee and teacher, or a set of classes (one per grade, each with
+              its own fee and weekly slot, with a shared teacher), and review a course and
+              change its name, capacity, delivery mode, batch label and status.
+              More schedule slots and teacher shares come with later steps.
             </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setCreatingClasses(true)}>
+              <PlusIcon data-icon="inline-start" />
+              Create classes
+            </Button>
+            <Button onClick={() => setCreatingProgram(true)}>
+              <PlusIcon data-icon="inline-start" />
+              Create program
+            </Button>
           </div>
         </div>
 
@@ -941,6 +987,18 @@ export function CourseDirectory() {
         open={detailOpen}
         onOpenChange={setDetailOpen}
         onEdit={openEdit}
+      />
+
+      <CourseClassDialog
+        open={creatingClasses}
+        onOpenChange={setCreatingClasses}
+        onCreate={handleCreateClasses}
+      />
+
+      <CourseProgramDialog
+        open={creatingProgram}
+        onOpenChange={setCreatingProgram}
+        onCreate={handleCreateProgram}
       />
 
       <CourseEditDialog

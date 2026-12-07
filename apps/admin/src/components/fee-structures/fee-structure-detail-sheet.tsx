@@ -17,6 +17,7 @@ import {
   CalendarClockIcon,
   InfoIcon,
   PencilIcon,
+  PlusIcon,
   ReceiptTextIcon,
   TriangleAlertIcon,
   WalletIcon,
@@ -26,20 +27,37 @@ import {
   FeeBillingBadge,
   FeeStructureStatusBadge,
 } from "@/components/fee-structures/fee-billing-badge"
-import { courseKindLabels, formatLkr } from "@/lib/courses-data"
 import {
-  getCurrentRate,
-  getFeeStructureStatus,
+  billingTypeLabels,
+  currentRate,
+  formatAmount,
+  frequencyLabels,
   overdueActionLabels,
-  type FeeStructureRecord,
-} from "@/lib/fee-structures-data"
-import { formatDisplayDate, MOCK_TODAY } from "@/lib/students-data"
+  overdueFollowsOrganization,
+  rateAppliesOn,
+  structureStatus,
+  todayColombo,
+} from "@/hooks/fee-structures/fee-view"
+import type {
+  FeeRateRow,
+  FeeStructureRow,
+  InstallmentOptionRow,
+} from "@/hooks/fee-structures/types"
+import { courseStatusLabels } from "@/lib/courses-data"
+import { formatDisplayDate } from "@/lib/students-data"
 
 type FeeStructureDetailSheetProps = {
-  structure: FeeStructureRecord | null
+  structure: FeeStructureRow | null
   open: boolean
   onOpenChange: (open: boolean) => void
-  onEdit: (structure: FeeStructureRecord) => void
+  onEdit: (structure: FeeStructureRow) => void
+  onAddRate: (structure: FeeStructureRow) => void
+  onEndRate: (structure: FeeStructureRow, rate: FeeRateRow) => void
+  onAddPlan: (structure: FeeStructureRow) => void
+  onEditPlan: (structure: FeeStructureRow, plan: InstallmentOptionRow) => void
+  onTogglePlan: (plan: InstallmentOptionRow) => void
+  /** The id of the plan being switched on or off, so its button can wait. */
+  busyPlanId?: string | null
 }
 
 export function FeeStructureDetailSheet({
@@ -47,8 +65,15 @@ export function FeeStructureDetailSheet({
   open,
   onOpenChange,
   onEdit,
+  onAddRate,
+  onEndRate,
+  onAddPlan,
+  onEditPlan,
+  onTogglePlan,
+  busyPlanId,
 }: FeeStructureDetailSheetProps) {
   const headerRef = useRef<HTMLDivElement>(null)
+  const today = todayColombo()
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -73,12 +98,12 @@ export function FeeStructureDetailSheet({
                 ) : null}
               </SheetTitle>
               <SheetDescription className="flex flex-wrap items-center gap-2">
-                {structure.courseName} · {structure.branchName}
+                {structure.course.name} · {structure.branch.name}
               </SheetDescription>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <FeeBillingBadge billingType={structure.billingType} />
                 <FeeStructureStatusBadge
-                  status={getFeeStructureStatus(structure)}
+                  status={structureStatus(structure, today)}
                 />
               </div>
             </SheetHeader>
@@ -91,36 +116,43 @@ export function FeeStructureDetailSheet({
                 />
                 <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-3">
                   <ProfileField label="Fee name" value={structure.name} />
-                  <ProfileField label="Course" value={structure.courseName} />
+                  <ProfileField label="Course" value={structure.course.name} />
                   <ProfileField
-                    label="Kind"
-                    value={courseKindLabels[structure.courseKind]}
+                    label="Course status"
+                    value={courseStatusLabels[structure.course.status]}
                   />
-                  <ProfileField label="Subject" value={structure.subjectName} />
-                  <ProfileField label="Branch" value={structure.branchName} />
+                  <ProfileField
+                    label="Subject"
+                    value={structure.course.subjectName}
+                  />
+                  <ProfileField label="Branch" value={structure.branch.name} />
                   <ProfileField
                     label="Grades"
                     value={
-                      structure.gradeNames.length > 0
-                        ? structure.gradeNames.join(", ")
-                        : "All grades (no grade link)"
+                      structure.course.grades.length > 0
+                        ? structure.course.grades.map((g) => g.name).join(", ")
+                        : "No grade link"
                     }
                   />
                   <ProfileField
-                    label="Intake"
-                    value={structure.intakeName ?? "Not intake-specific"}
+                    label="Applies to"
+                    value={structure.intake?.name ?? "The whole course"}
                   />
                   <ProfileField
                     label="Default"
                     value={
                       structure.isDefault
-                        ? "Defaults onto new enrollments"
+                        ? "Defaults onto new enrolments"
                         : "Optional structure"
                     }
                   />
                   <ProfileField
+                    label="Active enrolments"
+                    value={structure.activeEnrollments}
+                  />
+                  <ProfileField
                     label="Created"
-                    value={formatDisplayDate(structure.createdAt)}
+                    value={formatDisplayDate(structure.createdAt.slice(0, 10))}
                   />
                 </dl>
               </section>
@@ -133,8 +165,8 @@ export function FeeStructureDetailSheet({
                     <Badge variant="outline" className="rounded-full">
                       Current:{" "}
                       {(() => {
-                        const rate = getCurrentRate(structure)
-                        return rate ? formatLkr(rate.amount) : "No rate"
+                        const rate = currentRate(structure, today)
+                        return rate ? `LKR ${formatAmount(rate.amount)}` : "No rate"
                       })()}
                     </Badge>
                   }
@@ -142,19 +174,13 @@ export function FeeStructureDetailSheet({
                 <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
                   <ProfileField
                     label="Billing type"
-                    value={
-                      structure.billingType === "recurring"
-                        ? "Recurring fee"
-                        : "One-time package"
-                    }
+                    value={billingTypeLabels[structure.billingType]}
                   />
                   <ProfileField
                     label="Frequency"
                     value={
                       structure.frequency
-                        ? structure.frequency === "monthly"
-                          ? "Monthly"
-                          : "Per term"
+                        ? frequencyLabels[structure.frequency]
                         : "Not applicable"
                     }
                   />
@@ -165,12 +191,12 @@ export function FeeStructureDetailSheet({
                         ? structure.accessDurationMonths === null
                           ? "Lifetime access"
                           : `${structure.accessDurationMonths} months`
-                        : "Follows the enrollment"
+                        : "Follows the enrolment"
                     }
                   />
                   <ProfileField
                     label="Rates"
-                    value={`${structure.rates.length} date-bounded ${
+                    value={`${structure.rates.length} dated ${
                       structure.rates.length === 1 ? "rate" : "rates"
                     }`}
                   />
@@ -180,64 +206,112 @@ export function FeeStructureDetailSheet({
               <section className="flex flex-col gap-3">
                 <SectionHeading
                   icon={<CalendarClockIcon />}
-                  title="Grade rates"
+                  title="Rates"
+                  aside={
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => onAddRate(structure)}
+                    >
+                      <PlusIcon data-icon="inline-start" />
+                      Add rate
+                    </Button>
+                  }
                 />
-                <div className="overflow-x-auto rounded-lg border">
-                  <table className="w-full min-w-[520px] text-sm">
-                    <thead className="bg-muted/40 text-left text-xs text-muted-foreground">
-                      <tr>
-                        <th className="px-3 py-2 font-medium">Grade</th>
-                        <th className="px-3 py-2 text-right font-medium">
-                          Amount
-                        </th>
-                        <th className="px-3 py-2 font-medium">
-                          Effective from
-                        </th>
-                        <th className="px-3 py-2 font-medium">Effective to</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y">
-                      {structure.rates.map((rate) => {
-                        const isCurrent =
-                          rate.effectiveFrom <= MOCK_TODAY &&
-                          (rate.effectiveTo === null ||
-                            MOCK_TODAY < rate.effectiveTo)
-
-                        return (
-                          <tr key={rate.id}>
-                            <td className="px-3 py-2">
-                              <span className="flex flex-wrap items-center gap-1.5">
-                                {rate.gradeName ?? "All grades"}
-                                {isCurrent ? (
-                                  <Badge
-                                    variant="outline"
-                                    className="rounded-full border-emerald-600/20 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/20 dark:text-emerald-400"
+                {structure.rates.length === 0 ? (
+                  <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
+                    <TriangleAlertIcon
+                      className="mt-0.5 size-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      This fee has no rate. Enrolment and billing fail until one
+                      is added.
+                    </span>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-lg border">
+                    <table className="w-full min-w-[560px] text-sm">
+                      <thead className="bg-muted/40 text-left text-xs text-muted-foreground">
+                        <tr>
+                          <th className="px-3 py-2 font-medium">Grade</th>
+                          <th className="px-3 py-2 text-right font-medium">
+                            Amount
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            Effective from
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            Effective to
+                          </th>
+                          <th className="px-3 py-2">
+                            <span className="sr-only">Actions</span>
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {structure.rates.map((rate) => {
+                          const isCurrent = rateAppliesOn(rate, today)
+                          const ended =
+                            rate.effectiveTo !== null &&
+                            rate.effectiveTo <= today
+                          const scheduled = rate.effectiveFrom > today
+                          return (
+                            <tr key={rate.id}>
+                              <td className="px-3 py-2">
+                                <span className="flex flex-wrap items-center gap-1.5">
+                                  {rate.gradeName ?? "All grades"}
+                                  {isCurrent ? (
+                                    <Badge
+                                      variant="outline"
+                                      className="rounded-full border-emerald-600/20 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/20 dark:text-emerald-400"
+                                    >
+                                      Current
+                                    </Badge>
+                                  ) : scheduled ? (
+                                    <Badge
+                                      variant="outline"
+                                      className="rounded-full border-amber-600/20 bg-amber-500/10 text-amber-700 dark:border-amber-400/20 dark:text-amber-400"
+                                    >
+                                      Scheduled
+                                    </Badge>
+                                  ) : null}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-right tabular-nums">
+                                LKR {formatAmount(rate.amount)}
+                              </td>
+                              <td className="px-3 py-2 text-muted-foreground">
+                                {formatDisplayDate(rate.effectiveFrom)}
+                              </td>
+                              <td className="px-3 py-2 text-muted-foreground">
+                                {rate.effectiveTo
+                                  ? formatDisplayDate(rate.effectiveTo)
+                                  : "Open-ended"}
+                              </td>
+                              <td className="px-3 py-2 text-right">
+                                {ended ? null : (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => onEndRate(structure, rate)}
                                   >
-                                    Current
-                                  </Badge>
-                                ) : null}
-                              </span>
-                            </td>
-                            <td className="px-3 py-2 text-right tabular-nums">
-                              {formatLkr(rate.amount)}
-                            </td>
-                            <td className="px-3 py-2 text-muted-foreground">
-                              {formatDisplayDate(rate.effectiveFrom)}
-                            </td>
-                            <td className="px-3 py-2 text-muted-foreground">
-                              {rate.effectiveTo
-                                ? formatDisplayDate(rate.effectiveTo)
-                                : "Open-ended"}
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                                    {scheduled ? "Remove" : "End"}
+                                  </Button>
+                                )}
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
                 <p className="text-xs text-muted-foreground">
-                  Rates are date-bounded: the “effective to” day is the first
-                  day the next rate applies. Rates never overlap.
+                  The “effective to” day is the first day the rate no longer
+                  applies. A student's grade rate wins over the all-grades rate.
+                  Rates never overlap, and a rate is never edited: add a new one
+                  from a date.
                 </p>
               </section>
 
@@ -246,14 +320,47 @@ export function FeeStructureDetailSheet({
                   icon={<BadgeCheckIcon />}
                   title="Installment options"
                   aside={
-                    <Badge variant="outline" className="rounded-full">
-                      {structure.installmentOptions.length}
-                    </Badge>
+                    structure.billingType === "one_time_package" ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onAddPlan(structure)}
+                      >
+                        <PlusIcon data-icon="inline-start" />
+                        Add plan
+                      </Button>
+                    ) : (
+                      <Badge variant="outline" className="rounded-full">
+                        {structure.installmentOptions.length}
+                      </Badge>
+                    )
                   }
                 />
-                {structure.installmentOptions.length > 0 ? (
+                {structure.billingType !== "one_time_package" ? (
+                  <div className="flex items-start gap-2 rounded-md border px-3 py-2.5 text-sm text-muted-foreground">
+                    <InfoIcon
+                      className="mt-0.5 size-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      Recurring fees do not offer installment plans. Plans only
+                      apply to one-time packages.
+                    </span>
+                  </div>
+                ) : structure.installmentOptions.length === 0 ? (
+                  <div className="flex items-start gap-2 rounded-md border px-3 py-2.5 text-sm text-muted-foreground">
+                    <InfoIcon
+                      className="mt-0.5 size-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      No installment plan yet. Students pay the package in one
+                      go.
+                    </span>
+                  </div>
+                ) : (
                   <div className="overflow-x-auto rounded-lg border">
-                    <table className="w-full min-w-[560px] text-sm">
+                    <table className="w-full min-w-[620px] text-sm">
                       <thead className="bg-muted/40 text-left text-xs text-muted-foreground">
                         <tr>
                           <th className="px-3 py-2 font-medium">Option</th>
@@ -268,6 +375,9 @@ export function FeeStructureDetailSheet({
                           </th>
                           <th className="px-3 py-2 text-right font-medium">
                             Surcharge
+                          </th>
+                          <th className="px-3 py-2">
+                            <span className="sr-only">Actions</span>
                           </th>
                         </tr>
                       </thead>
@@ -291,30 +401,35 @@ export function FeeStructureDetailSheet({
                               {option.installmentCount}
                             </td>
                             <td className="px-3 py-2 text-right tabular-nums">
-                              {option.downPaymentPercent}%
+                              {Number(option.downPaymentPercent)}%
                             </td>
                             <td className="px-3 py-2 text-right tabular-nums">
                               {option.intervalDays} days
                             </td>
                             <td className="px-3 py-2 text-right tabular-nums">
-                              {option.surchargePercent}%
+                              {Number(option.surchargePercent)}%
+                            </td>
+                            <td className="px-3 py-2 text-right whitespace-nowrap">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => onEditPlan(structure, option)}
+                              >
+                                Edit
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={busyPlanId === option.id}
+                                onClick={() => onTogglePlan(option)}
+                              >
+                                {option.isActive ? "Switch off" : "Switch on"}
+                              </Button>
                             </td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
-                  </div>
-                ) : (
-                  <div className="flex items-start gap-2 rounded-md border px-3 py-2.5 text-sm text-muted-foreground">
-                    <InfoIcon
-                      className="mt-0.5 size-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      Recurring fees do not offer installment plans. Installment
-                      options only apply to one-time packages and are chosen
-                      when the invoice is issued.
-                    </span>
                   </div>
                 )}
               </section>
@@ -329,25 +444,19 @@ export function FeeStructureDetailSheet({
                     label="Grace days"
                     value={
                       structure.overdueGraceDays === null
-                        ? "Not configured"
+                        ? overdueFollowsOrganization
                         : `${structure.overdueGraceDays} days`
                     }
                   />
                   <ProfileField
                     label="Action"
-                    value={overdueActionLabels[structure.overdueAction]}
+                    value={
+                      structure.overdueAction === null
+                        ? overdueFollowsOrganization
+                        : overdueActionLabels[structure.overdueAction]
+                    }
                   />
                 </dl>
-                <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-                  <TriangleAlertIcon
-                    className="mt-0.5 size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    Overdue behavior is a preview only. No reminder is sent and
-                    no access is restricted from this page.
-                  </span>
-                </div>
               </section>
 
               <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
@@ -356,27 +465,22 @@ export function FeeStructureDetailSheet({
                   aria-hidden="true"
                 />
                 <span>
-                  A fee structure belongs to a course/class and defaults onto
-                  new enrollments. Per-student alternatives and discounts live
-                  on the optional Fee Exceptions module. No invoice, balance or
-                  payment is calculated here.
+                  A fee structure belongs to a course or class and defaults onto
+                  new enrolments. Invoices already issued are never changed by
+                  a new rate. Per-student alternatives and discounts live on the
+                  Fee Exceptions module.
                 </span>
               </div>
             </div>
 
-            <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 border-t bg-popover p-4">
-              <span className="text-xs text-muted-foreground">
-                Sample fee structure · no changes are saved
-              </span>
-              <div className="flex items-center gap-2">
-                <Button variant="outline" onClick={() => onOpenChange(false)}>
-                  Close
-                </Button>
-                <Button onClick={() => onEdit(structure)}>
-                  <PencilIcon data-icon="inline-start" />
-                  Edit structure (demo)
-                </Button>
-              </div>
+            <div className="sticky bottom-0 flex flex-wrap items-center justify-end gap-2 border-t bg-popover p-4">
+              <Button variant="outline" onClick={() => onOpenChange(false)}>
+                Close
+              </Button>
+              <Button onClick={() => onEdit(structure)}>
+                <PencilIcon data-icon="inline-start" />
+                Edit structure
+              </Button>
             </div>
           </>
         ) : null}

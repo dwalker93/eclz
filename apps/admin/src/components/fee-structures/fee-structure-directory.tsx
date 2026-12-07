@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import type { ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
@@ -59,51 +59,148 @@ import {
   FeeBillingBadge,
   FeeStructureStatusBadge,
 } from "@/components/fee-structures/fee-billing-badge"
-import { FeeStructureDetailSheet } from "@/components/fee-structures/fee-structure-detail-sheet"
-import { FeeStructureFormDialog } from "@/components/fee-structures/fee-structure-form-dialog"
-import { courseKindLabels, formatLkr } from "@/lib/courses-data"
 import {
-  feeBillingTypeLabels,
-  feeFrequencyLabels,
-  feeStructureBillingFilterOptions,
-  feeStructureBranchFilterOptions,
-  feeStructureCourseFilterOptions,
-  feeStructureDirectory,
-  feeStructureStatusFilterOptions,
-  getCurrentRate,
-  getFeeStructureStatus,
-  getFeeStructureUsage,
+  AddRateDialog,
+  EndRateDialog,
+  PlanDialog,
+} from "@/components/fee-structures/fee-rate-dialogs"
+import { FeeStructureDetailSheet } from "@/components/fee-structures/fee-structure-detail-sheet"
+import {
+  FeeStructureFormDialog,
+  type FeeCourseOption,
+} from "@/components/fee-structures/fee-structure-form-dialog"
+import { useCourses } from "@/hooks/courses/use-courses"
+import {
+  billingTypeLabels,
+  billingTypeOptions,
+  currentRate,
+  formatAmount,
+  frequencyLabels,
   overdueActionLabels,
-  type FeeStructureRecord,
-} from "@/lib/fee-structures-data"
+  overdueFollowsOrganization,
+  rateAppliesOn,
+  statusLabels,
+  structureStatus,
+  todayColombo,
+  type FeeStructureStatus,
+} from "@/hooks/fee-structures/fee-view"
+import type {
+  FeeRateRow,
+  FeeStructureEdit,
+  FeeStructureInput,
+  FeeStructureRow,
+  InstallmentEdit,
+  InstallmentInput,
+  InstallmentOptionRow,
+  RateInput,
+} from "@/hooks/fee-structures/types"
+import {
+  useAddFeeRate,
+  useEndFeeRate,
+} from "@/hooks/fee-structures/use-fee-rates"
+import { useCreateFeeStructure } from "@/hooks/fee-structures/use-create-fee-structure"
+import { useFeeStructures } from "@/hooks/fee-structures/use-fee-structures"
+import {
+  useAddInstallmentOption,
+  useUpdateInstallmentOption,
+} from "@/hooks/fee-structures/use-installment-options"
+import { useUpdateFeeStructure } from "@/hooks/fee-structures/use-update-fee-structure"
+import { useIntakes } from "@/hooks/intakes/use-intakes"
 import { formatDisplayDate } from "@/lib/students-data"
 
+const allOption = (label: string) => ({ value: "all", label })
+
+const statusFilterOptions = [
+  allOption("All statuses"),
+  ...(Object.keys(statusLabels) as FeeStructureStatus[]).map((value) => ({
+    value,
+    label: statusLabels[value],
+  })),
+]
+const billingFilterOptions = [allOption("All billing types"), ...billingTypeOptions]
+
 export function FeeStructureDirectory() {
+  const structures = useFeeStructures()
+  const courses = useCourses()
+  const intakes = useIntakes()
+  const createFee = useCreateFeeStructure()
+  const updateFee = useUpdateFeeStructure()
+  const addRate = useAddFeeRate()
+  const endRate = useEndFeeRate()
+  const addPlan = useAddInstallmentOption()
+  const updatePlan = useUpdateInstallmentOption()
+
   const [search, setSearch] = useState("")
   const [branchFilter, setBranchFilter] = useState("all")
   const [courseFilter, setCourseFilter] = useState("all")
   const [billingFilter, setBillingFilter] = useState("all")
   const [statusFilter, setStatusFilter] = useState("all")
   const [effectiveOn, setEffectiveOn] = useState("")
-  const [selected, setSelected] = useState<FeeStructureRecord | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detailOpen, setDetailOpen] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
-  const [editing, setEditing] = useState<FeeStructureRecord | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [rateFor, setRateFor] = useState<string | null>(null)
+  const [endingRate, setEndingRate] = useState<{
+    structureId: string
+    rateId: string
+  } | null>(null)
+  const [planDialog, setPlanDialog] = useState<{
+    structureId: string
+    planId: string | null
+  } | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
 
-  useEffect(() => {
-    if (!isRefreshing) return
+  const rows = structures.data ?? []
+  const today = todayColombo()
+  const selected = rows.find((row) => row.id === selectedId) ?? null
+  const editing = rows.find((row) => row.id === editingId) ?? null
+  const refreshing = structures.isFetching
 
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Fee structures refreshed from local mock data. No server request was made."
+  const branchOptions = useMemo(
+    () => [
+      allOption("All branches"),
+      ...Array.from(
+        new Map(rows.map((row) => [row.branch.id, row.branch.name])).entries()
       )
-    }, 500)
+        .map(([value, label]) => ({ value, label }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    ],
+    [rows]
+  )
+  const courseOptions = useMemo(
+    () => [
+      allOption("All courses"),
+      ...Array.from(
+        new Map(rows.map((row) => [row.course.id, row.course.name])).entries()
+      )
+        .map(([value, label]) => ({ value, label }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    ],
+    [rows]
+  )
 
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
+  // Draft or active courses take a new fee option.
+  const formCourses: FeeCourseOption[] = useMemo(
+    () =>
+      (courses.data ?? [])
+        .filter((c) => c.status === "draft" || c.status === "active")
+        .map((c) => ({
+          id: c.id,
+          label: c.name,
+          branchName: c.branch.name,
+          grades: c.grades.map((g) => ({ id: g.id, name: g.name })),
+          intakes: (intakes.data ?? [])
+            .filter((i) => i.program.id === c.id)
+            .map((i) => ({ id: i.id, name: i.name })),
+          defaultName:
+            rows.find(
+              (r) => r.course.id === c.id && r.isDefault && r.isActive
+            )?.name ?? null,
+        }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    [courses.data, intakes.data, rows]
+  )
 
   const query = search.trim().toLowerCase()
   const hasActiveFilters =
@@ -115,11 +212,12 @@ export function FeeStructureDirectory() {
     effectiveOn !== ""
 
   const filtered = useMemo(() => {
-    return feeStructureDirectory.filter((structure) => {
-      if (branchFilter !== "all" && structure.branchId !== branchFilter) {
+    const day = todayColombo()
+    return rows.filter((structure) => {
+      if (branchFilter !== "all" && structure.branch.id !== branchFilter) {
         return false
       }
-      if (courseFilter !== "all" && structure.courseId !== courseFilter) {
+      if (courseFilter !== "all" && structure.course.id !== courseFilter) {
         return false
       }
       if (billingFilter !== "all" && structure.billingType !== billingFilter) {
@@ -127,42 +225,45 @@ export function FeeStructureDirectory() {
       }
       if (
         statusFilter !== "all" &&
-        getFeeStructureStatus(structure) !== statusFilter
+        structureStatus(structure, day) !== statusFilter
       ) {
         return false
       }
-      if (effectiveOn !== "") {
-        const hasEffectiveRate = structure.rates.some(
-          (rate) =>
-            rate.effectiveFrom <= effectiveOn &&
-            (rate.effectiveTo === null || effectiveOn < rate.effectiveTo)
-        )
-
-        if (!hasEffectiveRate) return false
+      if (
+        effectiveOn !== "" &&
+        !structure.rates.some((rate) => rateAppliesOn(rate, effectiveOn))
+      ) {
+        return false
       }
-
       if (query.length === 0) return true
 
       return [
         structure.name,
-        structure.courseName,
-        structure.subjectName,
-        structure.branchName,
-        structure.intakeName ?? "",
-        structure.gradeNames.join(" "),
+        structure.course.name,
+        structure.course.subjectName,
+        structure.branch.name,
+        structure.intake?.name ?? "",
+        structure.course.grades.map((g) => g.name).join(" "),
       ].some((value) => value.toLowerCase().includes(query))
     })
-  }, [
-    branchFilter,
-    courseFilter,
-    billingFilter,
-    statusFilter,
-    effectiveOn,
-    query,
-  ])
+  }, [rows, branchFilter, courseFilter, billingFilter, statusFilter, effectiveOn, query])
 
-  const usage = getFeeStructureUsage()
-  const rateAsOf = effectiveOn || undefined
+  const usage = useMemo(() => {
+    const day = todayColombo()
+    return {
+      total: rows.length,
+      recurring: rows.filter((r) => r.billingType === "recurring").length,
+      packages: rows.filter((r) => r.billingType === "one_time_package").length,
+      active: rows.filter((r) => structureStatus(r, day) === "active").length,
+      scheduled: rows.filter((r) => structureStatus(r, day) === "scheduled").length,
+      branches: new Set(rows.map((r) => r.branch.id)).size,
+    }
+  }, [rows])
+  const rateAsOf = effectiveOn || today
+
+  function errorText(error: unknown, fallback: string) {
+    return error instanceof Error ? error.message : fallback
+  }
 
   function clearFilters() {
     setSearch("")
@@ -173,24 +274,71 @@ export function FeeStructureDirectory() {
     setEffectiveOn("")
   }
 
-  function openDetail(structure: FeeStructureRecord) {
-    setSelected(structure)
+  function openDetail(structure: FeeStructureRow) {
+    setSelectedId(structure.id)
     setDetailOpen(true)
   }
 
   function openCreate() {
-    setEditing(null)
+    setEditingId(null)
     setFormOpen(true)
   }
 
-  function openEdit(structure: FeeStructureRecord) {
-    setSelected(null)
-    setDetailOpen(false)
-    setEditing(structure)
+  function openEdit(structure: FeeStructureRow) {
+    setEditingId(structure.id)
     setFormOpen(true)
   }
 
-  async function copyName(structure: FeeStructureRecord) {
+  async function handleSave(input: FeeStructureInput | FeeStructureEdit) {
+    if (editing) {
+      const saved = await updateFee.mutateAsync({ id: editing.id, ...(input as FeeStructureEdit) })
+      setNotice(`“${saved.name}” updated.`)
+    } else {
+      const saved = await createFee.mutateAsync(input as FeeStructureInput)
+      setNotice(`“${saved.name}” added to ${saved.course.name}.`)
+    }
+    setFormOpen(false)
+  }
+
+  async function handleAddRate(input: RateInput) {
+    if (!rateFor) return
+    const saved = await addRate.mutateAsync({ feeStructureId: rateFor, ...input })
+    setNotice(`New rate added to “${saved.name}”.`)
+    setRateFor(null)
+  }
+
+  async function handleEndRate(rateId: string, effectiveTo?: string) {
+    const saved = await endRate.mutateAsync({ rateId, effectiveTo })
+    setNotice(
+      effectiveTo
+        ? `Rate on “${saved.name}” ends on ${formatDisplayDate(effectiveTo)}.`
+        : `Scheduled rate removed from “${saved.name}”.`
+    )
+    setEndingRate(null)
+  }
+
+  async function handleSavePlan(input: InstallmentInput | InstallmentEdit) {
+    if (!planDialog) return
+    const current = rows
+      .find((r) => r.id === planDialog.structureId)
+      ?.installmentOptions.find((p) => p.id === planDialog.planId)
+    const saved = current
+      ? await updatePlan.mutateAsync({ id: current.id, ...(input as InstallmentEdit) })
+      : await addPlan.mutateAsync({ feeStructureId: planDialog.structureId, ...(input as InstallmentInput) })
+    setNotice(`Installment plans of “${saved.name}” saved.`)
+    setPlanDialog(null)
+  }
+
+  async function togglePlan(plan: InstallmentOptionRow) {
+    try {
+      await updatePlan.mutateAsync({ id: plan.id, isActive: !plan.isActive })
+      setNotice(`“${plan.name}” switched ${plan.isActive ? "off" : "on"}.`)
+    } catch (error) {
+      setNotice(errorText(error, "Could not change the installment plan."))
+    }
+  }
+
+  async function copyName(structure: FeeStructureRow) {
     try {
       await navigator.clipboard.writeText(structure.name)
       setNotice(`“${structure.name}” copied to the clipboard.`)
@@ -208,10 +356,10 @@ export function FeeStructureDirectory() {
               Fee Structures
             </h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
-              Course fee catalog built from <code>fee_structure</code>,{" "}
-              <code>fee_rate</code> and <code>installment_option</code>. A fee
-              belongs to a course or class and defaults onto new enrollments.
-              Nothing on this page is saved.
+              The fee options of your courses and classes, with their dated
+              rates and installment plans. A fee belongs to a course or class
+              and the default is attached to new enrolments automatically.
+              Amounts change by adding a rate from a date, never by editing one.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -250,7 +398,7 @@ export function FeeStructureDirectory() {
             icon={<ReceiptTextIcon aria-hidden="true" />}
             value={usage.total}
             label="Fee structures"
-            hint={`${usage.branches} branches`}
+            hint={`${usage.branches} ${usage.branches === 1 ? "branch" : "branches"}`}
           />
           <SummaryCard
             icon={<RepeatIcon aria-hidden="true" />}
@@ -327,7 +475,7 @@ export function FeeStructureDirectory() {
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
               <Select
-                items={feeStructureBranchFilterOptions}
+                items={branchOptions}
                 value={branchFilter}
                 onValueChange={(value) => setBranchFilter(value ?? "all")}
               >
@@ -335,7 +483,7 @@ export function FeeStructureDirectory() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {feeStructureBranchFilterOptions.map((option) => (
+                  {branchOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -344,7 +492,7 @@ export function FeeStructureDirectory() {
               </Select>
 
               <Select
-                items={feeStructureCourseFilterOptions}
+                items={courseOptions}
                 value={courseFilter}
                 onValueChange={(value) => setCourseFilter(value ?? "all")}
               >
@@ -352,7 +500,7 @@ export function FeeStructureDirectory() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {feeStructureCourseFilterOptions.map((option) => (
+                  {courseOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -361,7 +509,7 @@ export function FeeStructureDirectory() {
               </Select>
 
               <Select
-                items={feeStructureBillingFilterOptions}
+                items={billingFilterOptions}
                 value={billingFilter}
                 onValueChange={(value) => setBillingFilter(value ?? "all")}
               >
@@ -372,7 +520,7 @@ export function FeeStructureDirectory() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {feeStructureBillingFilterOptions.map((option) => (
+                  {billingFilterOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -381,7 +529,7 @@ export function FeeStructureDirectory() {
               </Select>
 
               <Select
-                items={feeStructureStatusFilterOptions}
+                items={statusFilterOptions}
                 value={statusFilter}
                 onValueChange={(value) => setStatusFilter(value ?? "all")}
               >
@@ -389,7 +537,7 @@ export function FeeStructureDirectory() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {feeStructureStatusFilterOptions.map((option) => (
+                  {statusFilterOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -411,8 +559,8 @@ export function FeeStructureDirectory() {
                 Course fees
               </CardTitle>
               <CardDescription>
-                {filtered.length} of {feeStructureDirectory.length}{" "}
-                {feeStructureDirectory.length === 1
+                {filtered.length} of {rows.length}{" "}
+                {rows.length === 1
                   ? "structure"
                   : "structures"}{" "}
                 match the current filters.
@@ -421,19 +569,29 @@ export function FeeStructureDirectory() {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => setIsRefreshing(true)}
-              disabled={isRefreshing}
+              onClick={() => void structures.refetch()}
+              disabled={refreshing}
             >
               <RefreshCwIcon
                 data-icon="inline-start"
-                className={isRefreshing ? "animate-spin" : undefined}
+                className={refreshing ? "animate-spin" : undefined}
               />
-              {isRefreshing ? "Refreshing" : "Refresh"}
+              {refreshing ? "Refreshing" : "Refresh"}
             </Button>
           </CardHeader>
 
-          {isRefreshing ? (
+          {structures.isPending ? (
             <FeeStructureSkeleton />
+          ) : structures.isError ? (
+            <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
+              <p className="text-sm font-medium">Could not load the fee structures</p>
+              <p className="max-w-md text-sm text-muted-foreground">
+                {errorText(structures.error, "Something went wrong.")}
+              </p>
+              <Button variant="outline" size="sm" onClick={() => void structures.refetch()}>
+                Try again
+              </Button>
+            </div>
           ) : filtered.length === 0 ? (
             <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
               <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
@@ -441,22 +599,27 @@ export function FeeStructureDirectory() {
               </div>
               <div className="flex flex-col gap-1">
                 <p className="text-sm font-medium">
-                  No fee structures match these filters
+                  {rows.length === 0
+                    ? "No fee structures yet"
+                    : "No fee structures match these filters"}
                 </p>
                 <p className="max-w-md text-sm text-muted-foreground">
-                  Try a different branch, course, billing type or status, or add
-                  a fee structure to a course.
+                  {rows.length === 0
+                    ? "A course with no fee option is free. Add one to start billing it."
+                    : "Try a different branch, course, billing type or status, or add a fee structure to a course."}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={clearFilters}
-                  disabled={!hasActiveFilters}
-                >
-                  Clear filters
-                </Button>
+                {rows.length > 0 ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={clearFilters}
+                    disabled={!hasActiveFilters}
+                  >
+                    Clear filters
+                  </Button>
+                ) : null}
                 <Button size="sm" onClick={openCreate}>
                   <PlusIcon data-icon="inline-start" />
                   Add fee structure
@@ -476,9 +639,9 @@ export function FeeStructureDirectory() {
           <div className="flex items-start gap-2 border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
             <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>
-              Rates are grade-specific and date-bounded. Recurring fees bill
-              monthly or per term; one-time packages may set an access duration
-              and installment options. No invoice or balance is calculated here.
+              Rates are dated and never overlap. Recurring fees bill monthly or
+              per term; one-time packages may set an access duration and
+              installment options. A course with no fee option is free.
             </span>
           </div>
         </Card>
@@ -488,14 +651,67 @@ export function FeeStructureDirectory() {
         structure={selected}
         open={detailOpen}
         onOpenChange={setDetailOpen}
-        onEdit={openEdit}
+        onEdit={(structure) => {
+          setDetailOpen(false)
+          openEdit(structure)
+        }}
+        onAddRate={(structure) => setRateFor(structure.id)}
+        onEndRate={(structure, rate: FeeRateRow) =>
+          setEndingRate({ structureId: structure.id, rateId: rate.id })
+        }
+        onAddPlan={(structure) =>
+          setPlanDialog({ structureId: structure.id, planId: null })
+        }
+        onEditPlan={(structure, plan) =>
+          setPlanDialog({ structureId: structure.id, planId: plan.id })
+        }
+        onTogglePlan={(plan) => void togglePlan(plan)}
+        busyPlanId={updatePlan.isPending ? updatePlan.variables?.id : null}
       />
 
       <FeeStructureFormDialog
         open={formOpen}
         onOpenChange={setFormOpen}
         structure={editing}
-        onSaved={(message) => setNotice(message)}
+        courses={formCourses}
+        coursesLoading={courses.isPending || intakes.isPending}
+        onSave={handleSave}
+      />
+
+      <AddRateDialog
+        open={rateFor !== null}
+        onOpenChange={(next) => {
+          if (!next) setRateFor(null)
+        }}
+        structure={rows.find((r) => r.id === rateFor) ?? null}
+        onSave={handleAddRate}
+      />
+
+      <EndRateDialog
+        open={endingRate !== null}
+        onOpenChange={(next) => {
+          if (!next) setEndingRate(null)
+        }}
+        structure={rows.find((r) => r.id === endingRate?.structureId) ?? null}
+        rate={
+          rows
+            .find((r) => r.id === endingRate?.structureId)
+            ?.rates.find((r) => r.id === endingRate?.rateId) ?? null
+        }
+        onSave={handleEndRate}
+      />
+
+      <PlanDialog
+        open={planDialog !== null}
+        onOpenChange={(next) => {
+          if (!next) setPlanDialog(null)
+        }}
+        plan={
+          rows
+            .find((r) => r.id === planDialog?.structureId)
+            ?.installmentOptions.find((p) => p.id === planDialog?.planId) ?? null
+        }
+        onSave={handleSavePlan}
       />
     </main>
   )
@@ -508,12 +724,13 @@ function FeeStructureTable({
   onEdit,
   onCopy,
 }: {
-  structures: FeeStructureRecord[]
-  rateAsOf?: string
-  onView: (structure: FeeStructureRecord) => void
-  onEdit: (structure: FeeStructureRecord) => void
-  onCopy: (structure: FeeStructureRecord) => void
+  structures: FeeStructureRow[]
+  rateAsOf: string
+  onView: (structure: FeeStructureRow) => void
+  onEdit: (structure: FeeStructureRow) => void
+  onCopy: (structure: FeeStructureRow) => void
 }) {
+  const today = todayColombo()
   return (
     <Table>
       <TableHeader>
@@ -533,8 +750,8 @@ function FeeStructureTable({
       </TableHeader>
       <TableBody>
         {structures.map((structure) => {
-          const rate = getCurrentRate(structure, rateAsOf)
-          const status = getFeeStructureStatus(structure)
+          const rate = currentRate(structure, rateAsOf)
+          const status = structureStatus(structure, today)
 
           return (
             <TableRow key={structure.id}>
@@ -547,14 +764,14 @@ function FeeStructureTable({
                   {structure.name}
                 </button>
                 <div className="max-w-[260px] truncate text-xs text-muted-foreground">
-                  {structure.courseName} · {structure.branchName}
+                  {structure.course.name} · {structure.branch.name}
                 </div>
                 <div className="text-xs text-muted-foreground">
-                  {courseKindLabels[structure.courseKind]}
-                  {structure.gradeNames.length > 0
-                    ? ` · ${structure.gradeNames.join(", ")}`
+                  {structure.course.subjectName}
+                  {structure.course.grades.length > 0
+                    ? ` · ${structure.course.grades.map((g) => g.name).join(", ")}`
                     : ""}
-                  {structure.intakeName ? ` · ${structure.intakeName}` : ""}
+                  {structure.intake ? ` · ${structure.intake.name}` : ""}
                 </div>
               </TableCell>
               <TableCell>
@@ -562,7 +779,7 @@ function FeeStructureTable({
                   <FeeBillingBadge billingType={structure.billingType} />
                   <span className="text-xs text-muted-foreground">
                     {structure.frequency
-                      ? feeFrequencyLabels[structure.frequency]
+                      ? frequencyLabels[structure.frequency]
                       : "No frequency"}
                   </span>
                 </div>
@@ -572,12 +789,12 @@ function FeeStructureTable({
                   ? structure.accessDurationMonths === null
                     ? "Lifetime"
                     : `${structure.accessDurationMonths} months`
-                  : "Per enrollment"}
+                  : "Per enrolment"}
               </TableCell>
               <TableCell>
                 <div className="flex flex-col gap-0.5">
                   <span className="text-sm font-medium tabular-nums">
-                    {rate ? formatLkr(rate.amount) : "No rate"}
+                    {rate ? `LKR ${formatAmount(rate.amount)}` : "No rate"}
                   </span>
                   <span className="text-xs text-muted-foreground">
                     {rate
@@ -592,11 +809,13 @@ function FeeStructureTable({
                 <div className="flex max-w-[180px] flex-col gap-0.5">
                   <span className="text-sm">
                     {structure.overdueGraceDays === null
-                      ? "No grace"
+                      ? overdueFollowsOrganization
                       : `${structure.overdueGraceDays} days grace`}
                   </span>
                   <span className="text-xs text-muted-foreground">
-                    {overdueActionLabels[structure.overdueAction]}
+                    {structure.overdueAction === null
+                      ? ""
+                      : overdueActionLabels[structure.overdueAction]}
                   </span>
                 </div>
               </TableCell>
@@ -629,7 +848,7 @@ function FeeStructureTable({
                   <DropdownMenuContent align="end" className="w-56">
                     <DropdownMenuGroup>
                       <DropdownMenuLabel>
-                        {feeBillingTypeLabels[structure.billingType]}
+                        {billingTypeLabels[structure.billingType]}
                       </DropdownMenuLabel>
                       <DropdownMenuItem onClick={() => onView(structure)}>
                         <EyeIcon aria-hidden="true" />
@@ -637,7 +856,7 @@ function FeeStructureTable({
                       </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => onEdit(structure)}>
                         <PencilIcon aria-hidden="true" />
-                        Edit structure (demo)
+                        Edit structure
                       </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => onCopy(structure)}>
                         <CopyIcon aria-hidden="true" />

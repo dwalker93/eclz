@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import type { KeyboardEvent, ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
@@ -45,7 +45,6 @@ import {
   CalendarRangeIcon,
   CircleDotIcon,
   CopyIcon,
-  DownloadIcon,
   EllipsisVerticalIcon,
   InfoIcon,
   PencilIcon,
@@ -56,79 +55,166 @@ import {
 } from "lucide-react"
 
 import { IntakeStatusBadge } from "@/components/courses/course-status-badge"
-import { IntakeFormDialog } from "@/components/terms-intakes/intake-form-dialog"
-import { TermFormDialog } from "@/components/terms-intakes/term-form-dialog"
-import { formatDisplayDate } from "@/lib/students-data"
 import {
-  getCurrentTerm,
-  getIntakeUsageCounts,
-  intakeDirectory,
-  intakeProgramFilterOptions,
-  intakeStatusFilterOptions,
-  termDirectory,
-  type IntakeDirectoryRecord,
-  type TermDirectoryRecord,
-} from "@/lib/terms-intakes-data"
+  IntakeFormDialog,
+  type ProgramOption,
+} from "@/components/terms-intakes/intake-form-dialog"
+import { TermFormDialog } from "@/components/terms-intakes/term-form-dialog"
+import { useCourses } from "@/hooks/courses/use-courses"
+import type {
+  IntakeEdit,
+  IntakeInput,
+  IntakeRow,
+} from "@/hooks/intakes/types"
+import { useCreateIntake } from "@/hooks/intakes/use-create-intake"
+import { useIntakes } from "@/hooks/intakes/use-intakes"
+import { useUpdateIntake } from "@/hooks/intakes/use-update-intake"
+import { termPhaseLabels } from "@/hooks/terms/types"
+import type { TermEdit, TermInput, TermRow } from "@/hooks/terms/types"
+import { useCreateTerm } from "@/hooks/terms/use-create-term"
+import { useTerms } from "@/hooks/terms/use-terms"
+import { useUpdateTerm } from "@/hooks/terms/use-update-term"
+import { intakeStatusLabels, type IntakeStatus } from "@/lib/courses-data"
+import { formatDisplayDate } from "@/lib/students-data"
 
 type TabKey = "terms" | "intakes"
 
+const ALL = "all"
+const statusFilterOptions = [
+  { value: ALL, label: "All statuses" },
+  ...(Object.keys(intakeStatusLabels) as IntakeStatus[]).map((value) => ({
+    value,
+    label: intakeStatusLabels[value],
+  })),
+]
+
 export function TermsIntakesDirectory() {
+  const terms = useTerms()
+  const intakes = useIntakes()
+  const courses = useCourses()
+  const createTerm = useCreateTerm()
+  const updateTerm = useUpdateTerm()
+  const createIntake = useCreateIntake()
+  const updateIntake = useUpdateIntake()
   const [activeTab, setActiveTab] = useState<TabKey>("terms")
   const [termFormOpen, setTermFormOpen] = useState(false)
-  const [editingTerm, setEditingTerm] = useState<TermDirectoryRecord | null>(
-    null
-  )
+  const [editingTerm, setEditingTerm] = useState<TermRow | null>(null)
   const [intakeFormOpen, setIntakeFormOpen] = useState(false)
-  const [editingIntake, setEditingIntake] =
-    useState<IntakeDirectoryRecord | null>(null)
+  const [editingIntake, setEditingIntake] = useState<IntakeRow | null>(null)
   const [search, setSearch] = useState("")
-  const [programFilter, setProgramFilter] = useState("all")
-  const [statusFilter, setStatusFilter] = useState("all")
+  const [programFilter, setProgramFilter] = useState(ALL)
+  const [statusFilter, setStatusFilter] = useState(ALL)
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
 
-  useEffect(() => {
-    if (!isRefreshing) return
+  const termRows = terms.data ?? []
+  const intakeRows = intakes.data ?? []
+  const currentTerm = termRows.find((term) => term.isCurrent)
+  const refreshing = terms.isFetching || intakes.isFetching
 
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Lists refreshed from local mock data. No server request was made."
-      )
-    }, 500)
+  // The programs that take a new intake: scheduled, and draft or active (the server holds the same rule).
+  const programOptions: ProgramOption[] = (courses.data ?? [])
+    .filter(
+      (course) =>
+        course.kind === "program" &&
+        course.learningMode === "scheduled" &&
+        (course.status === "draft" || course.status === "active")
+    )
+    .map((course) => ({
+      value: course.id,
+      label: `${course.name} · ${course.branch.name}`,
+    }))
 
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
+  const programFilterOptions = useMemo(() => {
+    const seen = new Map<string, string>()
+    for (const row of intakes.data ?? [])
+      seen.set(row.program.id, row.program.name)
+    return [
+      { value: ALL, label: "All programs" },
+      ...[...seen]
+        .map(([value, label]) => ({ value, label }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    ]
+  }, [intakes.data])
 
   const filteredIntakes = useMemo(() => {
     const query = search.trim().toLowerCase()
 
-    return intakeDirectory.filter((intakeRecord) => {
+    return (intakes.data ?? []).filter((intakeRecord) => {
       const matchesSearch =
         query.length === 0 ||
-        [intakeRecord.name, intakeRecord.programName].some((value) =>
+        [intakeRecord.name, intakeRecord.program.name].some((value) =>
           value.toLowerCase().includes(query)
         )
 
       const matchesProgram =
-        programFilter === "all" || intakeRecord.courseId === programFilter
+        programFilter === ALL || intakeRecord.program.id === programFilter
       const matchesStatus =
-        statusFilter === "all" || intakeRecord.status === statusFilter
+        statusFilter === ALL || intakeRecord.status === statusFilter
 
       return matchesSearch && matchesProgram && matchesStatus
     })
-  }, [search, programFilter, statusFilter])
+  }, [intakes.data, search, programFilter, statusFilter])
 
   const hasActiveFilters =
-    search.length > 0 || programFilter !== "all" || statusFilter !== "all"
+    search.length > 0 || programFilter !== ALL || statusFilter !== ALL
 
-  const currentTerm = getCurrentTerm()
-  const usage = getIntakeUsageCounts()
+  const usage = {
+    total: intakeRows.length,
+    open: intakeRows.filter((row) => row.status === "open").length,
+    running: intakeRows.filter((row) => row.status === "running").length,
+    closed: intakeRows.filter((row) => row.status === "closed").length,
+  }
+
+  function refresh() {
+    void terms.refetch()
+    void intakes.refetch()
+  }
+
+  async function saveTerm(input: TermInput | TermEdit) {
+    if (editingTerm) {
+      const saved = await updateTerm.mutateAsync({
+        id: editingTerm.id,
+        ...input,
+      })
+      setNotice(`“${saved.name}” was updated.`)
+    } else {
+      const saved = await createTerm.mutateAsync(input as TermInput)
+      setNotice(`“${saved.name}” was added.`)
+    }
+    setTermFormOpen(false)
+  }
+
+  async function makeCurrent(term: TermRow) {
+    try {
+      await updateTerm.mutateAsync({ id: term.id, isCurrent: true })
+      setNotice(`“${term.name}” is now the current term.`)
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? error.message
+          : "Could not change the current term."
+      )
+    }
+  }
+
+  async function saveIntake(input: IntakeInput | IntakeEdit) {
+    if (editingIntake) {
+      const saved = await updateIntake.mutateAsync({
+        id: editingIntake.id,
+        ...input,
+      })
+      setNotice(`“${saved.name}” was updated.`)
+    } else {
+      const saved = await createIntake.mutateAsync(input as IntakeInput)
+      setNotice(`“${saved.name}” was added.`)
+    }
+    setIntakeFormOpen(false)
+  }
 
   function clearFilters() {
     setSearch("")
-    setProgramFilter("all")
-    setStatusFilter("all")
+    setProgramFilter(ALL)
+    setStatusFilter(ALL)
   }
 
   function openTermCreate() {
@@ -136,7 +222,7 @@ export function TermsIntakesDirectory() {
     setTermFormOpen(true)
   }
 
-  function openTermEdit(term: TermDirectoryRecord) {
+  function openTermEdit(term: TermRow) {
     setEditingTerm(term)
     setTermFormOpen(true)
   }
@@ -146,7 +232,7 @@ export function TermsIntakesDirectory() {
     setIntakeFormOpen(true)
   }
 
-  function openIntakeEdit(intakeRecord: IntakeDirectoryRecord) {
+  function openIntakeEdit(intakeRecord: IntakeRow) {
     setEditingIntake(intakeRecord)
     setIntakeFormOpen(true)
   }
@@ -183,21 +269,10 @@ export function TermsIntakesDirectory() {
             <p className="max-w-2xl text-sm text-muted-foreground">
               Academic terms and program intakes are distinct concepts. Terms
               give classes a display range; intakes define enrollment windows
-              for scheduled programs. All records on this page are sample data.
+              for scheduled programs.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={() =>
-                setNotice(
-                  "Export is a placeholder in this UI demo. No file was generated."
-                )
-              }
-            >
-              <DownloadIcon data-icon="inline-start" />
-              Export
-            </Button>
             {activeTab === "terms" ? (
               <Button onClick={openTermCreate}>
                 <PlusIcon data-icon="inline-start" />
@@ -215,7 +290,7 @@ export function TermsIntakesDirectory() {
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <SummaryCard
             icon={<CalendarRangeIcon aria-hidden="true" />}
-            value={termDirectory.length}
+            value={termRows.length}
             label="Academic terms"
             hint="Display ranges for classes"
           />
@@ -274,7 +349,7 @@ export function TermsIntakesDirectory() {
             isActive={activeTab === "terms"}
             icon={<CalendarRangeIcon aria-hidden="true" />}
             label="Academic terms"
-            count={termDirectory.length}
+            count={termRows.length}
             onClick={() => setActiveTab("terms")}
           />
           <TabButton
@@ -321,14 +396,14 @@ export function TermsIntakesDirectory() {
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => setIsRefreshing(true)}
-                  disabled={isRefreshing}
+                  onClick={refresh}
+                  disabled={refreshing}
                 >
                   <RefreshCwIcon
                     data-icon="inline-start"
-                    className={isRefreshing ? "animate-spin" : undefined}
+                    className={refreshing ? "animate-spin" : undefined}
                   />
-                  {isRefreshing ? "Refreshing" : "Refresh"}
+                  {refreshing ? "Refreshing" : "Refresh"}
                 </Button>
               </div>
             </CardHeader>
@@ -357,10 +432,19 @@ export function TermsIntakesDirectory() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {isRefreshing ? (
+                {terms.isPending ? (
                   <TableSkeleton columns={6} />
-                ) : termDirectory.length > 0 ? (
-                  termDirectory.map((term) => (
+                ) : terms.isError ? (
+                  <TableRow>
+                    <TableCell colSpan={6} className="h-64 text-center">
+                      <LoadError
+                        what="terms"
+                        onRetry={() => void terms.refetch()}
+                      />
+                    </TableCell>
+                  </TableRow>
+                ) : termRows.length > 0 ? (
+                  termRows.map((term) => (
                     <TableRow key={term.id}>
                       <TableCell className="py-3 pl-4 sm:pl-6">
                         <div className="flex items-center gap-3">
@@ -370,7 +454,8 @@ export function TermsIntakesDirectory() {
                           <div className="flex min-w-0 flex-col">
                             <span className="font-medium">{term.name}</span>
                             <span className="text-xs text-muted-foreground">
-                              Academic year
+                              {termPhaseLabels[term.phase]}
+                              {term.datesLocked ? " · dates locked" : ""}
                             </span>
                           </div>
                         </div>
@@ -431,7 +516,7 @@ export function TermsIntakesDirectory() {
                                 onClick={() => openTermEdit(term)}
                               >
                                 <PencilIcon aria-hidden="true" />
-                                Edit term (demo)
+                                Edit term
                               </DropdownMenuItem>
                               <DropdownMenuItem
                                 onClick={() =>
@@ -443,15 +528,11 @@ export function TermsIntakesDirectory() {
                               </DropdownMenuItem>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
-                                disabled={term.isCurrent}
-                                onClick={() =>
-                                  setNotice(
-                                    `Only one term can be current. Use Edit term to move the current marker from “${currentTerm?.name ?? "the current term"}” — no change was made.`
-                                  )
-                                }
+                                disabled={term.isCurrent || updateTerm.isPending}
+                                onClick={() => void makeCurrent(term)}
                               >
                                 <BadgeCheckIcon aria-hidden="true" />
-                                Set as current (demo)
+                                Set as current
                               </DropdownMenuItem>
                             </DropdownMenuGroup>
                           </DropdownMenuContent>
@@ -492,21 +573,20 @@ export function TermsIntakesDirectory() {
                 <CardDescription>
                   Search by intake or program. {filteredIntakes.length}{" "}
                   {filteredIntakes.length === 1 ? "intake" : "intakes"} match
-                  the current filters. Enrollment counts are sample display
-                  values.
+                  the current filters. Enrolled counts active enrolments.
                 </CardDescription>
               </div>
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => setIsRefreshing(true)}
-                disabled={isRefreshing}
+                onClick={refresh}
+                disabled={refreshing}
               >
                 <RefreshCwIcon
                   data-icon="inline-start"
-                  className={isRefreshing ? "animate-spin" : undefined}
+                  className={refreshing ? "animate-spin" : undefined}
                 />
-                {isRefreshing ? "Refreshing" : "Refresh"}
+                {refreshing ? "Refreshing" : "Refresh"}
               </Button>
             </CardHeader>
 
@@ -528,9 +608,9 @@ export function TermsIntakesDirectory() {
                 </div>
 
                 <Select
-                  items={intakeProgramFilterOptions}
+                  items={programFilterOptions}
                   value={programFilter}
-                  onValueChange={(value) => setProgramFilter(value ?? "all")}
+                  onValueChange={(value) => setProgramFilter(value ?? ALL)}
                 >
                   <SelectTrigger
                     className="w-full"
@@ -539,7 +619,7 @@ export function TermsIntakesDirectory() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {intakeProgramFilterOptions.map((option) => (
+                    {programFilterOptions.map((option) => (
                       <SelectItem key={option.value} value={option.value}>
                         {option.label}
                       </SelectItem>
@@ -548,9 +628,9 @@ export function TermsIntakesDirectory() {
                 </Select>
 
                 <Select
-                  items={intakeStatusFilterOptions}
+                  items={statusFilterOptions}
                   value={statusFilter}
-                  onValueChange={(value) => setStatusFilter(value ?? "all")}
+                  onValueChange={(value) => setStatusFilter(value ?? ALL)}
                 >
                   <SelectTrigger
                     className="w-full"
@@ -559,7 +639,7 @@ export function TermsIntakesDirectory() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {intakeStatusFilterOptions.map((option) => (
+                    {statusFilterOptions.map((option) => (
                       <SelectItem key={option.value} value={option.value}>
                         {option.label}
                       </SelectItem>
@@ -605,8 +685,17 @@ export function TermsIntakesDirectory() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {isRefreshing ? (
+                {intakes.isPending ? (
                   <TableSkeleton columns={7} />
+                ) : intakes.isError ? (
+                  <TableRow>
+                    <TableCell colSpan={7} className="h-64 text-center">
+                      <LoadError
+                        what="intakes"
+                        onRetry={() => void intakes.refetch()}
+                      />
+                    </TableCell>
+                  </TableRow>
                 ) : filteredIntakes.length > 0 ? (
                   filteredIntakes.map((intakeRecord) => (
                     <TableRow key={intakeRecord.id}>
@@ -628,10 +717,10 @@ export function TermsIntakesDirectory() {
                       <TableCell>
                         <div className="flex max-w-[220px] flex-col">
                           <span className="truncate">
-                            {intakeRecord.programName}
+                            {intakeRecord.program.name}
                           </span>
                           <span className="text-xs text-muted-foreground">
-                            {intakeRecord.programBranchName}
+                            {intakeRecord.program.branch.name}
                           </span>
                         </div>
                       </TableCell>
@@ -697,7 +786,7 @@ export function TermsIntakesDirectory() {
                                 onClick={() => openIntakeEdit(intakeRecord)}
                               >
                                 <PencilIcon aria-hidden="true" />
-                                Edit intake (demo)
+                                Edit intake
                               </DropdownMenuItem>
                               <DropdownMenuItem
                                 onClick={() =>
@@ -706,17 +795,6 @@ export function TermsIntakesDirectory() {
                               >
                                 <CopyIcon aria-hidden="true" />
                                 Copy name
-                              </DropdownMenuItem>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem
-                                onClick={() =>
-                                  setNotice(
-                                    `“${intakeRecord.programName}” is a program with its own course detail. Editing the program from an intake is a placeholder in this demo.`
-                                  )
-                                }
-                              >
-                                <BoxesIcon aria-hidden="true" />
-                                View program (demo)
                               </DropdownMenuItem>
                             </DropdownMenuGroup>
                           </DropdownMenuContent>
@@ -736,19 +814,25 @@ export function TermsIntakesDirectory() {
                         </div>
                         <div className="flex flex-col gap-1">
                           <p className="text-sm font-medium">
-                            No intakes match these filters
+                            {intakeRows.length === 0
+                              ? "No intakes yet"
+                              : "No intakes match these filters"}
                           </p>
                           <p className="text-sm text-muted-foreground">
-                            Try a different search term, program or status.
+                            {intakeRows.length === 0
+                              ? "Add an intake to a scheduled program."
+                              : "Try a different search term, program or status."}
                           </p>
                         </div>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={clearFilters}
-                        >
-                          Clear filters
-                        </Button>
+                        {hasActiveFilters ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={clearFilters}
+                          >
+                            Clear filters
+                          </Button>
+                        ) : null}
                       </div>
                     </TableCell>
                   </TableRow>
@@ -768,8 +852,7 @@ export function TermsIntakesDirectory() {
           <span>
             Academic term and intake are distinct concepts: terms organize
             classes, while intakes control enrollment windows for scheduled
-            programs. Both use display-inclusive end dates. This page uses local
-            mock data only; actions do not persist.
+            programs. Both use display-inclusive end dates.
           </span>
         </div>
       </div>
@@ -778,14 +861,16 @@ export function TermsIntakesDirectory() {
         open={termFormOpen}
         onOpenChange={setTermFormOpen}
         term={editingTerm}
-        onSaved={(message) => setNotice(message)}
+        currentTerm={currentTerm ?? null}
+        onSave={saveTerm}
       />
 
       <IntakeFormDialog
         open={intakeFormOpen}
         onOpenChange={setIntakeFormOpen}
         intake={editingIntake}
-        onSaved={(message) => setNotice(message)}
+        programs={programOptions}
+        onSave={saveIntake}
       />
     </main>
   )
@@ -917,5 +1002,16 @@ function TableSkeleton({ columns }: { columns: number }) {
         </TableRow>
       ))}
     </>
+  )
+}
+
+function LoadError({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="flex flex-col items-center gap-3">
+      <p className="text-sm font-medium">Could not load the {what}</p>
+      <Button variant="outline" size="sm" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
   )
 }

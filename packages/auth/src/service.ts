@@ -172,22 +172,7 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
       const token = await cookieValue(res, "session");
       if (!token) throw new Error("no session was issued");
       const out = await signedIn(token);
-      // Better Auth checks the password and makes the session as separate steps. A password reset or change that commits in between has already ended the sessions
-      // it knew of, so this one would outlive it and belong to a password that no longer works. The test is the password itself, not a timestamp (a reset on
-      // another host's clock, or one in the same millisecond, would slip past a time comparison): the typed password must verify against the hash that is
-      // stored now. The check runs without the lock (hashing is slow); under the user-row lock, which those changes hold until they commit, the stored hash
-      // must still be the one that was checked, so a reset in between is seen as a different hash.
-      const c = await ready;
-      const checked = await credentialOf(db, out.principal.userId);
-      const matches = !!checked?.password && (await c.password.verify({ hash: checked.password, password: input.password }));
-      const stale = await db.transaction(async (tx) => {
-        await tx.select({ id: user.id }).from(user).where(eq(user.id, out.principal.userId)).for("update");
-        const cred = await credentialOf(tx, out.principal.userId);
-        const old = !matches || !cred?.password || cred.password !== checked?.password;
-        if (old) await tx.delete(baSession).where(eq(baSession.id, out.principal.sessionId));
-        return old;
-      });
-      if (stale) throw bad();
+      // A credential change between the password check and the session is handled where the password is checked (`createBetterAuth`, the identifier sign-in).
       return out;
     },
 
