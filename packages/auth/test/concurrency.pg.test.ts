@@ -194,6 +194,36 @@ describe.skipIf(!url)("user-row locks and login races (real PostgreSQL)", () => 
     }
   });
 
+  test("a change to the SAME password between the check and the guard still ends the session (new hash, same text)", async () => {
+    const u = await newUser();
+    const rehash = await ctx.password.hash(GOOD);
+    const make = ctx.internalAdapter.createSession.bind(ctx.internalAdapter);
+    let held: Awaited<ReturnType<typeof holdUserLock>> | undefined;
+    const spy = spyOn(ctx.internalAdapter, "createSession").mockImplementation(async (...args: Parameters<typeof make>) => {
+      const made = await make(...args);
+      held = await holdUserLock(u.id);
+      return made;
+    });
+    try {
+      const running = track(auth.signIn({ identifier: u.email, password: GOOD }));
+      for (let i = 0; i < 100 && !held; i++) await sleep(50);
+      expect(held).toBeDefined();
+      await sleep(WAIT_MS);
+      expect(running.done).toBe(false);
+      // changePassword to the same text: a fresh hash, and the password still verifies. The sign-in that checked the old hash must not keep its session.
+      await held!.run(`UPDATE account SET password = '${rehash}' WHERE user_id = '${u.id}' AND provider_id = 'credential'`);
+      await held!.commit();
+      for (let i = 0; i < 100 && !running.done; i++) await sleep(50);
+      failedWith(running, "invalid_credentials");
+      expect(await sessionsOf(u.id)).toBe(0);
+    } catch (e) {
+      await held?.abandon();
+      throw e;
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test("password sign-in with an unchanged credential waits for the lock and then succeeds", async () => {
     const u = await newUser();
     const outcome = await lockedUser(u.id, () => auth.signIn({ identifier: u.email, password: GOOD }));

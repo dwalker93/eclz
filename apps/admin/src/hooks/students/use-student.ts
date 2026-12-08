@@ -8,6 +8,7 @@ import type { StudentDetail } from "./types"
 export function useStudent(studentId: string) {
   return useQuery({
     queryKey: studentKeys.detail(studentId),
-    queryFn: ({ signal }) => api<StudentDetail>(`/admin/students/${studentId}`, { signal }),
+    queryFn: ({ signal }) =>
+      api<StudentDetail>(`/admin/students/${studentId}`, { signal }),
   })
 }

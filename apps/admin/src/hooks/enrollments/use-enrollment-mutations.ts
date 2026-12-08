@@ -1,0 +1,49 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query"
+
+import { courseKeys } from "@/hooks/courses/keys"
+import { feeStructureKeys } from "@/hooks/fee-structures/keys"
+import { intakeKeys } from "@/hooks/intakes/keys"
+import { api } from "@/lib/api-client"
+import { enrollmentKeys } from "./keys"
+import type { EnrollInput, EnrollResult } from "./types"
+
+/** An enrolment changes the seat counts of courses and intakes and the active-enrolment counts of fee options, so those lists are refreshed too. */
+function useRefreshAfterChange() {
+  const queryClient = useQueryClient()
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: enrollmentKeys.all }),
+      queryClient.invalidateQueries({ queryKey: courseKeys.all }),
+      queryClient.invalidateQueries({ queryKey: intakeKeys.all }),
+      queryClient.invalidateQueries({ queryKey: feeStructureKeys.all }),
+    ])
+}
+
+/** `POST /admin/enrollments`: enrols a student. A one-time package also makes its invoice in the same step; a missing rate refuses the whole enrolment. */
+export function useEnroll() {
+  const refresh = useRefreshAfterChange()
+  return useMutation({
+    mutationFn: (input: EnrollInput) =>
+      api<EnrollResult>("/admin/enrollments", { method: "POST", body: input }),
+    onSuccess: refresh,
+  })
+}
+
+/** `POST /admin/enrollments/:id/drop`: ends the enrolment today. Invoices and history stay. A reason is required. */
+export function useDropEnrollment() {
+  const refresh = useRefreshAfterChange()
+  return useMutation({
+    mutationFn: ({
+      enrollmentId,
+      reason,
+    }: {
+      enrollmentId: string
+      reason: string
+    }) =>
+      api<{ enrollment: { id: string } }>(
+        `/admin/enrollments/${enrollmentId}/drop`,
+        { method: "POST", body: { reason } }
+      ),
+    onSuccess: refresh,
+  })
+}
