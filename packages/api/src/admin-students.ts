@@ -56,7 +56,9 @@ const enrollBody = z.object({
   preferredMode: z.enum(["physical", "online"]).nullish(),
   installmentOptionId: uuid.nullish(),
   dueAfterDays: z.number().int().min(0).max(365).optional(),
-});
+  /** C6: enrol a student whose grade the course does not serve. The reason is required and the override is audited. */
+  gradeOverride: z.object({ reason: text(500).min(1) }).strict().optional(),
+}).strict();
 
 export interface StudentRouteDeps {
   db: Db;
@@ -105,6 +107,15 @@ export function addStudentRoutes(app: Hono<Env>, { db, students, enrollment: enr
     return c.json({ student: await students.update({ studentId: id, actor: user, ...b }) });
   });
 
+  // Another grade from today (the current one ends today). Needs `students.update` in one of the student's branches.
+  app.post("/students/:id/grade", async (c) => {
+    const user = c.get("principal").userId;
+    const id = uuid.parse(c.req.param("id"));
+    await requireStudent(db, user, "students.update", id);
+    const b = await jsonBody(c, z.object({ gradeLevelId: uuid }).strict());
+    return c.json({ level: await students.setGrade({ studentId: id, actor: user, gradeLevelId: b.gradeLevelId }) });
+  });
+
   // A login (email or username, no password yet) for a student who was registered without one.
   app.post("/students/:id/login", async (c) => {
     const user = c.get("principal").userId;
@@ -124,20 +135,30 @@ export function addStudentRoutes(app: Hono<Env>, { db, students, enrollment: enr
 
   // ---- enrolments (the branch is the course's)
 
+  // Enrolments of one student or one course, limited to the branches of the signed-in staff member's own assignments.
+  app.get("/enrollments", async (c) => {
+    const q = z.object({ studentId: uuid.optional(), courseId: uuid.optional() }).parse({ studentId: c.req.query("studentId"), courseId: c.req.query("courseId") });
+    return c.json({ enrollments: await enrolling.list({ actor: c.get("principal").userId, ...q }) });
+  });
+
+  // Enrolling needs `enrollments.manage` in the course's branch and sight of the student (`students.read` in one of the student's branches).
   app.post("/enrollments", async (c) => {
     const user = c.get("principal").userId;
     const b = await jsonBody(c, enrollBody);
     await requirePermission(db, user, "enrollments.manage", { branchId: await courseBranch(b.courseId) });
-    return c.json(await enrolling.enrollStudent({ ...b, actorUserId: user }), 201);
+    await requireStudent(db, user, "students.read", b.studentId);
+    const { gradeOverride, ...rest } = b;
+    return c.json(await enrolling.enrollStudent({ ...rest, ...(gradeOverride ? { gradeOverride: { by: user, reason: gradeOverride.reason } } : {}), actorUserId: user }), 201);
   });
 
+  // Dropping needs a reason (it is audited). Invoices and history stay; access ends as the C7 rule says.
   app.post("/enrollments/:id/drop", async (c) => {
     const user = c.get("principal").userId;
     const id = uuid.parse(c.req.param("id"));
     const [e] = await db.select({ courseId: enrollment.courseId }).from(enrollment).where(eq(enrollment.id, id));
     if (!e) throw new ServiceError("not_found", "Enrolment not found.");
     await requirePermission(db, user, "enrollments.manage", { branchId: await courseBranch(e.courseId) });
-    const b = await jsonBody(c, z.object({ reason: text(500).optional() }));
+    const b = await jsonBody(c, z.object({ reason: text(500).min(1, "Give the reason for dropping.") }).strict());
     return c.json({ enrollment: await enrolling.dropEnrollment({ enrollmentId: id, actorUserId: user, reason: b.reason }) });
   });
 

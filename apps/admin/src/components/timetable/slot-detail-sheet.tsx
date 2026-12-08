@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef } from "react"
+import { useRef, useState } from "react"
 import type { ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
@@ -13,26 +13,27 @@ import {
   SheetTitle,
 } from "@workspace/ui/components/sheet"
 import {
-  BookOpenIcon,
   CalendarClockIcon,
   InfoIcon,
-  MapPinIcon,
   PencilIcon,
+  Trash2Icon,
 } from "lucide-react"
 
+import { weekdayName } from "@/hooks/timetable/slot-view"
+import type { SlotRow } from "@/hooks/timetable/types"
+import { useDeleteSlot } from "@/hooks/timetable/use-slot-mutations"
 import {
   courseKindLabels,
   deliveryModeLabels,
   formatTimeValue,
-  learningModeLabels,
 } from "@/lib/courses-data"
-import type { TimetableSlotRecord } from "@/lib/timetable-data"
 
 type SlotDetailSheetProps = {
-  slot: TimetableSlotRecord | null
+  slot: SlotRow | null
   open: boolean
   onOpenChange: (open: boolean) => void
-  onEdit: (slot: TimetableSlotRecord) => void
+  onEdit: (slot: SlotRow) => void
+  onDeleted: (message: string) => void
 }
 
 export function SlotDetailSheet({
@@ -40,11 +41,43 @@ export function SlotDetailSheet({
   open,
   onOpenChange,
   onEdit,
+  onDeleted,
 }: SlotDetailSheetProps) {
   const headerRef = useRef<HTMLDivElement>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const inFlight = useRef(false)
+  const remove = useDeleteSlot()
+
+  function close(next: boolean) {
+    if (!next && remove.isPending) return
+    if (!next) {
+      setConfirming(false)
+      setError(null)
+    }
+    onOpenChange(next)
+  }
+
+  async function confirmDelete() {
+    if (!slot || inFlight.current) return
+    inFlight.current = true
+    setError(null)
+    try {
+      await remove.mutateAsync(slot.id)
+      onDeleted(
+        `${slot.course.name}: the ${weekdayName(slot.weekday)} slot was deleted. Dated sessions already made were not changed.`
+      )
+      setConfirming(false)
+      onOpenChange(false)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not delete the slot.")
+    } finally {
+      inFlight.current = false
+    }
+  }
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet open={open} onOpenChange={close}>
       <SheetContent
         side="right"
         initialFocus={headerRef}
@@ -64,59 +97,65 @@ export function SlotDetailSheet({
                 </Badge>
               </SheetTitle>
               <SheetDescription>
-                {slot.weekdayName} · {formatTimeValue(slot.startsAt)} –{" "}
-                {formatTimeValue(slot.endsAt)} · {slot.branchName}
+                {weekdayName(slot.weekday)} · {formatTimeValue(slot.startsAt)} –{" "}
+                {formatTimeValue(slot.endsAt)} · {slot.branch.name}
                 {slot.room ? ` · Room ${slot.room}` : ""}
               </SheetDescription>
             </SheetHeader>
 
             <div className="flex flex-col gap-6 p-6">
               <section className="flex flex-col gap-3">
-                <SectionHeading
-                  icon={<CalendarClockIcon />}
-                  title="Recurring slot"
-                />
+                <h3 className="flex items-center gap-2 text-sm font-semibold">
+                  <CalendarClockIcon
+                    className="size-4 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  Recurring slot
+                </h3>
                 <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-3">
                   <ProfileField label="Course" value={slot.course.name} />
                   <ProfileField
                     label="Kind"
                     value={courseKindLabels[slot.course.kind]}
                   />
-                  <ProfileField label="Subject" value={slot.subjectName} />
-                  <ProfileField label="Branch" value={slot.branchName} />
+                  <ProfileField
+                    label="Subject"
+                    value={slot.course.subjectName}
+                  />
+                  <ProfileField label="Branch" value={slot.branch.name} />
                   <ProfileField
                     label="Grades"
                     value={
-                      slot.gradeNames.length > 0
-                        ? slot.gradeNames.join(", ")
+                      slot.course.grades.length > 0
+                        ? slot.course.grades.map((g) => g.name).join(", ")
                         : "No grade link"
                     }
                   />
                   <ProfileField
                     label="Delivery"
-                    value={deliveryModeLabels[slot.deliveryMode]}
-                  />
-                  <ProfileField
-                    label="Learning mode"
-                    value={learningModeLabels[slot.course.learningMode]}
-                  />
-                  <ProfileField
-                    label="Attendance"
-                    value={
-                      slot.course.attendanceEnabled
-                        ? "Enabled (scheduled)"
-                        : "Not enabled"
-                    }
+                    value={deliveryModeLabels[slot.course.deliveryMode]}
                   />
                   <ProfileField
                     label="Teacher"
                     value={
-                      slot.lecturerNames.length > 0
-                        ? slot.lecturerNames.join(", ")
+                      slot.course.lecturers.length > 0
+                        ? slot.course.lecturers
+                            .map((l) => l.fullName)
+                            .join(", ")
                         : "No teacher assigned"
                     }
                   />
-                  <ProfileField label="Day" value={slot.weekdayName} />
+                  {slot.course.kind === "program" ? (
+                    <ProfileField
+                      label="Intake"
+                      value={slot.intake ? slot.intake.name : "All intakes"}
+                    />
+                  ) : null}
+                  <ProfileField
+                    label="Course status"
+                    value={slot.course.status}
+                  />
+                  <ProfileField label="Day" value={weekdayName(slot.weekday)} />
                   <ProfileField
                     label="Time"
                     value={`${formatTimeValue(slot.startsAt)} – ${formatTimeValue(slot.endsAt)}`}
@@ -134,48 +173,74 @@ export function SlotDetailSheet({
                   aria-hidden="true"
                 />
                 <span>
-                  Weekly slots are recurring templates. They are not dated class
-                  sessions and do not mark attendance. Room capacity and
-                  conflict checks are not modelled on this page.
+                  A weekly slot is a recurring template. It is not a dated
+                  session and marks no attendance. A slot never overlaps another
+                  slot of the same class, a room of the same branch already in
+                  use, or a teacher already teaching another class.
                 </span>
               </div>
 
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <MapPinIcon className="size-3.5" aria-hidden="true" />
-                <span>
-                  {slot.branchName}
-                  {slot.room ? ` · Room ${slot.room}` : " · Room not set"}
-                </span>
-              </div>
+              {confirming ? (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-3 rounded-md border border-destructive/30 bg-destructive/5 p-4 text-sm"
+                >
+                  <p>
+                    Delete the {weekdayName(slot.weekday)}{" "}
+                    {formatTimeValue(slot.startsAt)} slot of {slot.course.name}?
+                    Dated sessions already made stay as they are.
+                  </p>
+                  {error ? <p className="text-destructive">{error}</p> : null}
+                  <div className="flex gap-2">
+                    <Button
+                      variant="destructive"
+                      onClick={confirmDelete}
+                      disabled={remove.isPending}
+                    >
+                      {remove.isPending ? "Deleting…" : "Delete slot"}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        setConfirming(false)
+                        setError(null)
+                      }}
+                      disabled={remove.isPending}
+                    >
+                      Keep it
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
             </div>
 
-            <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 border-t bg-popover p-4">
-              <span className="text-xs text-muted-foreground">
-                Sample recurring slot · no changes are saved
-              </span>
-              <div className="flex items-center gap-2">
-                <Button variant="outline" onClick={() => onOpenChange(false)}>
-                  Close
-                </Button>
-                <Button onClick={() => onEdit(slot)}>
-                  <PencilIcon data-icon="inline-start" />
-                  Edit slot (demo)
-                </Button>
-              </div>
+            <div className="sticky bottom-0 flex flex-wrap items-center justify-end gap-2 border-t bg-popover p-4">
+              <Button variant="outline" onClick={() => close(false)}>
+                Close
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => setConfirming(true)}
+                disabled={confirming}
+              >
+                <Trash2Icon data-icon="inline-start" />
+                Delete
+              </Button>
+              <Button
+                disabled={remove.isPending}
+                onClick={() => {
+                  if (inFlight.current) return
+                  onEdit(slot)
+                }}
+              >
+                <PencilIcon data-icon="inline-start" />
+                Edit slot
+              </Button>
             </div>
           </>
         ) : null}
       </SheetContent>
     </Sheet>
-  )
-}
-
-function SectionHeading({ icon, title }: { icon: ReactNode; title: string }) {
-  return (
-    <h3 className="flex items-center gap-2 text-sm font-semibold">
-      <span className="text-muted-foreground [&>svg]:size-4">{icon}</span>
-      {title}
-    </h3>
   )
 }
 

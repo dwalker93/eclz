@@ -16,6 +16,7 @@ import { cn } from "@workspace/ui/lib/utils"
 import { InfoIcon, LayersIcon, UsersRoundIcon } from "lucide-react"
 
 import { CourseStatusBadge } from "@/components/courses/course-status-badge"
+import { CourseRosterSection } from "@/components/enrollments/course-roster-section"
 import type { CourseRow } from "@/hooks/courses/types"
 import {
   courseKindLabels,
@@ -102,10 +103,7 @@ export function CourseDetailSheet({
                     label="Batch label"
                     value={course.batchLabel ?? "—"}
                   />
-                  <ProfileField
-                    label="Term"
-                    value={course.term?.name ?? "—"}
-                  />
+                  <ProfileField label="Term" value={course.term?.name ?? "—"} />
                   <ProfileField
                     label="Delivery"
                     value={deliveryModeLabels[course.deliveryMode]}
@@ -169,9 +167,7 @@ export function CourseDetailSheet({
                             {item.fullName}
                           </span>
                           <span className="text-xs text-muted-foreground">
-                            {item.isPrimary
-                              ? "Primary teacher"
-                              : "Co-teacher"}
+                            {item.isPrimary ? "Primary teacher" : "Co-teacher"}
                           </span>
                         </div>
                         <Badge variant="outline" className="rounded-full">
@@ -193,6 +189,8 @@ export function CourseDetailSheet({
                   assignment step, which comes later.
                 </p>
               </section>
+
+              <CourseRosterSection courseId={course.id} />
 
               <section className="flex flex-col gap-3">
                 <SectionHeading
@@ -223,10 +221,13 @@ export function CourseDetailSheet({
               </section>
 
               <p className="flex items-start gap-2 rounded-lg border border-dashed px-4 py-3 text-xs text-muted-foreground">
-                <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <InfoIcon
+                  className="mt-0.5 size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
                 <span>
-                  The weekly schedule, enrolled students, fee option and rates,
-                  and intakes are shown here once those steps are connected.
+                  The weekly schedule is on the Timetable page, fee options and
+                  rates on Fee Structures, and intakes on Terms &amp; Intakes.
                 </span>
               </p>
             </div>
