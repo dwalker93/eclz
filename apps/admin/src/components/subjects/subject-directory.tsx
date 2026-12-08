@@ -72,7 +72,7 @@ import { useUpdateSubject } from "@/hooks/subjects/use-update-subject"
 const subjectCoverageFilterOptions = [
   { value: "all", label: "All subjects" },
   { value: "with-courses", label: "With courses" },
-  { value: "without-courses", label: "No active course links" },
+  { value: "without-courses", label: "No non-archived course links" },
 ]
 
 const PAGE_SIZE = 8

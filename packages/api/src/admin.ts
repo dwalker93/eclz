@@ -16,6 +16,10 @@ import {
   type SubjectService,
   type LecturerService,
   type CourseService,
+  type TermService,
+  type IntakeService,
+  type FeeStructureService,
+  type ScheduleSlotService,
   type CommissionRuleService,
   type FeeExceptionService,
   type GuardianService,
@@ -36,6 +40,10 @@ import { addGradeLevelRoutes } from "./admin-grade-levels";
 import { addSubjectRoutes } from "./admin-subjects";
 import { addLecturerRoutes } from "./admin-lecturers";
 import { addCourseRoutes } from "./admin-courses";
+import { addTermRoutes } from "./admin-terms";
+import { addIntakeRoutes } from "./admin-intakes";
+import { addFeeStructureRoutes } from "./admin-fee-structures";
+import { addScheduleSlotRoutes } from "./admin-schedule-slots";
 import { addCommissionRuleRoutes } from "./admin-commission-rules";
 import { addGuardianRoutes } from "./admin-guardians";
 import { addMoneyRoutes } from "./admin-money";
@@ -61,6 +69,10 @@ export interface AdminDeps {
   subjects: SubjectService;
   lecturers: LecturerService;
   courses: CourseService;
+  terms: TermService;
+  intakes: IntakeService;
+  feeStructures: FeeStructureService;
+  scheduleSlots: ScheduleSlotService;
   students: StudentService;
   enrollment: EnrollmentService;
   attendance: AttendanceService;
@@ -79,7 +91,7 @@ const allocation = z.object({ invoiceIds: z.array(uuid).optional(), allocations:
  * Admin portal routes, mounted at /admin. Every route needs a fully signed-in staff session, then checks the permission in the branch of the
  * thing it touches (I2): the branch is read from the record, never from the request.
  */
-export function createAdminRoutes({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, session }: AdminDeps) {
+export function createAdminRoutes({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, session }: AdminDeps) {
   const app = new Hono<Env>();
   app.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "admin"));
 
@@ -189,6 +201,10 @@ export function createAdminRoutes({ db, auth, acl, payments, content, notices, r
   addSubjectRoutes(app, { subjects });
   addLecturerRoutes(app, { lecturers });
   addCourseRoutes(app, { courses });
+  addTermRoutes(app, { terms });
+  addIntakeRoutes(app, { intakes });
+  addFeeStructureRoutes(app, { feeStructures });
+  addScheduleSlotRoutes(app, { scheduleSlots });
   app.route("/exams", createExamRoutes({ db, auth, exams, session }, "admin"));
   app.route("/content", createContentRoutes({ db, auth, content, session }, "admin"));
   return app;

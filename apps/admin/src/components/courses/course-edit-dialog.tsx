@@ -32,9 +32,9 @@ import {
   type DeliveryMode,
 } from "@/lib/courses-data"
 
-const deliveryOptions = (
-  Object.keys(deliveryModeLabels) as DeliveryMode[]
-).map((value) => ({ value, label: deliveryModeLabels[value] }))
+const deliveryOptions = (Object.keys(deliveryModeLabels) as DeliveryMode[]).map(
+  (value) => ({ value, label: deliveryModeLabels[value] })
+)
 
 type CourseEditDialogProps = {
   open: boolean
@@ -55,6 +55,8 @@ export function CourseEditDialog({
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("physical")
   const [batchLabel, setBatchLabel] = useState("")
   const [status, setStatus] = useState<CourseStatus>("active")
+  // Whether the admin chose the status. Keeping the draft in step with a status that moved elsewhere is display only; it is not an edit and is not sent.
+  const [statusEdited, setStatusEdited] = useState(false)
   const [errors, setErrors] = useState<{ name?: string; capacity?: string }>({})
   const [serverError, setServerError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -69,6 +71,7 @@ export function CourseEditDialog({
     setDeliveryMode(course.deliveryMode)
     setBatchLabel(course.batchLabel ?? "")
     setStatus(course.status)
+    setStatusEdited(false)
     setErrors({})
     setServerError(null)
   }, [open, course?.id])
@@ -76,14 +79,20 @@ export function CourseEditDialog({
   // If the course's status moves while the form is open, a draft that is no longer an allowed choice goes back to the current status; other fields stay.
   useEffect(() => {
     if (!course) return
-    const allowed: CourseStatus[] = [course.status, ...nextCourseStatuses[course.status]]
-    setStatus((previous) => (allowed.includes(previous) ? previous : course.status))
+    const allowed: CourseStatus[] = [
+      course.status,
+      ...nextCourseStatuses[course.status],
+    ]
+    setStatus((previous) =>
+      allowed.includes(previous) ? previous : course.status
+    )
   }, [course?.status])
 
   if (!course) return null
-  const statusOptions = [course.status, ...nextCourseStatuses[course.status]].map(
-    (value) => ({ value, label: courseStatusLabels[value] })
-  )
+  const statusOptions = [
+    course.status,
+    ...nextCourseStatuses[course.status],
+  ].map((value) => ({ value, label: courseStatusLabels[value] }))
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -97,12 +106,18 @@ export function CourseEditDialog({
       parsed = Number(cap)
       // The enrolled count on screen is guidance only (it may be out of date); the server recounts under its lock and says if capacity is too low.
       if (!Number.isInteger(parsed) || parsed < 1)
-        next.capacity = "Capacity is a whole number of 1 or more, or leave it blank."
+        next.capacity =
+          "Capacity is a whole number of 1 or more, or leave it blank."
     }
-    const allowedStatuses: CourseStatus[] = [course.status, ...nextCourseStatuses[course.status]]
+    const allowedStatuses: CourseStatus[] = [
+      course.status,
+      ...nextCourseStatuses[course.status],
+    ]
     if (!allowedStatuses.includes(status)) {
       setStatus(course.status)
-      setServerError("The course's status changed while you were editing. Check the status and save again.")
+      setServerError(
+        "The course's status changed while you were editing. Check the status and save again."
+      )
       return
     }
     setErrors(next)
@@ -117,7 +132,7 @@ export function CourseEditDialog({
         ...(parsed !== was.capacity ? { capacity: parsed } : {}),
         ...(deliveryMode !== was.deliveryMode ? { deliveryMode } : {}),
         ...(label !== (was.batchLabel ?? null) ? { batchLabel: label } : {}),
-        ...(status !== was.status ? { status } : {}),
+        ...(statusEdited && status !== course.status ? { status } : {}),
       }
       // Nothing changed: nothing to send.
       if (Object.keys(change).length > 0) await onSave(change, course.id)
@@ -228,9 +243,10 @@ export function CourseEditDialog({
               <Select
                 items={statusOptions}
                 value={status}
-                onValueChange={(value) =>
+                onValueChange={(value) => {
+                  setStatusEdited(true)
                   setStatus((value ?? course.status) as CourseStatus)
-                }
+                }}
               >
                 <SelectTrigger id="course-status" className="w-full">
                   <SelectValue />
