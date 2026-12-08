@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -125,10 +125,16 @@ function ClassSetupLoader(props: {
   const grades = useGradeLevels()
   const terms = useTerms()
   const queries = [branches, subjects, lecturers, grades, terms]
-  const loadFailed = queries.some((q) => q.isError)
-  const loading = queries.some((q) => q.isPending)
+  // The form is held back only while a list it needs has never loaded. A refresh that failed while the list is on screen keeps the form (and its draft,
+  // and any error from a save) mounted, and says so beside it.
+  const missing = queries.some((q) => q.data === undefined)
+  const loadFailed = queries.some((q) => q.isError && q.data === undefined)
+  const refreshFailed = queries.some((q) => q.isError && q.data !== undefined)
+  const retry = () => {
+    for (const q of queries) if (q.isError) void q.refetch()
+  }
 
-  if (loadFailed || loading) {
+  if (missing) {
     return (
       <>
         {loadFailed ? (
@@ -140,14 +146,7 @@ function ClassSetupLoader(props: {
               Could not load the branches, subjects, grades, terms and teachers
               for this form.
             </span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                for (const q of queries) if (q.isError) void q.refetch()
-              }}
-            >
+            <Button type="button" variant="outline" size="sm" onClick={retry}>
               Retry
             </Button>
           </div>
@@ -175,19 +174,35 @@ function ClassSetupLoader(props: {
   const termRows = terms.data ?? []
   const startTerm = termRows.find((t) => t.isCurrent)
   return (
-    <ClassSetupForm
-      {...props}
-      branches={activeBranches.map((b) => ({ value: b.id, label: b.name }))}
-      subjects={(subjects.data ?? []).map((s) => ({
-        value: s.id,
-        label: s.name,
-      }))}
-      terms={termRows.map((t) => ({ value: t.id, label: t.name }))}
-      gradeRows={(grades.data ?? []).map((g) => ({ id: g.id, name: g.name }))}
-      lecturers={lecturers.data?.lecturers ?? []}
-      startBranchId={startBranch?.id ?? ""}
-      startTermId={startTerm?.id ?? ""}
-    />
+    <>
+      {refreshFailed ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive"
+        >
+          <span>
+            Could not refresh the lists for this form. What is shown may be out
+            of date; your entries are kept.
+          </span>
+          <Button type="button" variant="outline" size="sm" onClick={retry}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
+      <ClassSetupForm
+        {...props}
+        branches={activeBranches.map((b) => ({ value: b.id, label: b.name }))}
+        subjects={(subjects.data ?? []).map((s) => ({
+          value: s.id,
+          label: s.name,
+        }))}
+        terms={termRows.map((t) => ({ value: t.id, label: t.name }))}
+        gradeRows={(grades.data ?? []).map((g) => ({ id: g.id, name: g.name }))}
+        lecturers={lecturers.data?.lecturers ?? []}
+        startBranchId={startBranch?.id ?? ""}
+        startTermId={startTerm?.id ?? ""}
+      />
+    </>
   )
 }
 
@@ -225,6 +240,23 @@ function ClassSetupForm({
     ),
     termId: startTermId,
   }))
+  // The grade list can arrive or change after the form opened (a refresh): rows for grades it did not have are added, and what was typed stays.
+  const gradeKey = gradeRows.map((g) => g.id).join(",")
+  useEffect(() => {
+    setForm((prev) => {
+      const have = new Set(prev.grades.map((g) => g.gradeLevelId))
+      const added = gradeRows.filter((g) => !have.has(g.id))
+      if (added.length === 0) return prev
+      return {
+        ...prev,
+        grades: [
+          ...prev.grades,
+          ...emptyClassForm(added.map((g) => g.id)).grades,
+        ],
+      }
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gradeKey])
   const [errors, setErrors] = useState<ClassFormErrors>({})
   const [serverError, setServerError] = useState<string | null>(null)
   // Names are not unique, so a double submit would make two sets of classes: the state flips too late to stop a fast second click, this does not.
@@ -234,6 +266,7 @@ function ClassSetupForm({
     key: K,
     value: ClassFormState[K]
   ) {
+    setServerError(null)
     setForm((prev) => ({ ...prev, [key]: value }))
     setErrors((prev) => (key in prev ? { ...prev, [key]: undefined } : prev))
   }
@@ -242,6 +275,7 @@ function ClassSetupForm({
     gradeLevelId: string,
     change: Partial<ClassFormState["grades"][number]>
   ) {
+    setServerError(null)
     setForm((prev) => ({
       ...prev,
       grades: prev.grades.map((g) =>
@@ -260,6 +294,7 @@ function ClassSetupForm({
     l.branches.some((b) => b.id === form.branchId)
   )
   function chooseBranch(branchId: string) {
+    setServerError(null)
     setForm((prev) => ({
       ...prev,
       branchId,
@@ -675,6 +710,7 @@ function ClassSetupForm({
               disabled={saving}
               onCheckedChange={(checked) => {
                 const on = Boolean(checked)
+                setServerError(null)
                 setForm((prev) => {
                   if (
                     !on ||
@@ -687,7 +723,9 @@ function ClassSetupForm({
                   }
                   // Start from the first chosen grade's own schedule, so nothing typed is lost.
                   const first = prev.grades.find(
-                    (g) => g.selected && (g.weekday || g.startsAt || g.endsAt)
+                    (g) =>
+                      g.selected &&
+                      (g.weekday || g.startsAt || g.endsAt || g.room)
                   )
                   return {
                     ...prev,
@@ -794,9 +832,11 @@ function ClassSetupForm({
         <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
           <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
           <span>
-            Each class&apos;s fee is its default fee and takes effect today. A
+            Each class&apos;s fee is its default fee and takes effect today (or
+            on the term&apos;s first day, if the term has already begun). A
             student of another grade who is enrolled by an override pays the
-            class&apos;s fee. Room and teacher clashes are not checked yet. More
+            class&apos;s fee. A room or teacher already booked at that time
+            refuses the setup; the grades made here may share them. More
             schedule slots and teachers are added later. The branch, subject and
             term cannot change once the classes are created.
           </span>

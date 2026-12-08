@@ -484,7 +484,76 @@ describe("students, enrolments and invoices", () => {
     eq((await post(`/admin/enrollments/${enrolId}/drop`, {}, k2)).status, 403);
     const dropped = await post(`/admin/enrollments/${enrolId}/drop`, { reason: "moved away" }, k1);
     eq([dropped.status, dropped.json.enrollment.status], [200, "dropped"]);
-    eq((await post(`/admin/enrollments/${enrolId}/drop`, {}, k1)).status, 400);
+    eq((await post(`/admin/enrollments/${enrolId}/drop`, { reason: "again" }, k1)).status, 400);
+  });
+
+  test("student grade route: needs students.update in the student's branch, strict body, the history is read back", async () => {
+    const g = (await q(`SELECT id FROM grade_level ORDER BY ordinal LIMIT 2`)) as { id: string }[];
+    const a = await newUser();
+    await acl.assignRole({ userId: a, roleName: "student_counselor", branchId: b1, actor: root });
+    const other = await newUser();
+    await acl.assignRole({ userId: other, roleName: "student_counselor", branchId: b2, actor: root });
+    const [ka, ko] = [await staffCookie(a), await staffCookie(other)];
+    const sid = (await post("/admin/students", body({ fullName: "Grade Route" }), ka)).json.student.id as string;
+    eq((await post(`/admin/students/${sid}/grade`, { gradeLevelId: g[0]!.id }, ko)).status, 403);
+    eq((await post(`/admin/students/${sid}/grade`, { gradeLevelId: "nope" }, ka)).status, 400);
+    eq((await post(`/admin/students/${sid}/grade`, { gradeLevelId: g[0]!.id, extra: 1 }, ka)).status, 400);
+    const ok = await post(`/admin/students/${sid}/grade`, { gradeLevelId: g[0]!.id }, ka);
+    eq([ok.status, ok.json.level.gradeLevelId], [200, g[0]!.id]);
+    const same = await post(`/admin/students/${sid}/grade`, { gradeLevelId: g[0]!.id }, ka);
+    eq([same.status, same.json.error.code], [400, "invalid_input"]);
+    const detail = await get(`/admin/students/${sid}`, ka);
+    eq([detail.json.levels.length, detail.json.levels[0].gradeLevelId, detail.json.branches[0].name.length > 0], [1, g[0]!.id, true]);
+  });
+
+  test("enrolment routes: list by branch scope, the student must be visible, grade override with a reason, drop needs a reason, strict bodies", async () => {
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Enrol Route Subject')`);
+    const g = (await q(`SELECT id FROM grade_level ORDER BY ordinal LIMIT 2`)) as { id: string }[];
+    const cls = await id(`INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, 'Enrol route class', 'class', 'active')`, [subj, b1]);
+    await q(`INSERT INTO course_grade_level (course_id, grade_level_id) VALUES ($1, $2)`, [cls, g[0]!.id]);
+    const a = await newUser();
+    await acl.assignRole({ userId: a, roleName: "student_counselor", branchId: b1, actor: root });
+    const other = await newUser();
+    await acl.assignRole({ userId: other, roleName: "student_counselor", branchId: b2, actor: root });
+    const [ka, ko] = [await staffCookie(a), await staffCookie(other)];
+    const stu = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('ENR-R1', 'Enrol Route', '2014-01-01')`);
+    await q(`INSERT INTO student_level (student_id, grade_level_id, from_date) VALUES ($1, $2, '2020-01-01')`, [stu, g[1]!.id]);
+    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary, joined_on) VALUES ($1, $2, true, '2020-01-01')`, [stu, b1]);
+
+    eq((await get("/admin/enrollments", "sms_session=bogus")).status, 401);
+    eq((await get(`/admin/enrollments?studentId=${stu}`, ka)).json.enrollments, []);
+    eq((await get("/admin/enrollments", ka)).status, 400);
+    eq((await get("/admin/enrollments?studentId=nope", ka)).status, 400);
+
+    // the student is in branch 1 only: a counsellor of branch 2 may not enrol them anywhere, even where they may enrol
+    const cls2 = await id(`INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, 'Enrol route class 2', 'class', 'active')`, [subj, b2]);
+    const unseen = await post("/admin/enrollments", { studentId: stu, courseId: cls2 }, ko);
+    eq([unseen.status, unseen.json.error.code], [403, "forbidden"]);
+
+    const wrong = await post("/admin/enrollments", { studentId: stu, courseId: cls }, ka);
+    eq([wrong.status, wrong.json.error.code], [422, "grade_not_allowed"]);
+    eq((await post("/admin/enrollments", { studentId: stu, courseId: cls, gradeOverride: { reason: "  " } }, ka)).status, 400);
+    eq((await post("/admin/enrollments", { studentId: stu, courseId: cls, gradeOverride: { reason: "ok", by: "x" } }, ka)).status, 400);
+    eq((await post("/admin/enrollments", { studentId: stu, courseId: cls, extra: 1 }, ka)).status, 400);
+    const ok = await post("/admin/enrollments", { studentId: stu, courseId: cls, gradeOverride: { reason: "Gifted student" } }, ka);
+    eq(ok.status, 201);
+    const audit = (await q(`SELECT actor_user_id, reason FROM audit_log WHERE action = 'enrollment.grade_override' AND entity_id = $1`, [stu])) as { actor_user_id: string; reason: string }[];
+    eq([audit.length, audit[0]!.actor_user_id, audit[0]!.reason], [1, a, "Gifted student"]);
+
+    const mine = await get(`/admin/enrollments?studentId=${stu}`, ka);
+    eq([mine.status, mine.json.enrollments.length, mine.json.enrollments[0].course.id, mine.json.enrollments[0].status], [200, 1, cls, "active"]);
+    eq((await get(`/admin/enrollments?studentId=${stu}`, ko)).json.enrollments, []);
+    eq((await get(`/admin/enrollments?courseId=${cls}`, ka)).json.enrollments.length, 1);
+    eq((await get(`/admin/enrollments?courseId=${cls}`, ko)).json.enrollments, []);
+
+    const enrolId = mine.json.enrollments[0].id as string;
+    eq((await post(`/admin/enrollments/${enrolId}/drop`, {}, ka)).status, 400);
+    eq((await post(`/admin/enrollments/${enrolId}/drop`, { reason: "   " }, ka)).status, 400);
+    eq((await post(`/admin/enrollments/${enrolId}/drop`, { reason: "x", extra: 1 }, ka)).status, 400);
+    eq((await post(`/admin/enrollments/${enrolId}/drop`, { reason: "moved" }, ko)).status, 403);
+    const dropped = await post(`/admin/enrollments/${enrolId}/drop`, { reason: "moved" }, ka);
+    eq([dropped.status, dropped.json.enrollment.status], [200, "dropped"]);
+    eq((await get(`/admin/enrollments?studentId=${stu}`, ka)).json.enrollments[0].endReason, "dropped");
   });
 });
 

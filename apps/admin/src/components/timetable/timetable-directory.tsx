@@ -218,7 +218,7 @@ export function TimetableDirectory() {
             icon={<CalendarDaysIcon aria-hidden="true" />}
             value={upcomingQuery.data?.length ?? 0}
             label="Upcoming sessions"
-            hint="From today, up to 200"
+            hint="From today, 200 at a time"
           />
         </div>
 
@@ -426,9 +426,15 @@ export function TimetableDirectory() {
             </div>
           </CardHeader>
 
+          {slotsQuery.isError && slotsQuery.data ? (
+            <RefreshNotice
+              what="the weekly schedule"
+              onRetry={() => void slotsQuery.refetch()}
+            />
+          ) : null}
           {slotsQuery.isLoading ? (
             <TimetableSkeleton view={view} />
-          ) : slotsQuery.isError ? (
+          ) : slotsQuery.isError && !slotsQuery.data ? (
             <LoadError
               what="the weekly schedule"
               onRetry={() => void slotsQuery.refetch()}
@@ -506,9 +512,15 @@ export function TimetableDirectory() {
             </div>
           </CardHeader>
 
+          {sessionsQuery.isError && sessionsQuery.data ? (
+            <RefreshNotice
+              what="the sessions"
+              onRetry={() => void sessionsQuery.refetch()}
+            />
+          ) : null}
           {sessionsQuery.isLoading ? (
             <SessionSkeleton />
-          ) : sessionsQuery.isError ? (
+          ) : sessionsQuery.isError && !sessionsQuery.data ? (
             <LoadError
               what="the sessions"
               onRetry={() => void sessionsQuery.refetch()}
@@ -541,12 +553,27 @@ export function TimetableDirectory() {
             />
           )}
 
+          {sessionsQuery.hasNextPage ? (
+            <div className="flex justify-center border-t px-4 py-3">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={sessionsQuery.isFetchingNextPage}
+                onClick={() => void sessionsQuery.fetchNextPage()}
+              >
+                {sessionsQuery.isFetchingNextPage
+                  ? "Loading…"
+                  : "Show more sessions"}
+              </Button>
+            </div>
+          ) : null}
+
           <div className="flex items-start gap-2 border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
             <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>
               Weekly slots show when a class normally meets; sessions are the
-              actual dated occurrences, made and marked in attendance. The list
-              shows at most 200 sessions.
+              actual dated occurrences, made and marked in attendance. Sessions
+              load 200 at a time.
             </span>
           </div>
         </Card>
@@ -937,5 +964,26 @@ function SummaryCard({
         <span className="text-xs text-muted-foreground">{hint}</span>
       </div>
     </Card>
+  )
+}
+
+/** A refresh failed while earlier results are on screen: they stay, and this says so. */
+function RefreshNotice({
+  what,
+  onRetry,
+}: {
+  what: string
+  onRetry: () => void
+}) {
+  return (
+    <div
+      role="alert"
+      className="flex items-center justify-between gap-3 border-b px-4 py-2 text-sm text-destructive sm:px-6"
+    >
+      <p>Could not refresh {what}. What is shown may be out of date.</p>
+      <Button variant="outline" size="sm" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
   )
 }

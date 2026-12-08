@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query"
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 
 import { api } from "@/lib/api-client"
 import { timetableKeys } from "./keys"
@@ -15,14 +15,30 @@ export function useScheduleSlots() {
   })
 }
 
-/** `GET /admin/schedule-slots/sessions`: dated sessions, up to 200: from today (soonest first) or before today (latest first). */
+/** Rows in one page of `GET /admin/schedule-slots/sessions` (the server's page size). */
+export const SESSIONS_PAGE = 200
+
+/**
+ * `GET /admin/schedule-slots/sessions`: dated sessions, 200 a page: from today (soonest first) or before today (latest first). `data` is every page
+ * loaded so far, in order; `fetchNextPage` continues after the last row.
+ */
 export function useScheduleSessions(scope: "upcoming" | "past") {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: timetableKeys.sessions(scope),
-    queryFn: ({ signal }) =>
-      api<{ sessions: SessionRow[] }>(
-        `/admin/schedule-slots/sessions?scope=${scope}`,
+    initialPageParam: null as SessionRow | null,
+    queryFn: ({ signal, pageParam }) => {
+      const after = pageParam
+        ? `&afterDate=${pageParam.sessionDate}&afterTime=${encodeURIComponent(pageParam.startsAt)}&afterId=${pageParam.id}`
+        : ""
+      return api<{ sessions: SessionRow[] }>(
+        `/admin/schedule-slots/sessions?scope=${scope}${after}`,
         { signal }
-      ).then((r) => r.sessions),
+      ).then((r) => r.sessions)
+    },
+    getNextPageParam: (last) =>
+      last.length >= SESSIONS_PAGE
+        ? (last[last.length - 1] ?? null)
+        : undefined,
+    select: (d) => d.pages.flat(),
   })
 }

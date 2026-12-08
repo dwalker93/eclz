@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import type { ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
@@ -117,7 +117,10 @@ const statusFilterOptions = [
     label: statusLabels[value],
   })),
 ]
-const billingFilterOptions = [allOption("All billing types"), ...billingTypeOptions]
+const billingFilterOptions = [
+  allOption("All billing types"),
+  ...billingTypeOptions,
+]
 
 export function FeeStructureDirectory() {
   const structures = useFeeStructures()
@@ -150,12 +153,47 @@ export function FeeStructureDirectory() {
     planId: string | null
   } | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  // Every plan switch that is on its way, by plan, from the click to the answer: two different plans can be switched at once, one plan only once.
+  const [pendingPlans, setPendingPlans] = useState<ReadonlySet<string>>(
+    new Set()
+  )
+  const pendingPlanRef = useRef(new Set<string>())
 
   const rows = structures.data ?? []
-  const today = todayColombo()
+  // One date for the filters, the counts and the views. It moves on at midnight even when nothing else changes.
+  const [today, setToday] = useState(() => todayColombo())
+  useEffect(() => {
+    const timer = window.setInterval(() => setToday(todayColombo()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
   const selected = rows.find((row) => row.id === selectedId) ?? null
   const editing = rows.find((row) => row.id === editingId) ?? null
   const refreshing = structures.isFetching
+
+  // A refresh can remove the row being edited. The form then closes (its draft would otherwise turn into a new fee), and the person is told.
+  useEffect(() => {
+    if (
+      formOpen &&
+      editingId &&
+      !structures.isFetching &&
+      !rows.some((r) => r.id === editingId)
+    ) {
+      setFormOpen(false)
+      setEditingId(null)
+      setNotice("The fee structure you were editing is no longer available.")
+    }
+    const dialog = planDialog
+    if (
+      dialog?.planId &&
+      !structures.isFetching &&
+      !rows
+        .find((r) => r.id === dialog.structureId)
+        ?.installmentOptions.some((p) => p.id === dialog.planId)
+    ) {
+      setPlanDialog(null)
+      setNotice("The installment plan you were editing is no longer available.")
+    }
+  }, [rows, formOpen, editingId, planDialog, structures.isFetching])
 
   const branchOptions = useMemo(
     () => [
@@ -190,13 +228,13 @@ export function FeeStructureDirectory() {
           label: c.name,
           branchName: c.branch.name,
           grades: c.grades.map((g) => ({ id: g.id, name: g.name })),
+          isProgram: c.kind === "program",
           intakes: (intakes.data ?? [])
             .filter((i) => i.program.id === c.id)
             .map((i) => ({ id: i.id, name: i.name })),
           defaultName:
-            rows.find(
-              (r) => r.course.id === c.id && r.isDefault && r.isActive
-            )?.name ?? null,
+            rows.find((r) => r.course.id === c.id && r.isDefault && r.isActive)
+              ?.name ?? null,
         }))
         .sort((a, b) => a.label.localeCompare(b.label)),
     [courses.data, intakes.data, rows]
@@ -212,7 +250,7 @@ export function FeeStructureDirectory() {
     effectiveOn !== ""
 
   const filtered = useMemo(() => {
-    const day = todayColombo()
+    const day = today
     return rows.filter((structure) => {
       if (branchFilter !== "all" && structure.branch.id !== branchFilter) {
         return false
@@ -246,19 +284,29 @@ export function FeeStructureDirectory() {
         structure.course.grades.map((g) => g.name).join(" "),
       ].some((value) => value.toLowerCase().includes(query))
     })
-  }, [rows, branchFilter, courseFilter, billingFilter, statusFilter, effectiveOn, query])
+  }, [
+    rows,
+    today,
+    branchFilter,
+    courseFilter,
+    billingFilter,
+    statusFilter,
+    effectiveOn,
+    query,
+  ])
 
   const usage = useMemo(() => {
-    const day = todayColombo()
+    const day = today
     return {
       total: rows.length,
       recurring: rows.filter((r) => r.billingType === "recurring").length,
       packages: rows.filter((r) => r.billingType === "one_time_package").length,
       active: rows.filter((r) => structureStatus(r, day) === "active").length,
-      scheduled: rows.filter((r) => structureStatus(r, day) === "scheduled").length,
+      scheduled: rows.filter((r) => structureStatus(r, day) === "scheduled")
+        .length,
       branches: new Set(rows.map((r) => r.branch.id)).size,
     }
-  }, [rows])
+  }, [rows, today])
   const rateAsOf = effectiveOn || today
 
   function errorText(error: unknown, fallback: string) {
@@ -290,8 +338,14 @@ export function FeeStructureDirectory() {
   }
 
   async function handleSave(input: FeeStructureInput | FeeStructureEdit) {
+    // An edit whose structure is gone must never fall through to "create".
+    if (editingId && !editing)
+      throw new Error("This fee structure is no longer available.")
     if (editing) {
-      const saved = await updateFee.mutateAsync({ id: editing.id, ...(input as FeeStructureEdit) })
+      const saved = await updateFee.mutateAsync({
+        id: editing.id,
+        ...(input as FeeStructureEdit),
+      })
       setNotice(`“${saved.name}” updated.`)
     } else {
       const saved = await createFee.mutateAsync(input as FeeStructureInput)
@@ -302,7 +356,10 @@ export function FeeStructureDirectory() {
 
   async function handleAddRate(input: RateInput) {
     if (!rateFor) return
-    const saved = await addRate.mutateAsync({ feeStructureId: rateFor, ...input })
+    const saved = await addRate.mutateAsync({
+      feeStructureId: rateFor,
+      ...input,
+    })
     setNotice(`New rate added to “${saved.name}”.`)
     setRateFor(null)
   }
@@ -322,19 +379,34 @@ export function FeeStructureDirectory() {
     const current = rows
       .find((r) => r.id === planDialog.structureId)
       ?.installmentOptions.find((p) => p.id === planDialog.planId)
+    // An edit whose plan is gone must never fall through to "add".
+    if (planDialog.planId && !current)
+      throw new Error("This installment plan is no longer available.")
     const saved = current
-      ? await updatePlan.mutateAsync({ id: current.id, ...(input as InstallmentEdit) })
-      : await addPlan.mutateAsync({ feeStructureId: planDialog.structureId, ...(input as InstallmentInput) })
+      ? await updatePlan.mutateAsync({
+          id: current.id,
+          ...(input as InstallmentEdit),
+        })
+      : await addPlan.mutateAsync({
+          feeStructureId: planDialog.structureId,
+          ...(input as InstallmentInput),
+        })
     setNotice(`Installment plans of “${saved.name}” saved.`)
     setPlanDialog(null)
   }
 
   async function togglePlan(plan: InstallmentOptionRow) {
+    if (pendingPlanRef.current.has(plan.id)) return
+    pendingPlanRef.current.add(plan.id)
+    setPendingPlans(new Set(pendingPlanRef.current))
     try {
       await updatePlan.mutateAsync({ id: plan.id, isActive: !plan.isActive })
       setNotice(`“${plan.name}” switched ${plan.isActive ? "off" : "on"}.`)
     } catch (error) {
       setNotice(errorText(error, "Could not change the installment plan."))
+    } finally {
+      pendingPlanRef.current.delete(plan.id)
+      setPendingPlans(new Set(pendingPlanRef.current))
     }
   }
 
@@ -560,10 +632,8 @@ export function FeeStructureDirectory() {
               </CardTitle>
               <CardDescription>
                 {filtered.length} of {rows.length}{" "}
-                {rows.length === 1
-                  ? "structure"
-                  : "structures"}{" "}
-                match the current filters.
+                {rows.length === 1 ? "structure" : "structures"} match the
+                current filters.
               </CardDescription>
             </div>
             <Button
@@ -584,11 +654,17 @@ export function FeeStructureDirectory() {
             <FeeStructureSkeleton />
           ) : structures.isError ? (
             <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
-              <p className="text-sm font-medium">Could not load the fee structures</p>
+              <p className="text-sm font-medium">
+                Could not load the fee structures
+              </p>
               <p className="max-w-md text-sm text-muted-foreground">
                 {errorText(structures.error, "Something went wrong.")}
               </p>
-              <Button variant="outline" size="sm" onClick={() => void structures.refetch()}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void structures.refetch()}
+              >
                 Try again
               </Button>
             </div>
@@ -666,7 +742,7 @@ export function FeeStructureDirectory() {
           setPlanDialog({ structureId: structure.id, planId: plan.id })
         }
         onTogglePlan={(plan) => void togglePlan(plan)}
-        busyPlanId={updatePlan.isPending ? updatePlan.variables?.id : null}
+        busyPlanIds={pendingPlans}
       />
 
       <FeeStructureFormDialog
@@ -674,7 +750,19 @@ export function FeeStructureDirectory() {
         onOpenChange={setFormOpen}
         structure={editing}
         courses={formCourses}
-        coursesLoading={courses.isPending || intakes.isPending}
+        coursesLoading={courses.isPending}
+        coursesError={
+          courses.isError ? errorText(courses.error, "Try again.") : null
+        }
+        onRetryCourses={() => void courses.refetch()}
+        intakesStatus={
+          intakes.isError && !intakes.data
+            ? "failed"
+            : intakes.isPending
+              ? "loading"
+              : "ready"
+        }
+        onRetryIntakes={() => void intakes.refetch()}
         onSave={handleSave}
       />
 
@@ -709,7 +797,8 @@ export function FeeStructureDirectory() {
         plan={
           rows
             .find((r) => r.id === planDialog?.structureId)
-            ?.installmentOptions.find((p) => p.id === planDialog?.planId) ?? null
+            ?.installmentOptions.find((p) => p.id === planDialog?.planId) ??
+          null
         }
         onSave={handleSavePlan}
       />

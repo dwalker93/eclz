@@ -74,16 +74,25 @@ export function filterSessions(
   f: SlotFilters
 ): SessionRow[] {
   const q = f.query.trim().toLowerCase()
-  const filtered = (
-    ["branch", "course", "grade", "teacher", "delivery"] as const
-  ).some((k) => f[k] !== "all")
+  // Branch, course, grade and teacher live on the slots, so a session is matched through the courses of the slots. Delivery is on the session itself and
+  // is read from it, so a course with no weekly slot is still filtered by it correctly.
+  const throughSlots = (["branch", "course", "grade", "teacher"] as const).some(
+    (k) => f[k] !== "all"
+  )
   const allowed = new Set(
     slots
-      .filter((s) => courseMatches(s.course, s.branch.id, { ...f, query: "" }))
+      .filter((s) =>
+        courseMatches(s.course, s.branch.id, {
+          ...f,
+          query: "",
+          delivery: "all",
+        })
+      )
       .map((s) => s.course.id)
   )
   return sessions.filter((s) => {
-    if (filtered && !allowed.has(s.courseId)) return false
+    if (throughSlots && !allowed.has(s.courseId)) return false
+    if (f.delivery !== "all" && s.deliveryMode !== f.delivery) return false
     if (!q) return true
     return [s.courseName, s.topic ?? ""].some((v) =>
       v.toLowerCase().includes(q)

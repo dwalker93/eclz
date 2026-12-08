@@ -341,10 +341,13 @@ export function CourseDirectory() {
             <p className="max-w-2xl text-sm text-muted-foreground">
               Course and class directory across branches, with grade, teacher,
               term context. You can create a program here with its intake,
-              default fee and teacher, or a set of classes (one per grade, each with
-              its own fee and weekly slot, with a shared teacher), and review a course and
-              change its name, capacity, delivery mode, batch label and status.
-              More schedule slots and teacher shares come with later steps.
+              default fee and teacher, or a set of classes (one per grade, each
+              with its own fee and weekly slot, with a shared teacher), and
+              review a course and change its name, capacity, delivery mode,
+              batch label and status. More schedule slots and teacher shares
+              come with later steps. Creating a program or classes needs
+              permission to manage courses and fees in the branch you choose;
+              without it the server refuses the form.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">

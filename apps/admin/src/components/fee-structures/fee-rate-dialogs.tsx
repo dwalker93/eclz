@@ -213,6 +213,7 @@ function AddRateForm({
               onChange={(event) => set("amount", event.target.value)}
               disabled={saving}
               aria-invalid={errors.amount ? true : undefined}
+              aria-describedby={errors.amount ? "rate-amount-error" : undefined}
             />
           </Field>
           <Field
@@ -274,7 +275,7 @@ export function EndRateDialog({
       title={scheduled ? "Remove scheduled rate" : "End rate"}
       description={
         scheduled
-          ? "This rate has not started, so nothing was billed with it. It is removed, and the rate it was due to replace continues."
+          ? "This rate has not started, so nothing was billed with it. It is removed. If it was added over an earlier rate, that rate's end date is restored."
           : "Choose the first day the rate no longer applies. Students with no other rate for their grade will fail to bill from then, so add the next rate first."
       }
     >
@@ -429,6 +430,8 @@ function PlanForm({
   onSave: (input: InstallmentInput | InstallmentEdit) => Promise<void>
 }) {
   const [form, setForm] = useState<PlanFormState>(() => planFormFrom(plan))
+  // The plan as it was when the form opened: an edit is compared with what the person saw, not with a refreshed copy (an untouched name is never sent).
+  const [opened] = useState(plan)
   const [errors, setErrors] = useState<PlanFormErrors>({})
   const { saving, serverError, run } = useSaver()
 
@@ -441,7 +444,7 @@ function PlanForm({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const parsed = plan ? parsePlanEdit(form, plan) : parsePlanForm(form)
+    const parsed = opened ? parsePlanEdit(form, opened) : parsePlanForm(form)
     if (!parsed.ok) {
       setErrors(parsed.errors)
       return
@@ -452,7 +455,10 @@ function PlanForm({
     }
     setErrors({})
     onSaving(true)
-    await run(() => onSave(parsed.input), "Could not save the installment plan.")
+    await run(
+      () => onSave(parsed.input),
+      "Could not save the installment plan."
+    )
     onSaving(false)
   }
 

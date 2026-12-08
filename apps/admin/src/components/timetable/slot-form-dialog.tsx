@@ -87,6 +87,9 @@ function SlotForm({
 }: SlotFormDialogProps & { onSaving: (saving: boolean) => void }) {
   const isEdit = slot !== null
   const [form, setForm] = useState<SlotFormState>(() => slotFormFrom(slot))
+  // The slot as it was when the form opened. A refresh may bring newer times or room; an edit compares against what the person saw, so a field they
+  // did not touch is never sent and cannot overwrite someone else's change.
+  const [opened] = useState(slot)
   const [errors, setErrors] = useState<SlotFormErrors>({})
   const [saving, setSaving] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
@@ -125,7 +128,7 @@ function SlotForm({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (inFlight.current) return
-    const editParsed = isEdit ? parseSlotEdit(form, slot) : null
+    const editParsed = isEdit ? parseSlotEdit(form, opened!) : null
     const createParsed = isEdit ? null : parseSlotForm(form, true)
     const failed =
       editParsed && !editParsed.ok

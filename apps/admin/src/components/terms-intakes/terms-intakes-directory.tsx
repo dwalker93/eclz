@@ -61,11 +61,7 @@ import {
 } from "@/components/terms-intakes/intake-form-dialog"
 import { TermFormDialog } from "@/components/terms-intakes/term-form-dialog"
 import { useCourses } from "@/hooks/courses/use-courses"
-import type {
-  IntakeEdit,
-  IntakeInput,
-  IntakeRow,
-} from "@/hooks/intakes/types"
+import type { IntakeEdit, IntakeInput, IntakeRow } from "@/hooks/intakes/types"
 import { useCreateIntake } from "@/hooks/intakes/use-create-intake"
 import { useIntakes } from "@/hooks/intakes/use-intakes"
 import { useUpdateIntake } from "@/hooks/intakes/use-update-intake"
@@ -432,9 +428,19 @@ export function TermsIntakesDirectory() {
                 </TableRow>
               </TableHeader>
               <TableBody>
+                {terms.isError && terms.data ? (
+                  <TableRow>
+                    <TableCell colSpan={6}>
+                      <RefreshNotice
+                        what="terms"
+                        onRetry={() => void terms.refetch()}
+                      />
+                    </TableCell>
+                  </TableRow>
+                ) : null}
                 {terms.isPending ? (
                   <TableSkeleton columns={6} />
-                ) : terms.isError ? (
+                ) : terms.isError && !terms.data ? (
                   <TableRow>
                     <TableCell colSpan={6} className="h-64 text-center">
                       <LoadError
@@ -528,7 +534,9 @@ export function TermsIntakesDirectory() {
                               </DropdownMenuItem>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
-                                disabled={term.isCurrent || updateTerm.isPending}
+                                disabled={
+                                  term.isCurrent || updateTerm.isPending
+                                }
                                 onClick={() => void makeCurrent(term)}
                               >
                                 <BadgeCheckIcon aria-hidden="true" />
@@ -685,9 +693,19 @@ export function TermsIntakesDirectory() {
                 </TableRow>
               </TableHeader>
               <TableBody>
+                {intakes.isError && intakes.data ? (
+                  <TableRow>
+                    <TableCell colSpan={7}>
+                      <RefreshNotice
+                        what="intakes"
+                        onRetry={() => void intakes.refetch()}
+                      />
+                    </TableCell>
+                  </TableRow>
+                ) : null}
                 {intakes.isPending ? (
                   <TableSkeleton columns={7} />
-                ) : intakes.isError ? (
+                ) : intakes.isError && !intakes.data ? (
                   <TableRow>
                     <TableCell colSpan={7} className="h-64 text-center">
                       <LoadError
@@ -870,6 +888,9 @@ export function TermsIntakesDirectory() {
         onOpenChange={setIntakeFormOpen}
         intake={editingIntake}
         programs={programOptions}
+        programsPending={courses.isPending}
+        programsError={courses.isError && !courses.data}
+        onRetryPrograms={() => void courses.refetch()}
         onSave={saveIntake}
       />
     </main>
@@ -1009,6 +1030,27 @@ function LoadError({ what, onRetry }: { what: string; onRetry: () => void }) {
   return (
     <div role="alert" className="flex flex-col items-center gap-3">
       <p className="text-sm font-medium">Could not load the {what}</p>
+      <Button variant="outline" size="sm" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  )
+}
+
+/** A refresh failed while earlier rows are on screen: they stay, and this says so. */
+function RefreshNotice({
+  what,
+  onRetry,
+}: {
+  what: string
+  onRetry: () => void
+}) {
+  return (
+    <div
+      role="alert"
+      className="flex items-center justify-between gap-3 text-sm text-destructive"
+    >
+      <p>Could not refresh the {what}. What is shown may be out of date.</p>
       <Button variant="outline" size="sm" onClick={onRetry}>
         Try again
       </Button>

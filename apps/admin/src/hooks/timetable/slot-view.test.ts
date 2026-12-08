@@ -155,6 +155,18 @@ describe("filterSessions", () => {
       )
     ).toEqual(["b"])
   })
+  test("delivery is read from the session, so a course without a slot is still found", () => {
+    const mixed = [
+      { ...session("a", "c-1"), deliveryMode: "online" as const },
+      { ...session("b", "c-no-slot"), deliveryMode: "online" as const },
+      { ...session("c", "c-2"), deliveryMode: "physical" as const },
+    ]
+    expect(
+      filterSessions(mixed, slots, { ...NO_FILTERS, delivery: "online" }).map(
+        (s) => s.id
+      )
+    ).toEqual(["a", "b"])
+  })
   test("search looks at course name and topic", () => {
     expect(
       filterSessions(sessions, slots, { ...NO_FILTERS, query: "waves" }).map(

@@ -57,7 +57,7 @@ type FeeStructureDetailSheetProps = {
   onEditPlan: (structure: FeeStructureRow, plan: InstallmentOptionRow) => void
   onTogglePlan: (plan: InstallmentOptionRow) => void
   /** The id of the plan being switched on or off, so its button can wait. */
-  busyPlanId?: string | null
+  busyPlanIds?: ReadonlySet<string>
 }
 
 export function FeeStructureDetailSheet({
@@ -70,7 +70,7 @@ export function FeeStructureDetailSheet({
   onAddPlan,
   onEditPlan,
   onTogglePlan,
-  busyPlanId,
+  busyPlanIds,
 }: FeeStructureDetailSheetProps) {
   const headerRef = useRef<HTMLDivElement>(null)
   const today = todayColombo()
@@ -166,7 +166,9 @@ export function FeeStructureDetailSheet({
                       Current:{" "}
                       {(() => {
                         const rate = currentRate(structure, today)
-                        return rate ? `LKR ${formatAmount(rate.amount)}` : "No rate"
+                        return rate
+                          ? `LKR ${formatAmount(rate.amount)}`
+                          : "No rate"
                       })()}
                     </Badge>
                   }
@@ -420,7 +422,7 @@ export function FeeStructureDetailSheet({
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                disabled={busyPlanId === option.id}
+                                disabled={busyPlanIds?.has(option.id) ?? false}
                                 onClick={() => onTogglePlan(option)}
                               >
                                 {option.isActive ? "Switch off" : "Switch on"}
@@ -465,10 +467,11 @@ export function FeeStructureDetailSheet({
                   aria-hidden="true"
                 />
                 <span>
-                  A fee structure belongs to a course or class and defaults onto
-                  new enrolments. Invoices already issued are never changed by
-                  a new rate. Per-student alternatives and discounts live on the
-                  Fee Exceptions module.
+                  A fee structure belongs to a course or class. Only its default
+                  structure is given to new enrolments automatically; any other
+                  structure is used only when chosen for an enrolment. Invoices
+                  already issued are never changed by a new rate. Per-student
+                  alternatives and discounts live on the Fee Exceptions module.
                 </span>
               </div>
             </div>

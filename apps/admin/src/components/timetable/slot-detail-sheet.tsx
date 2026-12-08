@@ -145,10 +145,12 @@ export function SlotDetailSheet({
                         : "No teacher assigned"
                     }
                   />
-                  <ProfileField
-                    label="Intake"
-                    value={slot.intake ? slot.intake.name : "All intakes"}
-                  />
+                  {slot.course.kind === "program" ? (
+                    <ProfileField
+                      label="Intake"
+                      value={slot.intake ? slot.intake.name : "All intakes"}
+                    />
+                  ) : null}
                   <ProfileField
                     label="Course status"
                     value={slot.course.status}
@@ -224,7 +226,13 @@ export function SlotDetailSheet({
                 <Trash2Icon data-icon="inline-start" />
                 Delete
               </Button>
-              <Button onClick={() => onEdit(slot)}>
+              <Button
+                disabled={remove.isPending}
+                onClick={() => {
+                  if (inFlight.current) return
+                  onEdit(slot)
+                }}
+              >
                 <PencilIcon data-icon="inline-start" />
                 Edit slot
               </Button>

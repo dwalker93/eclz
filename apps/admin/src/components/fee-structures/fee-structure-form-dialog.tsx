@@ -54,6 +54,8 @@ export type FeeCourseOption = {
   branchName: string
   grades: { id: string; name: string }[]
   intakes: { id: string; name: string }[]
+  /** A program may have intakes (a class never does), so its fee scope can only be chosen once the intakes have loaded. */
+  isProgram: boolean
   /** The course's current default fee option, if it has one (only one default per course). */
   defaultName: string | null
 }
@@ -66,6 +68,12 @@ type FeeStructureFormDialogProps = {
   /** Draft or active courses: the ones that take a new fee option. */
   courses: FeeCourseOption[]
   coursesLoading?: boolean
+  /** Why the course list could not load, with a way to try again. */
+  coursesError?: string | null
+  onRetryCourses?: () => void
+  /** Intakes of programs: until they are ready, a program's fee scope cannot be chosen, so it cannot be submitted. */
+  intakesStatus?: "ready" | "loading" | "failed"
+  onRetryIntakes?: () => void
   /**
    * Saves a new structure (everything) or an edit (only what changed; never called when nothing changed). Rejects with an Error whose message is shown
    * in the dialog. On success the caller closes the dialog.
@@ -79,6 +87,10 @@ export function FeeStructureFormDialog({
   structure,
   courses,
   coursesLoading,
+  coursesError,
+  onRetryCourses,
+  intakesStatus = "ready",
+  onRetryIntakes,
   onSave,
 }: FeeStructureFormDialogProps) {
   const [saving, setSaving] = useState(false)
@@ -124,6 +136,10 @@ export function FeeStructureFormDialog({
             <CreateForm
               courses={courses}
               coursesLoading={Boolean(coursesLoading)}
+              coursesError={coursesError ?? null}
+              onRetryCourses={onRetryCourses}
+              intakesStatus={intakesStatus}
+              onRetryIntakes={onRetryIntakes}
               saving={saving}
               setSaving={setSaving}
               onCancel={() => onOpenChange(false)}
@@ -235,6 +251,10 @@ export function ServerError({ message }: { message: string | null }) {
 function CreateForm({
   courses,
   coursesLoading,
+  coursesError,
+  onRetryCourses,
+  intakesStatus,
+  onRetryIntakes,
   saving,
   setSaving,
   onCancel,
@@ -242,6 +262,10 @@ function CreateForm({
 }: {
   courses: FeeCourseOption[]
   coursesLoading: boolean
+  coursesError: string | null
+  onRetryCourses?: () => void
+  intakesStatus: "ready" | "loading" | "failed"
+  onRetryIntakes?: () => void
   saving: boolean
   setSaving: (saving: boolean) => void
   onCancel: () => void
@@ -255,6 +279,7 @@ function CreateForm({
   const inFlight = useRef(false)
   const recurring = form.billingType === "recurring"
   const course = courses.find((c) => c.id === form.courseId)
+  const intakesPending = Boolean(course?.isProgram) && intakesStatus !== "ready"
 
   function set<K extends keyof FeeFormState>(key: K, value: FeeFormState[K]) {
     setForm((previous) => ({ ...previous, [key]: value }))
@@ -280,6 +305,7 @@ function CreateForm({
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (inFlight.current) return
+    if (intakesPending) return
     const parsed = parseFeeForm(form, today)
     if (!parsed.ok) {
       setErrors(parsed.errors)
@@ -337,9 +363,25 @@ function CreateForm({
               id="fee-course"
               className="rounded-md border border-dashed px-3 py-2 text-sm text-muted-foreground"
             >
-              {coursesLoading
-                ? "Loading courses…"
-                : "No course can take a fee option yet. Create a program or classes first."}
+              {coursesError ? (
+                <>
+                  Could not load the courses: {coursesError}{" "}
+                  {onRetryCourses ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={onRetryCourses}
+                    >
+                      Retry
+                    </Button>
+                  ) : null}
+                </>
+              ) : coursesLoading ? (
+                "Loading courses…"
+              ) : (
+                "No course can take a fee option yet. Create a program or classes first."
+              )}
             </p>
           ) : (
             <SelectField
@@ -362,6 +404,27 @@ function CreateForm({
           )}
         </Field>
 
+        {intakesPending ? (
+          <p
+            role={intakesStatus === "failed" ? "alert" : "status"}
+            className="flex flex-wrap items-center gap-2 rounded-md border border-dashed px-3 py-2 text-sm text-muted-foreground"
+          >
+            {intakesStatus === "failed"
+              ? "Could not load this program's intakes, so the fee cannot be scoped yet."
+              : "Loading this program's intakes…"}
+            {intakesStatus === "failed" && onRetryIntakes ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onRetryIntakes}
+              >
+                Retry
+              </Button>
+            ) : null}
+          </p>
+        ) : null}
+
         {course && course.intakes.length > 0 ? (
           <Field
             id="fee-intake"
@@ -378,12 +441,7 @@ function CreateForm({
           </Field>
         ) : null}
 
-        <Field
-          id="fee-name"
-          label="Fee name"
-          required
-          error={errors.name}
-        >
+        <Field id="fee-name" label="Fee name" required error={errors.name}>
           <Input
             id="fee-name"
             value={form.name}
@@ -648,7 +706,7 @@ function CreateForm({
         <Button
           type="submit"
           form="fee-structure-form"
-          disabled={saving || courses.length === 0}
+          disabled={saving || courses.length === 0 || intakesPending}
         >
           {saving ? "Saving…" : "Add fee structure"}
         </Button>
@@ -696,7 +754,12 @@ function OverdueFields({
         <SelectField<OverdueAction | "">
           id="fee-overdue-action"
           value={action}
-          options={overdueActionOptions as { value: OverdueAction | ""; label: string }[]}
+          options={
+            overdueActionOptions as {
+              value: OverdueAction | ""
+              label: string
+            }[]
+          }
           disabled={disabled}
           onChange={onAction}
         />
@@ -721,6 +784,9 @@ function EditForm({
   onSave: (input: FeeStructureInput | FeeStructureEdit) => Promise<void>
 }) {
   const [form, setForm] = useState<FeeEditState>(() => feeEditFrom(structure))
+  // The structure as it was when the form opened. A refresh may bring a newer name or setting; the edit is compared with what the person saw, so a field
+  // they did not touch is never sent and cannot overwrite someone else's change.
+  const [opened] = useState(structure)
   const [errors, setErrors] = useState<FeeEditErrors>({})
   const [serverError, setServerError] = useState<string | null>(null)
   const inFlight = useRef(false)
@@ -737,7 +803,7 @@ function EditForm({
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (inFlight.current) return
-    const parsed = parseFeeEdit(form, structure)
+    const parsed = parseFeeEdit(form, opened)
     if (!parsed.ok) {
       setErrors(parsed.errors)
       return
@@ -792,6 +858,7 @@ function EditForm({
             onChange={(event) => set("name", event.target.value)}
             disabled={saving}
             aria-invalid={errors.name ? true : undefined}
+            aria-describedby={errors.name ? "fee-name-error" : undefined}
           />
         </Field>
 

@@ -14,9 +14,14 @@ export function useStudents({ search, page }: StudentListParams) {
   return useQuery({
     queryKey: studentKeys.list({ search, page }),
     queryFn: ({ signal }) => {
-      const qs = new URLSearchParams({ limit: String(STUDENT_PAGE_SIZE + 1), offset: String(page * STUDENT_PAGE_SIZE) })
+      const qs = new URLSearchParams({
+        limit: String(STUDENT_PAGE_SIZE + 1),
+        offset: String(page * STUDENT_PAGE_SIZE),
+      })
       if (search) qs.set("q", search)
-      return api<{ students: StudentRow[] }>(`/admin/students?${qs}`, { signal })
+      return api<{ students: StudentRow[] }>(`/admin/students?${qs}`, {
+        signal,
+      })
     },
     placeholderData: keepPreviousData,
   })

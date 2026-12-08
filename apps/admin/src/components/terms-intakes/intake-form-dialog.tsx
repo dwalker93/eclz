@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -29,18 +29,14 @@ import {
   type IntakeFormErrors,
   type IntakeFormState,
 } from "@/hooks/intakes/intake-form"
-import type {
-  IntakeEdit,
-  IntakeInput,
-  IntakeRow,
-} from "@/hooks/intakes/types"
+import type { IntakeEdit, IntakeInput, IntakeRow } from "@/hooks/intakes/types"
 import { intakeStatusLabels, type IntakeStatus } from "@/lib/courses-data"
 
 export type ProgramOption = { value: string; label: string }
 
-const statusOptions = (
-  Object.keys(intakeStatusLabels) as IntakeStatus[]
-).map((value) => ({ value, label: intakeStatusLabels[value] }))
+const statusOptions = (Object.keys(intakeStatusLabels) as IntakeStatus[]).map(
+  (value) => ({ value, label: intakeStatusLabels[value] })
+)
 
 type IntakeFormDialogProps = {
   open: boolean
@@ -49,6 +45,10 @@ type IntakeFormDialogProps = {
   intake?: IntakeRow | null
   /** Scheduled programs that are draft or active: the ones that take a new intake. */
   programs: ProgramOption[]
+  /** The program list is still loading, or could not be loaded (with a way to try again). An empty list means something only after it loaded. */
+  programsPending?: boolean
+  programsError?: boolean
+  onRetryPrograms?: () => void
   /**
    * Saves a new intake (everything) or an edit (only what changed; never called when nothing changed). Rejects with an Error whose message is shown
    * in the dialog. On success the caller closes the dialog.
@@ -61,6 +61,9 @@ export function IntakeFormDialog({
   onOpenChange,
   intake,
   programs,
+  programsPending = false,
+  programsError = false,
+  onRetryPrograms,
   onSave,
 }: IntakeFormDialogProps) {
   const [saving, setSaving] = useState(false)
@@ -96,6 +99,9 @@ export function IntakeFormDialog({
             key={intake?.id ?? "new"}
             intake={intake ?? null}
             programs={programs}
+            programsPending={programsPending}
+            programsError={programsError}
+            onRetryPrograms={onRetryPrograms}
             saving={saving}
             setSaving={setSaving}
             onCancel={() => onOpenChange(false)}
@@ -111,6 +117,9 @@ export function IntakeFormDialog({
 function IntakeForm({
   intake,
   programs,
+  programsPending,
+  programsError,
+  onRetryPrograms,
   saving,
   setSaving,
   onCancel,
@@ -119,15 +128,28 @@ function IntakeForm({
 }: {
   intake: IntakeRow | null
   programs: ProgramOption[]
+  programsPending: boolean
+  programsError: boolean
+  onRetryPrograms?: () => void
   saving: boolean
   setSaving: (saving: boolean) => void
   onCancel: () => void
   onClose: () => void
   onSave: (input: IntakeInput | IntakeEdit) => Promise<void>
 }) {
+  const isEditForm = intake !== null
   const [form, setForm] = useState<IntakeFormState>(() =>
     intakeFormFrom(intake, programs[0]?.value ?? "")
   )
+  // Programs can arrive after the form opened: choose the first one then, unless the person already chose.
+  const firstProgram = programs[0]?.value ?? ""
+  useEffect(() => {
+    if (!isEditForm && firstProgram) {
+      setForm((prev) =>
+        prev.courseId ? prev : { ...prev, courseId: firstProgram }
+      )
+    }
+  }, [firstProgram, isEditForm])
   const [errors, setErrors] = useState<IntakeFormErrors>({})
   const [serverError, setServerError] = useState<string | null>(null)
   // The state flips too late to stop a fast second click on a new intake (names are not unique); this does not.
@@ -215,8 +237,25 @@ function IntakeForm({
               id="intake-program"
               className="rounded-md border border-dashed px-3 py-2 text-sm text-muted-foreground"
             >
-              No program can take an intake yet. Create a scheduled program
-              first (a closed or archived program takes none).
+              {programsPending ? (
+                "Loading programs…"
+              ) : programsError ? (
+                <>
+                  Could not load the programs.{" "}
+                  {onRetryPrograms ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={onRetryPrograms}
+                    >
+                      Retry
+                    </Button>
+                  ) : null}
+                </>
+              ) : (
+                "No program can take an intake yet. Create a scheduled program first (a closed or archived program takes none)."
+              )}
             </p>
           ) : (
             <>

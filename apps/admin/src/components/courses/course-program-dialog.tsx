@@ -42,13 +42,13 @@ import {
   type LearningMode,
 } from "@/lib/courses-data"
 
-const deliveryOptions = (
-  Object.keys(deliveryModeLabels) as DeliveryMode[]
-).map((value) => ({ value, label: deliveryModeLabels[value] }))
+const deliveryOptions = (Object.keys(deliveryModeLabels) as DeliveryMode[]).map(
+  (value) => ({ value, label: deliveryModeLabels[value] })
+)
 
-const learningOptions = (
-  Object.keys(learningModeLabels) as LearningMode[]
-).map((value) => ({ value, label: learningModeLabels[value] }))
+const learningOptions = (Object.keys(learningModeLabels) as LearningMode[]).map(
+  (value) => ({ value, label: learningModeLabels[value] })
+)
 
 const statusOptions = [
   { value: "draft", label: "Draft" },
@@ -128,9 +128,11 @@ function ProgramForm({
   const activeBranches = (branches.data ?? []).filter((b) => b.isActive)
   const subjectRows = subjects.data ?? []
   const lecturerRows = lecturers.data?.lecturers ?? []
-  const loading =
-    branches.isPending || subjects.isPending || lecturers.isPending
-  const loadFailed = branches.isError || subjects.isError || lecturers.isError
+  // Options that have never loaded hide the fields and block Create. A refresh that failed while options are on screen keeps the draft usable.
+  const lists = [branches, subjects, lecturers]
+  const loading = lists.some((q) => q.isPending)
+  const loadFailed = lists.some((q) => q.isError && q.data === undefined)
+  const refreshFailed = lists.some((q) => q.isError && q.data !== undefined)
 
   // Start on the default branch (or the only one) once the list is here, unless the person already chose.
   const startBranchId =
@@ -149,6 +151,7 @@ function ProgramForm({
     key: K,
     value: ProgramFormState[K]
   ) {
+    setServerError(null)
     setForm((prev) => ({ ...prev, [key]: value }))
     setErrors((prev) => (prev[key] ? { ...prev, [key]: undefined } : prev))
   }
@@ -158,6 +161,7 @@ function ProgramForm({
     l.branches.some((b) => b.id === form.branchId)
   )
   function chooseBranch(branchId: string) {
+    setServerError(null)
     setForm((prev) => ({
       ...prev,
       branchId,
@@ -248,9 +252,29 @@ function ProgramForm({
           </p>
         ) : (
           <>
+            {refreshFailed ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive"
+              >
+                <span>
+                  Could not refresh the branches, subjects and teachers. What is
+                  shown may be out of date; your entries are kept.
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={retry}
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : null}
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="program-name">Program name</Label>
               <Input
+                disabled={saving}
                 id="program-name"
                 value={form.name}
                 onChange={(event) => set("name", event.target.value)}
@@ -264,6 +288,7 @@ function ProgramForm({
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="program-branch">Branch</Label>
                 <Select
+                  disabled={saving}
                   items={branchOptions}
                   value={form.branchId || null}
                   onValueChange={(value) => chooseBranch(value ?? "")}
@@ -288,6 +313,7 @@ function ProgramForm({
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="program-subject">Subject</Label>
                 <Select
+                  disabled={saving}
                   items={subjectOptions}
                   value={form.subjectId || null}
                   onValueChange={(value) => set("subjectId", value ?? "")}
@@ -315,6 +341,7 @@ function ProgramForm({
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="program-learning">Learning mode</Label>
                 <Select
+                  disabled={saving}
                   items={learningOptions}
                   value={form.learningMode}
                   onValueChange={(value) =>
@@ -341,6 +368,7 @@ function ProgramForm({
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="program-delivery">Delivery mode</Label>
                 <Select
+                  disabled={saving}
                   items={deliveryOptions}
                   value={form.deliveryMode}
                   onValueChange={(value) =>
@@ -365,6 +393,7 @@ function ProgramForm({
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="program-capacity">Capacity</Label>
                 <Input
+                  disabled={saving}
                   id="program-capacity"
                   inputMode="numeric"
                   value={form.capacity}
@@ -383,6 +412,7 @@ function ProgramForm({
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="program-status">Status</Label>
                 <Select
+                  disabled={saving}
                   items={statusOptions}
                   value={form.status}
                   onValueChange={(value) =>
@@ -412,6 +442,7 @@ function ProgramForm({
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="program-intake-name">Intake name</Label>
                   <Input
+                    disabled={saving}
                     id="program-intake-name"
                     value={form.intakeName}
                     onChange={(event) => set("intakeName", event.target.value)}
@@ -424,6 +455,7 @@ function ProgramForm({
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="program-intake-starts">Starts</Label>
                     <Input
+                      disabled={saving}
                       id="program-intake-starts"
                       type="date"
                       value={form.intakeStarts}
@@ -437,6 +469,7 @@ function ProgramForm({
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="program-intake-ends">Last day</Label>
                     <Input
+                      disabled={saving}
                       id="program-intake-ends"
                       type="date"
                       value={form.intakeEnds}
@@ -456,6 +489,7 @@ function ProgramForm({
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="program-intake-capacity">Capacity</Label>
                     <Input
+                      disabled={saving}
                       id="program-intake-capacity"
                       inputMode="numeric"
                       value={form.intakeCapacity}
@@ -476,6 +510,7 @@ function ProgramForm({
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="program-fee-name">Fee name</Label>
                 <Input
+                  disabled={saving}
                   id="program-fee-name"
                   value={form.feeName}
                   onChange={(event) => set("feeName", event.target.value)}
@@ -488,6 +523,7 @@ function ProgramForm({
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="program-fee-amount">Package fee (LKR)</Label>
                   <Input
+                    disabled={saving}
                     id="program-fee-amount"
                     inputMode="decimal"
                     value={form.feeAmount}
@@ -500,6 +536,7 @@ function ProgramForm({
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="program-fee-months">Access (months)</Label>
                   <Input
+                    disabled={saving}
                     id="program-fee-months"
                     inputMode="numeric"
                     value={form.feeMonths}
@@ -521,6 +558,7 @@ function ProgramForm({
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="program-teacher">Teacher (optional)</Label>
               <Select
+                disabled={saving}
                 items={teacherOptions}
                 value={form.lecturerId || NO_TEACHER}
                 onValueChange={(value) =>
