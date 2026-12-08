@@ -2,14 +2,12 @@
 
 import { useState } from "react"
 
-import type { ColumnDef, PaginationState } from "@tanstack/react-table"
+import type { PaginationState } from "@tanstack/react-table"
 import {
   flexRender,
-  getCoreRowModel,
-  getFilteredRowModel,
-  getPaginationRowModel,
-  getSortedRowModel,
-  useReactTable,
+  tableFeatures,
+  useTable,
+  createColumnHelper,
 } from "@tanstack/react-table"
 import {
   Avatar,
@@ -60,27 +58,35 @@ export type Item = {
 
 const PAGE_SIZE = 5
 
-export const columns: ColumnDef<Item>[] = [
-  {
-    accessorKey: "name",
+const features = tableFeatures({})
+
+const columnHelper = createColumnHelper<typeof features, Item>()
+
+export const columns = columnHelper.columns([
+  columnHelper.accessor("name", {
     header: "Customer",
-    cell: ({ row }) => (
+    cell: (info) => (
       <div className="flex items-center gap-2">
         <Avatar className="size-9">
-          <AvatarImage src={row.original.avatar} alt={row.original.name} />
+          <AvatarImage
+            src={info.row.original.avatar}
+            alt={info.row.original.name}
+          />
           <AvatarFallback className="text-xs">
-            {row.original.avatarFallback}
+            {info.row.original.avatarFallback}
           </AvatarFallback>
         </Avatar>
         <div className="flex flex-col text-sm">
           <span className="font-medium text-card-foreground">
-            {row.getValue("name")}
+            {info.getValue()}
           </span>
-          <span className="text-muted-foreground">{row.original.email}</span>
+          <span className="text-muted-foreground">
+            {info.row.original.email}
+          </span>
         </div>
       </div>
     ),
-  },
+  }),
   {
     accessorKey: "amount",
     header: "Amount",
@@ -123,10 +129,8 @@ export const columns: ColumnDef<Item>[] = [
     id: "actions",
     header: () => "Actions",
     cell: () => <RowActions />,
-    size: 60,
-    enableHiding: false,
   },
-]
+])
 
 const TransactionDatatable = ({ data }: { data: Item[] }) => {
   const [pagination, setPagination] = useState<PaginationState>({
@@ -134,24 +138,17 @@ const TransactionDatatable = ({ data }: { data: Item[] }) => {
     pageSize: PAGE_SIZE,
   })
 
-  const table = useReactTable({
+  const table = useTable({
     data,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    onPaginationChange: setPagination,
-    state: {
-      pagination,
-    },
+    features,
   })
 
-  const { pages, showLeftEllipsis, showRightEllipsis } = usePagination({
-    currentPage: table.getState().pagination.pageIndex + 1,
-    totalPages: table.getPageCount(),
-    paginationItemsToDisplay: 2,
-  })
+  // const { pages, showLeftEllipsis, showRightEllipsis } = usePagination({
+  //   currentPage: table.getState().pagination.pageIndex + 1,
+  //   totalPages: table.getPageCount(),
+  //   paginationItemsToDisplay: 2,
+  // })
 
   return (
     <div className="w-full">
@@ -181,16 +178,14 @@ const TransactionDatatable = ({ data }: { data: Item[] }) => {
           <TableBody>
             {table.getRowModel().rows?.length ? (
               table.getRowModel().rows.map((row) => (
-                <TableRow
-                  key={row.id}
-                  data-state={row.getIsSelected() && "selected"}
-                >
-                  {row.getVisibleCells().map((cell) => (
+                <TableRow key={row.id} data-state={"no"}>
+                  {row.getAllCells().map((cell) => (
                     <TableCell key={cell.id} className="first:pl-4">
-                      {flexRender(
+                      {/* {flexRender(
                         cell.column.columnDef.cell,
                         cell.getContext()
-                      )}
+                      )} */}
+                      <table.FlexRender cell={cell} />
                     </TableCell>
                   ))}
                 </TableRow>
@@ -209,7 +204,7 @@ const TransactionDatatable = ({ data }: { data: Item[] }) => {
         </Table>
       </div>
 
-      <div className="flex items-center justify-between gap-3 px-6 py-4 max-sm:flex-col md:max-lg:flex-col">
+      {/*<div className="flex items-center justify-between gap-3 px-6 py-4 max-sm:flex-col md:max-lg:flex-col">
         <p
           className="text-sm whitespace-nowrap text-muted-foreground"
           aria-live="polite"
@@ -294,7 +289,7 @@ const TransactionDatatable = ({ data }: { data: Item[] }) => {
             </PaginationContent>
           </Pagination>
         </div>
-      </div>
+      </div>*/}
     </div>
   )
 }

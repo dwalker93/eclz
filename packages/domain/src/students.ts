@@ -301,7 +301,19 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
         .innerJoin(guardian, eq(guardian.id, studentGuardian.guardianId))
         .where(eq(studentGuardian.studentId, stu.id))
         .orderBy(asc(guardian.fullName));
-      const branches = await db.select({ branchId: studentBranch.branchId, isPrimary: studentBranch.isPrimary }).from(studentBranch).where(eq(studentBranch.studentId, stu.id));
+      const branches = await db
+        .select({ branchId: studentBranch.branchId, name: branch.name, isPrimary: studentBranch.isPrimary, joinedOn: studentBranch.joinedOn })
+        .from(studentBranch)
+        .innerJoin(branch, eq(branch.id, studentBranch.branchId))
+        .where(eq(studentBranch.studentId, stu.id))
+        .orderBy(asc(branch.name), asc(branch.id));
+      // The grade history, oldest first: the open row (no end date) is the current grade.
+      const levels = await db
+        .select({ id: studentLevel.id, gradeLevelId: studentLevel.gradeLevelId, gradeName: gradeLevel.name, fromDate: studentLevel.fromDate, toDate: studentLevel.toDate, reason: studentLevel.reason })
+        .from(studentLevel)
+        .innerJoin(gradeLevel, eq(gradeLevel.id, studentLevel.gradeLevelId))
+        .where(eq(studentLevel.studentId, stu.id))
+        .orderBy(asc(studentLevel.fromDate), asc(studentLevel.id));
       const enrolments = await db
         .select({ id: enrollment.id, courseId: enrollment.courseId, status: enrollment.status, accessStatus: enrollment.accessStatus, enrolledOn: enrollment.enrolledOn })
         .from(enrollment)
@@ -310,7 +322,7 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
         .orderBy(asc(enrollment.enrolledOn), asc(enrollment.id));
       // How the student signs in (not the password, not the user id's other fields): null when they have no login.
       const [login] = stu.userId ? await db.select({ email: user.email, username: user.username, status: user.status }).from(user).where(eq(user.id, stu.userId)) : [];
-      return { student: stu, guardians, branches, enrolments, login: login ?? null };
+      return { student: stu, guardians, branches, levels, enrolments, login: login ?? null };
     },
 
     /** Edits the basic details. Audited with before and after (J3). Fields left out stay as they are. */
@@ -364,6 +376,46 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
         }
         await writeAudit(tx, { actor: input.actor, action: "student.update", entityType: "student", entityId: old.id, before, after });
         return row!;
+      });
+    },
+
+    /**
+     * Puts the student in another grade from today (B3, B4): the current grade ends today and the new one starts today, so a recurring bill and C6 use the
+     * new grade from today on. Existing enrolments are left alone (a pinned billing grade still pins). Never backdated. A student with no grade gets
+     * their first one (`admission`); otherwise the change is a `correction`, audited as `student.grade_change`. Refused: the grade the student is
+     * already in; a student with a grade change scheduled for a later day; and, when the current grade started today, one a promotion made
+     * (it must be corrected by undoing the promotion). A grade that started today with no promotion is corrected in place, since a grade cannot start and
+     * end on one day. Runs under the student row lock.
+     */
+    async setGrade(input: { studentId: string; actor: string; gradeLevelId: string }) {
+      return db.transaction(async (tx) => {
+        const [stu] = await tx.select({ id: student.id }).from(student).where(eq(student.id, input.studentId)).for("update");
+        if (!stu) throw new ServiceError("not_found", "Student not found.");
+        const [gl] = await tx.select({ id: gradeLevel.id, name: gradeLevel.name }).from(gradeLevel).where(eq(gradeLevel.id, input.gradeLevelId));
+        if (!gl) throw new ServiceError("not_found", "Grade not found.");
+        const today = await todayFor(tx, now());
+        const levels = await tx.select().from(studentLevel).where(eq(studentLevel.studentId, stu.id));
+        if (levels.some((l) => l.fromDate > today)) throw new ServiceError("invalid_input", "A grade change is already scheduled for this student.");
+        const cur = levels.find((l) => l.toDate === null);
+        if (cur && cur.gradeLevelId === gl.id) throw new ServiceError("invalid_input", "The student is already in that grade.");
+        if (!cur) {
+          await tx.insert(studentLevel).values({ studentId: stu.id, gradeLevelId: gl.id, fromDate: today, reason: "admission" });
+        } else if (cur.fromDate === today) {
+          if (cur.promotionRunId) throw new ServiceError("invalid_input", "A promotion moved this student into their grade today. Undo the promotion to correct it.");
+          await tx.update(studentLevel).set({ gradeLevelId: gl.id }).where(eq(studentLevel.id, cur.id));
+        } else {
+          await tx.update(studentLevel).set({ toDate: today }).where(eq(studentLevel.id, cur.id));
+          await tx.insert(studentLevel).values({ studentId: stu.id, gradeLevelId: gl.id, fromDate: today, reason: "correction" });
+        }
+        await writeAudit(tx, {
+          actor: input.actor,
+          action: "student.grade_change",
+          entityType: "student",
+          entityId: stu.id,
+          before: { gradeLevelId: cur?.gradeLevelId ?? null },
+          after: { gradeLevelId: gl.id, fromDate: today },
+        });
+        return { studentId: stu.id, gradeLevelId: gl.id, fromDate: today };
       });
     },
 

@@ -1,6 +1,7 @@
-import { and, asc, eq, sql } from "drizzle-orm";
-import { course, courseGradeLevel, enrollment, feeStructure, installmentOption, intake, student, studentBranch } from "@workspace/db/schema";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { branch, course, courseGradeLevel, enrollment, feeStructure, gradeLevel, installmentOption, intake, student, studentBranch } from "@workspace/db/schema";
 import { writeAudit, isConstraintError } from "./audit";
+import { canonicalUuid, resolveIdentity } from "./authorization";
 import { addDays, addMonths, buildInstallmentSchedule, percentOf } from "./dates";
 import { insertInvoice, type DraftItem } from "./invoicing";
 import { gradeOn, lockStudent, rateFor, todayFor } from "./lookups";
@@ -72,10 +73,98 @@ export async function ensureStudentBranch(tx: Tx, studentId: string, branchId: s
     .onConflictDoUpdate({ target: [studentBranch.studentId, studentBranch.branchId], set: { joinedOn: sql`LEAST(${studentBranch.joinedOn}, excluded."joined_on")` } });
 }
 
+export type EnrollmentRecord = {
+  id: string;
+  student: { id: string; studentNo: string; fullName: string };
+  course: { id: string; name: string; kind: string; status: string; branch: { id: string; name: string } };
+  intake: { id: string; name: string } | null;
+  feeStructure: { id: string; name: string; billingType: string } | null;
+  billingGrade: { id: string; name: string } | null;
+  preferredMode: string | null;
+  status: string;
+  endReason: string | null;
+  accessStatus: string;
+  enrolledOn: string;
+  accessStartsOn: string;
+  /** Exclusive: the first day without access. Null means ongoing or lifetime. */
+  accessEndsOn: string | null;
+};
+
+const ENROLLMENTS_MAX = 500;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 export function createEnrollmentService(db: Db, opts: { now?: () => Date } = {}) {
   const now = () => (opts.now ?? (() => new Date()))();
 
   return {
+    /**
+     * Enrolments of one student or one course (at least one filter), limited to the courses of the branches of the actor's own assignments unless one
+     * covers all branches (the lecturer role grants nothing, A5). Active ones first, then the latest. At most 500.
+     */
+    async list(input: { actor: string; studentId?: string; courseId?: string }): Promise<EnrollmentRecord[]> {
+      if (!input.studentId && !input.courseId) throw new ServiceError("invalid_input", "Choose a student or a course.");
+      const studentId = input.studentId ? canonicalUuid(input.studentId) : null;
+      const courseId = input.courseId ? canonicalUuid(input.courseId) : null;
+      if ((studentId && !UUID.test(studentId)) || (courseId && !UUID.test(courseId))) throw new ServiceError("invalid_input", "Choose a student or a course.");
+      const identity = await resolveIdentity(db, input.actor);
+      if (!identity?.active || !identity.portals.admin) throw new ServiceError("forbidden", "Only staff can see enrolments.");
+      const rows = identity.staffAssignments.filter((a) => a.role !== "lecturer");
+      const scope: "all" | string[] = rows.some((a) => a.branchId === null) ? "all" : [...new Set(rows.flatMap((a) => (a.branchId ? [a.branchId] : [])))];
+      if (scope !== "all" && scope.length === 0) return [];
+      const found = await db
+        .select({
+          id: enrollment.id,
+          studentId: student.id,
+          studentNo: student.studentNo,
+          fullName: student.fullName,
+          courseId: course.id,
+          courseName: course.name,
+          kind: course.kind,
+          courseStatus: course.status,
+          branchId: branch.id,
+          branchName: branch.name,
+          intakeId: intake.id,
+          intakeName: intake.name,
+          feeId: feeStructure.id,
+          feeName: feeStructure.name,
+          billingType: feeStructure.billingType,
+          gradeId: gradeLevel.id,
+          gradeName: gradeLevel.name,
+          preferredMode: enrollment.preferredMode,
+          status: enrollment.status,
+          endReason: enrollment.endReason,
+          accessStatus: enrollment.accessStatus,
+          enrolledOn: enrollment.enrolledOn,
+          accessStartsOn: enrollment.accessStartsOn,
+          accessEndsOn: enrollment.accessEndsOn,
+        })
+        .from(enrollment)
+        .innerJoin(student, eq(student.id, enrollment.studentId))
+        .innerJoin(course, eq(course.id, enrollment.courseId))
+        .innerJoin(branch, eq(branch.id, course.branchId))
+        .leftJoin(intake, eq(intake.id, enrollment.intakeId))
+        .leftJoin(feeStructure, eq(feeStructure.id, enrollment.feeStructureId))
+        .leftJoin(gradeLevel, eq(gradeLevel.id, enrollment.billingGradeLevelId))
+        .where(and(studentId ? eq(enrollment.studentId, studentId) : undefined, courseId ? eq(enrollment.courseId, courseId) : undefined, scope === "all" ? undefined : inArray(course.branchId, scope)))
+        .orderBy(sql`(${enrollment.status} = 'active') DESC`, desc(enrollment.enrolledOn), asc(student.fullName), asc(enrollment.id))
+        .limit(ENROLLMENTS_MAX);
+      return found.map((r) => ({
+        id: r.id,
+        student: { id: r.studentId, studentNo: r.studentNo, fullName: r.fullName },
+        course: { id: r.courseId, name: r.courseName, kind: r.kind, status: r.courseStatus, branch: { id: r.branchId, name: r.branchName } },
+        intake: r.intakeId ? { id: r.intakeId, name: r.intakeName! } : null,
+        feeStructure: r.feeId ? { id: r.feeId, name: r.feeName!, billingType: r.billingType! } : null,
+        billingGrade: r.gradeId ? { id: r.gradeId, name: r.gradeName! } : null,
+        preferredMode: r.preferredMode,
+        status: r.status,
+        endReason: r.endReason,
+        accessStatus: r.accessStatus,
+        enrolledOn: r.enrolledOn,
+        accessStartsOn: r.accessStartsOn,
+        accessEndsOn: r.accessEndsOn,
+      }));
+    },
+
     /**
      * C1 to C6, C10, D1, D12, B7: enrols a student. Locks the course row so capacity cannot be oversold, resolves the fee option,
      * sets access dates, and for a one-time package issues its invoice (with installments and surcharge when a plan is chosen).
