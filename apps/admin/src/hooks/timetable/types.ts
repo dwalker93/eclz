@@ -30,6 +30,10 @@ export type SessionRow = {
   sessionDate: string
   startsAt: string
   endsAt: string
+  /** The stored start time, with its seconds: what the page marker carries (`startsAt` is the display time). */
+  startsAtExact: string
+  /** The organization day the page was cut at; later pages keep it. */
+  asOf: string
   topic: string | null
   deliveryMode: DeliveryMode
   status: "scheduled" | "held" | "cancelled"

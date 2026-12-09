@@ -76,21 +76,30 @@ export function filterSessions(
   const q = f.query.trim().toLowerCase()
   // Branch, course, grade and teacher live on the slots, so a session is matched through the courses of the slots. Delivery is on the session itself and
   // is read from it, so a course with no weekly slot is still filtered by it correctly.
-  const throughSlots = (["branch", "course", "grade", "teacher"] as const).some(
-    (k) => f[k] !== "all"
-  )
+  // The course is on the session itself, and the branch is matched by the name the slots give that branch, so neither needs a weekly slot to match. Only
+  // grade and teacher live on the course and are read through the slots.
+  const throughSlots = f.grade !== "all" || f.teacher !== "all"
   const allowed = new Set(
     slots
       .filter((s) =>
         courseMatches(s.course, s.branch.id, {
           ...f,
+          branch: "all",
+          course: "all",
           query: "",
           delivery: "all",
         })
       )
       .map((s) => s.course.id)
   )
+  const branchNames = new Set(
+    f.branch === "all"
+      ? []
+      : slots.filter((s) => s.branch.id === f.branch).map((s) => s.branch.name)
+  )
   return sessions.filter((s) => {
+    if (f.course !== "all" && s.courseId !== f.course) return false
+    if (f.branch !== "all" && !branchNames.has(s.branchName)) return false
     if (throughSlots && !allowed.has(s.courseId)) return false
     if (f.delivery !== "all" && s.deliveryMode !== f.delivery) return false
     if (!q) return true
@@ -146,8 +155,8 @@ export function usage(slots: SlotRow[]) {
 
 export function sessionLinkLabel(s: SessionRow, modeLabel: string): string {
   if (s.status === "cancelled") return `${modeLabel} · link withdrawn`
-  if (s.meetingProvider === "zoom") return `${modeLabel} · Zoom link ready`
-  if (s.meetingProvider === "teams") return `${modeLabel} · Teams link ready`
-  if (s.meetingProvider === "other") return `${modeLabel} · meeting link ready`
-  return `${modeLabel} · no meeting link`
+  if (s.meetingProvider === "zoom") return `${modeLabel} · Zoom meeting`
+  if (s.meetingProvider === "teams") return `${modeLabel} · Teams meeting`
+  if (s.meetingProvider === "other") return `${modeLabel} · online meeting`
+  return `${modeLabel} · no meeting provider`
 }

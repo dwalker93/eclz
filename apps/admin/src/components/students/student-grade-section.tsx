@@ -9,6 +9,7 @@ import {
   SelectField,
   ServerError,
 } from "@/components/fee-structures/fee-structure-form-dialog"
+import { todayColombo } from "@/hooks/fee-structures/fee-view"
 import { useGradeLevels } from "@/hooks/grade-levels/use-grade-levels"
 import type { StudentDetail } from "@/hooks/students/types"
 import { useSetStudentGrade } from "@/hooks/students/use-student-mutations"
@@ -34,7 +35,11 @@ export function StudentGradeSection({
   const [open, setOpen] = useState(false)
   const [choice, setChoice] = useState("")
   const [error, setError] = useState<string | null>(null)
-  const current = levels.find((l) => l.toDate === null)
+  const today = todayColombo()
+  // The grade in force today; a row that starts later is only scheduled.
+  const current = levels.find(
+    (l) => l.fromDate <= today && (l.toDate === null || today < l.toDate)
+  )
 
   async function save() {
     if (!choice) return setError("Choose the new grade.")
@@ -126,8 +131,12 @@ export function StudentGradeSection({
           {[...levels].reverse().map((l) => (
             <li key={l.id}>
               {l.gradeName} · {formatDisplayDate(l.fromDate)} –{" "}
-              {l.toDate ? formatDisplayDate(l.toDate) : "now"} ·{" "}
-              {REASONS[l.reason]}
+              {l.toDate
+                ? formatDisplayDate(l.toDate)
+                : l.fromDate > today
+                  ? "scheduled"
+                  : "now"}{" "}
+              · {REASONS[l.reason]}
             </li>
           ))}
         </ul>

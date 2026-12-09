@@ -36,7 +36,7 @@ import {
 } from "@/hooks/enrollments/enrollment-view"
 import { useEnroll } from "@/hooks/enrollments/use-enrollment-mutations"
 import {
-  currentRate,
+  rateInForce,
   formatAmount,
   todayColombo,
 } from "@/hooks/fee-structures/fee-view"
@@ -116,13 +116,16 @@ function EnrollForm({
   const options = course
     ? feeOptionsFor(feesQuery.data ?? [], course.id, intake?.id ?? null)
     : []
-  const choice = course ? feeChoice(structures, intake?.id ?? null) : null
+  // The fee list decides whether a course is free or needs a choice, so nothing is decided until it has loaded; a failed load is not an empty list.
+  const feesReady = feesQuery.isSuccess
+  const choice =
+    course && feesReady ? feeChoice(structures, intake?.id ?? null) : null
   const chosenFee =
     options.find((s) => s.id === form.feeStructureId) ??
     (choice?.kind === "auto" && !form.feeStructureId ? choice.option : null)
   const isPackage = chosenFee?.billingType === "one_time_package"
   const plans = (chosenFee?.installmentOptions ?? []).filter((p) => p.isActive)
-  const rateToday = chosenFee ? currentRate(chosenFee, today) : null
+  const rateToday = chosenFee ? rateInForce(chosenFee, today) : null
   const seats = course ? seatsLeft(course, intake) : null
 
   function set<K extends keyof EnrollFormState>(
@@ -138,6 +141,8 @@ function EnrollForm({
             feeStructureId: "",
             installmentOptionId: "",
             preferredMode: "" as const,
+            override: false,
+            overrideReason: "",
           }
         : {}),
       ...(key === "intakeId"
@@ -145,6 +150,7 @@ function EnrollForm({
         : {}),
       ...(key === "feeStructureId" ? { installmentOptionId: "" } : {}),
     }))
+    if (key === "courseId") setGradeNote(null)
     setErrors((previous) =>
       previous[key] ? { ...previous, [key]: undefined } : previous
     )
@@ -153,6 +159,12 @@ function EnrollForm({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (inFlight.current) return
+    if (course && !feesReady) {
+      setServerError(
+        "The fee options have not loaded. Reload them below, then try again."
+      )
+      return
+    }
     const parsed = parseEnrollForm(form, {
       studentId,
       needsIntake: intakeRequired,
@@ -211,13 +223,23 @@ function EnrollForm({
           ? `Automatic: ${choice.option.name}`
           : choice?.kind === "free"
             ? "Free (no fee option)"
-            : "Choose a fee option",
+            : choice?.kind === "choose"
+              ? "Choose a fee option"
+              : feesQuery.isError
+                ? "Fee options unavailable"
+                : "Loading fee options…",
     },
     ...options.map((s) => {
-      const rate = currentRate(s, today)
+      const rate = rateInForce(s, today)
       return {
         value: s.id,
-        label: `${s.name}${rate ? ` · LKR ${formatAmount(rate.amount)}` : ""}`,
+        label: `${s.name}${
+          rate
+            ? rate.exact
+              ? ` · LKR ${formatAmount(rate.amount)}`
+              : ` · from LKR ${formatAmount(rate.amount)} (by grade)`
+            : ""
+        }`,
       }
     }),
   ]
@@ -241,6 +263,7 @@ function EnrollForm({
             value={form.courseId}
             options={courseOptions}
             disabled={saving || coursesQuery.isLoading}
+            required
             invalid={Boolean(errors.courseId)}
             onChange={(value) => set("courseId", value)}
           />
@@ -272,6 +295,7 @@ function EnrollForm({
                 ...intakes.map((i) => ({ value: i.id, label: i.name })),
               ]}
               disabled={saving}
+              required
               invalid={Boolean(errors.intakeId)}
               onChange={(value) => set("intakeId", value)}
             />
@@ -303,11 +327,27 @@ function EnrollForm({
               id="enroll-fee"
               value={form.feeStructureId}
               options={feeSelectOptions}
-              disabled={saving || feesQuery.isLoading}
+              disabled={saving || !feesReady}
               invalid={Boolean(errors.feeStructureId)}
               onChange={(value) => set("feeStructureId", value)}
             />
           </Field>
+        ) : null}
+        {course && feesQuery.isError ? (
+          <div
+            role="alert"
+            className="flex items-center gap-3 text-sm text-destructive"
+          >
+            <span>Could not load the fee options.</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void feesQuery.refetch()}
+            >
+              Try again
+            </Button>
+          </div>
         ) : null}
 
         {isPackage && plans.length > 0 ? (
@@ -343,6 +383,9 @@ function EnrollForm({
               onChange={(event) => set("dueAfterDays", event.target.value)}
               disabled={saving}
               aria-invalid={errors.dueAfterDays ? true : undefined}
+              aria-describedby={
+                errors.dueAfterDays ? "enroll-due-error" : undefined
+              }
             />
           </Field>
         ) : null}
@@ -383,7 +426,12 @@ function EnrollForm({
                 value={form.overrideReason}
                 onChange={(event) => set("overrideReason", event.target.value)}
                 disabled={saving}
+                required
+                aria-required="true"
                 aria-invalid={errors.overrideReason ? true : undefined}
+                aria-describedby={
+                  errors.overrideReason ? "enroll-override-error" : undefined
+                }
               />
             </Field>
           </div>
@@ -399,7 +447,11 @@ function EnrollForm({
         >
           Cancel
         </Button>
-        <Button type="submit" form="enroll-form" disabled={saving}>
+        <Button
+          type="submit"
+          form="enroll-form"
+          disabled={saving || Boolean(course && !feesReady)}
+        >
           {saving ? "Enrolling…" : form.override ? "Enrol anyway" : "Enrol"}
         </Button>
       </DialogFooter>

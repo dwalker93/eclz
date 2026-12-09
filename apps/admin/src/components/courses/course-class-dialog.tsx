@@ -29,6 +29,7 @@ import { useBranches } from "@/hooks/branches/use-branches"
 import {
   className,
   emptyClassForm,
+  minutesOf,
   parseClassForm,
 } from "@/hooks/courses/class-form"
 import type {
@@ -773,7 +774,20 @@ function ClassSetupForm({
                   type="time"
                   value={form.startsAt}
                   disabled={saving}
-                  onChange={(event) => set("startsAt", event.target.value)}
+                  onChange={(event) => {
+                    const next = event.target.value
+                    set("startsAt", next)
+                    // The end time is judged against the start: the error goes only when an end time is there and no longer precedes the new start.
+                    const from = minutesOf(next)
+                    const to = minutesOf(form.endsAt)
+                    if (
+                      errors.endsAt &&
+                      from !== undefined &&
+                      to !== undefined &&
+                      to > from
+                    )
+                      setErrors((prev) => ({ ...prev, endsAt: undefined }))
+                  }}
                   aria-invalid={errors.startsAt ? true : undefined}
                 />
                 {err("startsAt")}

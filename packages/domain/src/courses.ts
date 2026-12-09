@@ -30,7 +30,7 @@ import {
 import { isCalendarDay } from "./dates"
 import { ServiceError } from "./errors"
 import { todayFor } from "./lookups"
-import { assertSlotFree } from "./schedule-slots"
+import { assertSlotFree, lockSlotResources } from "./schedule-slots"
 import type { Db, Tx } from "./types"
 
 const NAME_MAX = 120
@@ -183,14 +183,31 @@ export type CourseRecord = {
 /** A trimmed, single-spaced name of at most `NAME_MAX` characters; `what` names it in the message ("An intake"). */
 const mins = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5))
 
-/** A generated name `${before}${middle}${after}` that fits NAME_MAX: only the middle (a subject, branch or term name) is shortened, with an ellipsis. */
+/** Shortens `s` to at most `n` characters, ending in an ellipsis when it was cut. */
+function clip(s: string, n: number): string {
+  return s.length <= n ? s : `${s.slice(0, Math.max(1, n - 1)).trimEnd()}…`
+}
+
+/**
+ * A generated name `${before}${middle}${after}` that fits NAME_MAX. The middle (a subject name) gives way first, down to 12 characters; when the ends (a
+ * branch name before, a term name after) are so long that even that does not fit, they are shortened too, so the whole name always fits.
+ */
 function fitName(before: string, middle: string, after: string): string {
+  if (before.length + middle.length + after.length <= NAME_MAX)
+    return `${before}${middle}${after}`
+  const floor = Math.min(middle.length, 12)
   const room = NAME_MAX - before.length - after.length
-  const mid =
-    middle.length <= room
-      ? middle
-      : `${middle.slice(0, Math.max(1, room - 1)).trimEnd()}…`
-  return `${before}${mid}${after}`
+  if (room >= floor) return `${before}${clip(middle, room)}${after}`
+  const budget = NAME_MAX - floor
+  const half = Math.floor(budget / 2)
+  const bLen = Math.min(before.length, Math.max(half, budget - after.length))
+  const aLen = Math.min(after.length, budget - bLen)
+  const bt = before.trimEnd()
+  const sep = before.slice(bt.length)
+  const b =
+    before.length <= bLen ? before : `${clip(bt, bLen - sep.length)}${sep}`
+  const a = clip(after, aLen)
+  return `${b}${clip(middle, NAME_MAX - b.length - a.length)}${a}`
 }
 
 function nameOf(raw: string | null | undefined, what: string): string {
@@ -647,14 +664,12 @@ export function createCourseService(db: Db, opts: { now?: () => Date } = {}) {
           })
           .returning()
         if (lecturerId)
-          await tx
-            .insert(courseLecturer)
-            .values({
-              courseId: c!.id,
-              lecturerId,
-              isPrimary: true,
-              sharePercent: "100",
-            })
+          await tx.insert(courseLecturer).values({
+            courseId: c!.id,
+            lecturerId,
+            isPrimary: true,
+            sharePercent: "100",
+          })
 
         await writeAudit(tx, {
           actor: input.actor,
@@ -867,8 +882,26 @@ export function createCourseService(db: Db, opts: { now?: () => Date } = {}) {
           "The fee"
         )
         const today = await todayFor(tx, now())
-        // A per-term fee is billed at the rate in force on the term's first day, so a class set up after the term began must have its rate from then on.
-        const rateFrom = term.startsOn < today ? term.startsOn : today
+        // The rate must cover the billing period that is running. A monthly fee is billed from the first of the month, so its rate starts on the first of
+        // this month (set up mid-month, the month still bills in full). A per-term fee is billed at the rate in force on the term's first day, so a class set up
+        // after the term began has its rate from then on.
+        const rateFrom =
+          frequency === "monthly"
+            ? `${today.slice(0, 7)}-01`
+            : term.startsOn < today
+              ? term.startsOn
+              : today
+
+        // Every room and the teacher of the whole setup are locked now, in one sorted order, before any slot is checked: two setups that name the same
+        // rooms in different orders cannot wait on each other.
+        await lockSlotResources(
+          tx,
+          branchId,
+          grades.map(
+            (g) => rows.find((x) => x.gradeLevelId === g.id)!.slot.room
+          ),
+          lecturerId ? [lecturerId] : []
+        )
 
         const [grp] = await tx
           .insert(courseGroup)
@@ -945,14 +978,12 @@ export function createCourseService(db: Db, opts: { now?: () => Date } = {}) {
             })
             .returning()
           if (lecturerId)
-            await tx
-              .insert(courseLecturer)
-              .values({
-                courseId: c!.id,
-                lecturerId,
-                isPrimary: true,
-                sharePercent: "100",
-              })
+            await tx.insert(courseLecturer).values({
+              courseId: c!.id,
+              lecturerId,
+              isPrimary: true,
+              sharePercent: "100",
+            })
           // Against the timetable as it stood before this setup: the grades made here may share a day, a room and the teacher.
           await assertSlotFree(
             tx,

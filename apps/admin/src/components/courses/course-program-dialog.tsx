@@ -26,6 +26,7 @@ import { InfoIcon } from "lucide-react"
 import { useBranches } from "@/hooks/branches/use-branches"
 import {
   emptyProgramForm,
+  isCalendarDay,
   parseProgramForm,
 } from "@/hooks/courses/program-form"
 import type {
@@ -459,9 +460,23 @@ function ProgramForm({
                       id="program-intake-starts"
                       type="date"
                       value={form.intakeStarts}
-                      onChange={(event) =>
-                        set("intakeStarts", event.target.value)
-                      }
+                      onChange={(event) => {
+                        const next = event.target.value
+                        set("intakeStarts", next)
+                        // The end date is judged against the start, so editing the start clears an end-date range error the new dates no longer cause.
+                        const end = form.intakeEnds.trim()
+                        if (
+                          errors.intakeEnds &&
+                          (!end ||
+                            (isCalendarDay(next.trim()) &&
+                              isCalendarDay(end) &&
+                              end >= next.trim()))
+                        )
+                          setErrors((prev) => ({
+                            ...prev,
+                            intakeEnds: undefined,
+                          }))
+                      }}
                       aria-invalid={errors.intakeStarts ? true : undefined}
                     />
                     {fieldError("intakeStarts")}

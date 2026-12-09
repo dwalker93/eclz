@@ -185,6 +185,9 @@ describe("parseAmount", () => {
     expect(parseAmount(".5")).toBeUndefined()
     expect(parseAmount("007")).toBe("7.00")
     expect(parseAmount("9999999999.99")).toBe("9999999999.99")
+    expect(parseAmount("00000000001.5")).toBe("1.50")
+    expect(parseAmount("10000000000")).toBeUndefined()
+    expect(parseAmount("00000")).toBeUndefined()
   })
   test("refuses malformed grouping instead of reading it as another amount", () => {
     for (const bad of [

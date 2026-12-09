@@ -1,1366 +1,4383 @@
 /**
  * HTTP API: cookies, CSRF guard, error mapping, sign-in steps, branch-scoped admin routes, portals.
  */
-import { afterAll, describe, test } from "bun:test";
-import { createApi, withPeerAddress } from "../src";
-import { createBetterAuth, createAuthService, totp } from "@workspace/auth";
-import { createAccessService, createNotificationService, createAccessControlService, createContentService, createAttendanceService, createEnrollmentService, createExamService, createFeeExceptionService, createCommissionRuleService, createBranchService, createGradeLevelService, createSubjectService, createLecturerService, createCourseService, createTermService, createIntakeService, createFeeStructureService, createScheduleSlotService, createGuardianService, createNoticeService, createPayoutService, createReportService, createPromotionService, createPaymentService, createStudentService, hmacSigner } from "@workspace/domain";
-import { eq } from "./helpers";
-import { createScenarioDb } from "./setup";
+import { afterAll, describe, test } from "bun:test"
+import { createApi, withPeerAddress } from "../src"
+import { createBetterAuth, createAuthService, totp } from "@workspace/auth"
+import {
+  createAccessService,
+  createNotificationService,
+  createAccessControlService,
+  createContentService,
+  createAttendanceService,
+  createEnrollmentService,
+  createExamService,
+  createFeeExceptionService,
+  createCommissionRuleService,
+  createBranchService,
+  createGradeLevelService,
+  createSubjectService,
+  createLecturerService,
+  createCourseService,
+  createTermService,
+  createIntakeService,
+  createFeeStructureService,
+  createScheduleSlotService,
+  createGuardianService,
+  createNoticeService,
+  createPayoutService,
+  createReportService,
+  createPromotionService,
+  createPaymentService,
+  createStudentService,
+  hmacSigner,
+} from "@workspace/domain"
+import { eq } from "./helpers"
+import { createScenarioDb } from "./setup"
 
-const { db, q, id, close } = await createScenarioDb({ dateOnly: true });
+const { db, q, id, close } = await createScenarioDb({ dateOnly: true })
 afterAll(async () => {
-  await close();
-});
+  await close()
+})
 
-const now = () => new Date("2027-03-10T10:00:00Z");
-await q(`UPDATE organization SET timezone = 'UTC', enabled_modules = '{"parent_portal": true, "content_store": true, "online_exams": true, "commissions": true, "lecturer_portal": true}'::jsonb`);
+const now = () => new Date("2027-03-10T10:00:00Z")
+await q(
+  `UPDATE organization SET timezone = 'UTC', enabled_modules = '{"parent_portal": true, "content_store": true, "online_exams": true, "commissions": true, "lecturer_portal": true}'::jsonb`
+)
 // Better Auth checks authenticator codes against the real clock, so codes here are made for `new Date()`.
 // Auth runs on the real clock (the other services keep the fixed date above): Better Auth judges session expiry by real time, so a fixed date would expire every session once it passes.
-const betterAuth = createBetterAuth(db, { secret: "s".repeat(40), baseURL: "https://admin.example.test", secureCookie: false });
-const auth = createAuthService(db, betterAuth);
-const authCtx = await betterAuth.$context;
-const acl = createAccessControlService(db);
-const content = createContentService(db, { now });
-const notices = createNoticeService(db, { now });
-const reports = createReportService(db, { now });
-const guardians = createGuardianService(db, { now });
-const commissionRules = createCommissionRuleService(db, { now });
-const branches = createBranchService(db);
-const gradeLevels = createGradeLevelService(db);
-const subjects = createSubjectService(db);
-const lecturers = createLecturerService(db);
-const courses = createCourseService(db);
-const terms = createTermService(db);
-const intakes = createIntakeService(db);
-const feeStructures = createFeeStructureService(db);
-const scheduleSlots = createScheduleSlotService(db);
-const payments = createPaymentService(db, { signer: hmacSigner("s"), now, hooks: content.hooks });
-const students = createStudentService(db, { now });
-const enrollment = createEnrollmentService(db, { now });
-const attendance = createAttendanceService(db, { now });
-const exams = createExamService(db, { now });
-const feeExceptions = createFeeExceptionService(db, { now });
-const promotion = createPromotionService(db, { now });
-const payouts = createPayoutService(db, { now });
-const ORIGIN = "https://admin.example.test";
-const app = createApi({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, config: { trustedOrigins: [ORIGIN], secureCookie: true } });
+const betterAuth = createBetterAuth(db, {
+  secret: "s".repeat(40),
+  baseURL: "https://admin.example.test",
+  secureCookie: false,
+})
+const auth = createAuthService(db, betterAuth)
+const authCtx = await betterAuth.$context
+const acl = createAccessControlService(db)
+const content = createContentService(db, { now })
+const notices = createNoticeService(db, { now })
+const reports = createReportService(db, { now })
+const guardians = createGuardianService(db, { now })
+const commissionRules = createCommissionRuleService(db, { now })
+const branches = createBranchService(db)
+const gradeLevels = createGradeLevelService(db)
+const subjects = createSubjectService(db)
+const lecturers = createLecturerService(db)
+const courses = createCourseService(db)
+const terms = createTermService(db)
+const intakes = createIntakeService(db)
+const feeStructures = createFeeStructureService(db)
+const scheduleSlots = createScheduleSlotService(db)
+const payments = createPaymentService(db, {
+  signer: hmacSigner("s"),
+  now,
+  hooks: content.hooks,
+})
+const students = createStudentService(db, { now })
+const enrollment = createEnrollmentService(db, { now })
+const attendance = createAttendanceService(db, { now })
+const exams = createExamService(db, { now })
+const feeExceptions = createFeeExceptionService(db, { now })
+const promotion = createPromotionService(db, { now })
+const payouts = createPayoutService(db, { now })
+const ORIGIN = "https://admin.example.test"
+const app = createApi({
+  db,
+  auth,
+  acl,
+  payments,
+  content,
+  notices,
+  reports,
+  guardians,
+  commissionRules,
+  branches,
+  gradeLevels,
+  subjects,
+  lecturers,
+  courses,
+  terms,
+  intakes,
+  feeStructures,
+  scheduleSlots,
+  students,
+  enrollment,
+  attendance,
+  exams,
+  feeExceptions,
+  promotion,
+  payouts,
+  config: { trustedOrigins: [ORIGIN], secureCookie: true },
+})
 
-type Res = { status: number; json: any; cookie: string | null };
-async function call(method: string, path: string, opts: { body?: unknown; cookie?: string | null; origin?: string | null; raw?: string } = {}): Promise<Res> {
-  const headers: Record<string, string> = {};
-  if (opts.origin !== null && method !== "GET") headers.origin = opts.origin ?? ORIGIN;
-  if (opts.cookie) headers.cookie = opts.cookie;
-  if (opts.body !== undefined || opts.raw !== undefined) headers["content-type"] = "application/json";
-  const res = await app.request(path, { method, headers, body: opts.raw ?? (opts.body === undefined ? undefined : JSON.stringify(opts.body)) });
+type Res = { status: number; json: any; cookie: string | null }
+async function call(
+  method: string,
+  path: string,
+  opts: {
+    body?: unknown
+    cookie?: string | null
+    origin?: string | null
+    raw?: string
+  } = {}
+): Promise<Res> {
+  const headers: Record<string, string> = {}
+  if (opts.origin !== null && method !== "GET")
+    headers.origin = opts.origin ?? ORIGIN
+  if (opts.cookie) headers.cookie = opts.cookie
+  if (opts.body !== undefined || opts.raw !== undefined)
+    headers["content-type"] = "application/json"
+  const res = await app.request(path, {
+    method,
+    headers,
+    body:
+      opts.raw ??
+      (opts.body === undefined ? undefined : JSON.stringify(opts.body)),
+  })
   // The cookies this answer leaves in the browser (a cleared one is gone), as one Cookie header value.
   const live = res.headers
     .getSetCookie()
-    .filter((c) => !/;\s*max-age=0/i.test(c) && !/expires=thu, 01 jan 1970/i.test(c) && !/^[^=]+=;/.test(c))
-    .map((c) => c.split(";")[0]!);
-  return { status: res.status, json: await res.json().catch(() => null), cookie: live.length ? live.join("; ") : null };
+    .filter(
+      (c) =>
+        !/;\s*max-age=0/i.test(c) &&
+        !/expires=thu, 01 jan 1970/i.test(c) &&
+        !/^[^=]+=;/.test(c)
+    )
+    .map((c) => c.split(";")[0]!)
+  return {
+    status: res.status,
+    json: await res.json().catch(() => null),
+    cookie: live.length ? live.join("; ") : null,
+  }
 }
-const get = (path: string, cookie?: string | null) => call("GET", path, { cookie });
-const post = (path: string, body?: unknown, cookie?: string | null) => call("POST", path, { body, cookie });
+const get = (path: string, cookie?: string | null) =>
+  call("GET", path, { cookie })
+const post = (path: string, body?: unknown, cookie?: string | null) =>
+  call("POST", path, { body, cookie })
 
-const GOOD = "correct horse battery";
-const goodHash = await authCtx.password.hash(GOOD);
-let n = 0;
-const newUser = async (extra: { phone?: string; username?: string; password?: boolean } = {}) => {
-  const userId = await id(`INSERT INTO "user" (email, username, phone) VALUES ($1,$2,$3)`, [extra.username ? null : `api${++n}@example.com`, extra.username ?? null, extra.phone ?? null]);
-  if (extra.password !== false) await q(`INSERT INTO account (account_id, provider_id, user_id, password) VALUES ($1::text,'credential',$1::uuid,$2)`, [userId, goodHash]);
-  return userId;
-};
-const emailOf = async (userId: string) => String((await q(`SELECT email FROM "user" WHERE id = $1`, [userId]))[0]!.email);
+const GOOD = "correct horse battery"
+const goodHash = await authCtx.password.hash(GOOD)
+let n = 0
+const newUser = async (
+  extra: { phone?: string; username?: string; password?: boolean } = {}
+) => {
+  const userId = await id(
+    `INSERT INTO "user" (email, username, phone) VALUES ($1,$2,$3)`,
+    [
+      extra.username ? null : `api${++n}@example.com`,
+      extra.username ?? null,
+      extra.phone ?? null,
+    ]
+  )
+  if (extra.password !== false)
+    await q(
+      `INSERT INTO account (account_id, provider_id, user_id, password) VALUES ($1::text,'credential',$1::uuid,$2)`,
+      [userId, goodHash]
+    )
+  return userId
+}
+const emailOf = async (userId: string) =>
+  String(
+    (await q(`SELECT email FROM "user" WHERE id = $1`, [userId]))[0]!.email
+  )
 
-const b1 = String((await q(`SELECT id FROM branch LIMIT 1`))[0]!.id);
-const b2 = await id(`INSERT INTO branch (organization_id, name) VALUES ((SELECT id FROM organization), 'Kandy')`);
-const root = await newUser();
-await acl.assignRole({ userId: root, roleName: "root_admin", actor: root });
+const b1 = String((await q(`SELECT id FROM branch LIMIT 1`))[0]!.id)
+const b2 = await id(
+  `INSERT INTO branch (organization_id, name) VALUES ((SELECT id FROM organization), 'Kandy')`
+)
+const root = await newUser()
+await acl.assignRole({ userId: root, roleName: "root_admin", actor: root })
 
 /** Signs in over HTTP and, for staff, enrols and confirms an authenticator, so the cookie opens the admin portal. */
-const secrets = new Map<string, string>();
+const secrets = new Map<string, string>()
 async function staffCookie(userId: string): Promise<string> {
-  const s = await post("/auth/sign-in", { identifier: await emailOf(userId), password: GOOD });
-  const known = secrets.get(userId);
+  const s = await post("/auth/sign-in", {
+    identifier: await emailOf(userId),
+    password: GOOD,
+  })
+  const known = secrets.get(userId)
   if (known) {
     // An account with an authenticator gets a challenge cookie, not a session: the code turns it into one.
-    eq(s.json, { mfaRequired: true });
-    const done = await post("/auth/mfa/verify", { code: totp(known, new Date()) }, s.cookie);
-    eq(done.status, 200);
-    return done.cookie!;
+    eq(s.json, { mfaRequired: true })
+    const done = await post(
+      "/auth/mfa/verify",
+      { code: totp(known, new Date()) },
+      s.cookie
+    )
+    eq(done.status, 200)
+    return done.cookie!
   }
-  const { secret } = (await post("/auth/mfa/begin", { password: GOOD }, s.cookie)).json;
-  secrets.set(userId, secret);
+  const { secret } = (
+    await post("/auth/mfa/begin", { password: GOOD }, s.cookie)
+  ).json
+  secrets.set(userId, secret)
   // Confirming replaces the session: the new cookie is the one that opens the portal.
-  const done = await post("/auth/mfa/confirm", { code: totp(secret, new Date()) }, s.cookie);
-  eq(done.status, 200);
-  return done.cookie!;
+  const done = await post(
+    "/auth/mfa/confirm",
+    { code: totp(secret, new Date()) },
+    s.cookie
+  )
+  eq(done.status, 200)
+  return done.cookie!
 }
-const plainCookie = async (userId: string) => (await post("/auth/sign-in", { identifier: await emailOf(userId), password: GOOD })).cookie!;
+const plainCookie = async (userId: string) =>
+  (
+    await post("/auth/sign-in", {
+      identifier: await emailOf(userId),
+      password: GOOD,
+    })
+  ).cookie!
 
 describe("guards and errors", () => {
   test("health works; a write from a foreign origin is refused; a missing origin from curl is fine", async () => {
-    eq((await get("/health")).json, { ok: true });
-    const evil = await call("POST", "/auth/sign-in", { body: { identifier: "a@b.c", password: "x" }, origin: "https://evil.test" });
-    eq([evil.status, evil.json.error.code], [403, "bad_origin"]);
-    const none = await call("POST", "/auth/sign-in", { body: { identifier: "a@b.c", password: "x" }, origin: null });
-    eq(none.status, 401);
-  });
+    eq((await get("/health")).json, { ok: true })
+    const evil = await call("POST", "/auth/sign-in", {
+      body: { identifier: "a@b.c", password: "x" },
+      origin: "https://evil.test",
+    })
+    eq([evil.status, evil.json.error.code], [403, "bad_origin"])
+    const none = await call("POST", "/auth/sign-in", {
+      body: { identifier: "a@b.c", password: "x" },
+      origin: null,
+    })
+    eq(none.status, 401)
+  })
 
   test("an empty trusted-origin list is refused at start-up", () => {
-    let err: unknown;
+    let err: unknown
     try {
-      createApi({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, config: { trustedOrigins: [] } });
+      createApi({
+        db,
+        auth,
+        acl,
+        payments,
+        content,
+        notices,
+        reports,
+        guardians,
+        commissionRules,
+        branches,
+        gradeLevels,
+        subjects,
+        lecturers,
+        courses,
+        terms,
+        intakes,
+        feeStructures,
+        scheduleSlots,
+        students,
+        enrollment,
+        attendance,
+        exams,
+        feeExceptions,
+        promotion,
+        payouts,
+        config: { trustedOrigins: [] },
+      })
     } catch (e) {
-      err = e;
+      err = e
     }
-    eq(err instanceof Error, true);
-  });
+    eq(err instanceof Error, true)
+  })
 
   test("bad bodies are 400; unknown routes are 404; nothing leaks from unexpected errors", async () => {
-    const a = await call("POST", "/auth/sign-in", { raw: "{not json" });
-    eq([a.status, a.json.error.code], [400, "invalid_json"]);
-    const b = await post("/auth/sign-in", { identifier: 5 });
-    eq([b.status, b.json.error.code], [400, "invalid_request"]);
-    eq((await get("/nope")).status, 404);
-  });
+    const a = await call("POST", "/auth/sign-in", { raw: "{not json" })
+    eq([a.status, a.json.error.code], [400, "invalid_json"])
+    const b = await post("/auth/sign-in", { identifier: 5 })
+    eq([b.status, b.json.error.code], [400, "invalid_request"])
+    eq((await get("/nope")).status, 404)
+  })
 
   test("an oversized JSON body is 413 before it is parsed, on a public route and on the larger-limit routes", async () => {
-    const huge = JSON.stringify({ identifier: "a".repeat(70 * 1024), password: "x" });
-    const a = await call("POST", "/auth/sign-in", { raw: huge });
-    eq([a.status, a.json.error.code], [413, "payload_too_large"]);
+    const huge = JSON.stringify({
+      identifier: "a".repeat(70 * 1024),
+      password: "x",
+    })
+    const a = await call("POST", "/auth/sign-in", { raw: huge })
+    eq([a.status, a.json.error.code], [413, "payload_too_large"])
     // Under the default limit it reaches validation as before.
-    const b = await call("POST", "/auth/sign-in", { raw: JSON.stringify({ identifier: "a".repeat(1000), password: "x" }) });
-    eq(b.status === 413, false);
+    const b = await call("POST", "/auth/sign-in", {
+      raw: JSON.stringify({ identifier: "a".repeat(1000), password: "x" }),
+    })
+    eq(b.status === 413, false)
     // A route that checks the session first never reads the body of a signed-out caller.
-    const c = await call("POST", "/admin/attendance/sessions/00000000-0000-4000-8000-000000000000/mark", { raw: huge, cookie: null });
-    eq(c.status, 401);
-  });
-});
+    const c = await call(
+      "POST",
+      "/admin/attendance/sessions/00000000-0000-4000-8000-000000000000/mark",
+      { raw: huge, cookie: null }
+    )
+    eq(c.status, 401)
+  })
+})
 
 describe("sign-in over HTTP", () => {
   test("sets an httpOnly, secure cookie; /me needs it; sign-out ends it", async () => {
-    const u = await newUser();
-    const res = await app.request("/auth/sign-in", { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ identifier: await emailOf(u), password: GOOD }) });
-    const set = res.headers.get("set-cookie")!;
-    eq(res.status, 200);
-    eq([/sms_session=/.test(set), /HttpOnly/i.test(set), /Secure/i.test(set), /SameSite=Lax/i.test(set)], [true, true, true, true]);
-    const cookie = set.split(";")[0]!;
-    const me = await get("/auth/me", cookie);
-    eq([me.status, me.json.userId], [200, u]);
-    eq((await get("/auth/me")).status, 401);
-    const out = await post("/auth/sign-out", undefined, cookie);
-    eq(out.status, 200);
-    eq((await get("/auth/me", cookie)).status, 401);
-  });
+    const u = await newUser()
+    const res = await app.request("/auth/sign-in", {
+      method: "POST",
+      headers: { origin: ORIGIN, "content-type": "application/json" },
+      body: JSON.stringify({ identifier: await emailOf(u), password: GOOD }),
+    })
+    const set = res.headers.get("set-cookie")!
+    eq(res.status, 200)
+    eq(
+      [
+        /sms_session=/.test(set),
+        /HttpOnly/i.test(set),
+        /Secure/i.test(set),
+        /SameSite=Lax/i.test(set),
+      ],
+      [true, true, true, true]
+    )
+    const cookie = set.split(";")[0]!
+    const me = await get("/auth/me", cookie)
+    eq([me.status, me.json.userId], [200, u])
+    eq((await get("/auth/me")).status, 401)
+    const out = await post("/auth/sign-out", undefined, cookie)
+    eq(out.status, 200)
+    eq((await get("/auth/me", cookie)).status, 401)
+  })
 
   test("wrong details are 401 and the ninth further failure is 429", async () => {
-    const u = await newUser();
-    const email = await emailOf(u);
-    const bad = await post("/auth/sign-in", { identifier: email, password: "wrong password!!" });
-    eq([bad.status, bad.json.error.code, bad.cookie], [401, "invalid_credentials", null]);
-    for (let i = 0; i < 9; i++) await post("/auth/sign-in", { identifier: email, password: "wrong password!!" });
-    eq((await post("/auth/sign-in", { identifier: email, password: GOOD })).status, 429);
-  });
+    const u = await newUser()
+    const email = await emailOf(u)
+    const bad = await post("/auth/sign-in", {
+      identifier: email,
+      password: "wrong password!!",
+    })
+    eq(
+      [bad.status, bad.json.error.code, bad.cookie],
+      [401, "invalid_credentials", null]
+    )
+    for (let i = 0; i < 9; i++)
+      await post("/auth/sign-in", {
+        identifier: email,
+        password: "wrong password!!",
+      })
+    eq(
+      (await post("/auth/sign-in", { identifier: email, password: GOOD }))
+        .status,
+      429
+    )
+  })
 
   test("change-password works over HTTP and needs the current password", async () => {
-    const u = await newUser();
-    const cookie = await plainCookie(u);
-    eq((await post("/auth/change-password", { currentPassword: "wrong password!!", newPassword: "a brand new password" }, cookie)).status, 401);
-    eq((await post("/auth/change-password", { currentPassword: GOOD, newPassword: "a brand new password" }, cookie)).status, 200);
-  });
-});
+    const u = await newUser()
+    const cookie = await plainCookie(u)
+    eq(
+      (
+        await post(
+          "/auth/change-password",
+          {
+            currentPassword: "wrong password!!",
+            newPassword: "a brand new password",
+          },
+          cookie
+        )
+      ).status,
+      401
+    )
+    eq(
+      (
+        await post(
+          "/auth/change-password",
+          { currentPassword: GOOD, newPassword: "a brand new password" },
+          cookie
+        )
+      ).status,
+      200
+    )
+  })
+})
 
 describe("second step over HTTP", () => {
   test("an account with an authenticator gets a challenge cookie, never a session, until the right code", async () => {
-    const u = await newUser();
-    await acl.assignRole({ userId: u, roleName: "payment_handler", branchId: b1, actor: root });
-    await staffCookie(u); // enrols
-    const s = await post("/auth/sign-in", { identifier: await emailOf(u), password: GOOD });
-    eq([s.status, s.json], [200, { mfaRequired: true }]);
-    eq(/^sms_session_mfa=/.test(s.cookie ?? ""), true, "only the challenge cookie");
-    eq(/(^|; )sms_session=/.test(s.cookie ?? ""), false, "no session cookie");
-    eq((await get("/admin/payments", s.cookie)).status, 401, "the challenge opens nothing");
-    eq((await get("/auth/me", s.cookie)).status, 401);
+    const u = await newUser()
+    await acl.assignRole({
+      userId: u,
+      roleName: "payment_handler",
+      branchId: b1,
+      actor: root,
+    })
+    await staffCookie(u) // enrols
+    const s = await post("/auth/sign-in", {
+      identifier: await emailOf(u),
+      password: GOOD,
+    })
+    eq([s.status, s.json], [200, { mfaRequired: true }])
+    eq(
+      /^sms_session_mfa=/.test(s.cookie ?? ""),
+      true,
+      "only the challenge cookie"
+    )
+    eq(/(^|; )sms_session=/.test(s.cookie ?? ""), false, "no session cookie")
+    eq(
+      (await get("/admin/payments", s.cookie)).status,
+      401,
+      "the challenge opens nothing"
+    )
+    eq((await get("/auth/me", s.cookie)).status, 401)
     // No challenge: nothing to verify. Wrong code: 400 and the challenge stays usable.
-    eq((await post("/auth/mfa/verify", { code: "123456" })).status, 401);
-    const wrong = await post("/auth/mfa/verify", { code: "000000" }, s.cookie);
-    eq([wrong.status, wrong.json.error.code], [400, "invalid_code"]);
-    const ok = await post("/auth/mfa/verify", { code: totp(secrets.get(u)!, new Date()) }, s.cookie);
-    eq(ok.status, 200);
-    eq(/(^|; )sms_session=/.test(ok.cookie ?? ""), true, "the session cookie");
+    eq((await post("/auth/mfa/verify", { code: "123456" })).status, 401)
+    const wrong = await post("/auth/mfa/verify", { code: "000000" }, s.cookie)
+    eq([wrong.status, wrong.json.error.code], [400, "invalid_code"])
+    const ok = await post(
+      "/auth/mfa/verify",
+      { code: totp(secrets.get(u)!, new Date()) },
+      s.cookie
+    )
+    eq(ok.status, 200)
+    eq(/(^|; )sms_session=/.test(ok.cookie ?? ""), true, "the session cookie")
     // The challenge cookie is told to go (the helper above hides cleared cookies, so look at the raw answer once).
-    const again = await post("/auth/sign-in", { identifier: await emailOf(u), password: GOOD });
-    const raw = await app.request("/auth/mfa/verify", { method: "POST", headers: { origin: ORIGIN, cookie: again.cookie!, "content-type": "application/json" }, body: JSON.stringify({ code: totp(secrets.get(u)!, new Date()) }) });
-    const cleared = raw.headers.getSetCookie().find((c) => c.startsWith("sms_session_mfa="));
-    eq(/max-age=0|expires=thu, 01 jan 1970/i.test(cleared ?? ""), true, "challenge cookie cleared");
-    eq((await get("/admin/payments", ok.cookie)).status, 200);
+    const again = await post("/auth/sign-in", {
+      identifier: await emailOf(u),
+      password: GOOD,
+    })
+    const raw = await app.request("/auth/mfa/verify", {
+      method: "POST",
+      headers: {
+        origin: ORIGIN,
+        cookie: again.cookie!,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ code: totp(secrets.get(u)!, new Date()) }),
+    })
+    const cleared = raw.headers
+      .getSetCookie()
+      .find((c) => c.startsWith("sms_session_mfa="))
+    eq(
+      /max-age=0|expires=thu, 01 jan 1970/i.test(cleared ?? ""),
+      true,
+      "challenge cookie cleared"
+    )
+    eq((await get("/admin/payments", ok.cookie)).status, 200)
     // The challenge is spent.
-    eq((await post("/auth/mfa/verify", { code: totp(secrets.get(u)!, new Date()) }, s.cookie)).status, 401);
-  });
+    eq(
+      (
+        await post(
+          "/auth/mfa/verify",
+          { code: totp(secrets.get(u)!, new Date()) },
+          s.cookie
+        )
+      ).status,
+      401
+    )
+  })
 
   test("the challenge cookie is covered by the CSRF guard like the session cookie", async () => {
-    const res = await app.request("/auth/mfa/verify", { method: "POST", headers: { cookie: "sms_session_mfa=x", "content-type": "application/json" }, body: JSON.stringify({ code: "123456" }) });
-    eq(res.status, 403);
-    eq(((await res.json()) as { error: { code: string } }).error.code, "bad_origin");
-  });
+    const res = await app.request("/auth/mfa/verify", {
+      method: "POST",
+      headers: {
+        cookie: "sms_session_mfa=x",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ code: "123456" }),
+    })
+    eq(res.status, 403)
+    eq(
+      ((await res.json()) as { error: { code: string } }).error.code,
+      "bad_origin"
+    )
+  })
 
   test("starting the setup needs the password; confirming ends the other sessions of the account", async () => {
-    const u = await newUser();
-    await acl.assignRole({ userId: u, roleName: "payment_handler", branchId: b1, actor: root });
-    const a = await post("/auth/sign-in", { identifier: await emailOf(u), password: GOOD });
-    const other = await post("/auth/sign-in", { identifier: await emailOf(u), password: GOOD });
-    eq((await post("/auth/mfa/begin", {}, a.cookie)).status, 400, "no password");
-    const wrongPw = await post("/auth/mfa/begin", { password: "not the password" }, a.cookie);
-    eq([wrongPw.status, wrongPw.json.error.code], [401, "invalid_credentials"]);
-    const begun = await post("/auth/mfa/begin", { password: GOOD }, a.cookie);
-    const done = await post("/auth/mfa/confirm", { code: totp(begun.json.secret, new Date()) }, a.cookie);
-    eq(done.status, 200);
-    eq((await get("/auth/me", other.cookie)).status, 401, "the other session ended");
-    eq((await get("/auth/me", a.cookie)).status, 401, "so did the one that asked");
-    eq((await get("/auth/me", done.cookie)).json.restriction, null);
-  });
-});
+    const u = await newUser()
+    await acl.assignRole({
+      userId: u,
+      roleName: "payment_handler",
+      branchId: b1,
+      actor: root,
+    })
+    const a = await post("/auth/sign-in", {
+      identifier: await emailOf(u),
+      password: GOOD,
+    })
+    const other = await post("/auth/sign-in", {
+      identifier: await emailOf(u),
+      password: GOOD,
+    })
+    eq((await post("/auth/mfa/begin", {}, a.cookie)).status, 400, "no password")
+    const wrongPw = await post(
+      "/auth/mfa/begin",
+      { password: "not the password" },
+      a.cookie
+    )
+    eq([wrongPw.status, wrongPw.json.error.code], [401, "invalid_credentials"])
+    const begun = await post("/auth/mfa/begin", { password: GOOD }, a.cookie)
+    const done = await post(
+      "/auth/mfa/confirm",
+      { code: totp(begun.json.secret, new Date()) },
+      a.cookie
+    )
+    eq(done.status, 200)
+    eq(
+      (await get("/auth/me", other.cookie)).status,
+      401,
+      "the other session ended"
+    )
+    eq(
+      (await get("/auth/me", a.cookie)).status,
+      401,
+      "so did the one that asked"
+    )
+    eq((await get("/auth/me", done.cookie)).json.restriction, null)
+  })
+})
 
 describe("admin portal", () => {
   test("staff need the second step before anything opens; people who are not staff never get in", async () => {
-    const u = await newUser();
-    await acl.assignRole({ userId: u, roleName: "payment_handler", branchId: b1, actor: root });
-    const s = await post("/auth/sign-in", { identifier: await emailOf(u), password: GOOD });
-    eq(s.json.restriction, "mfa_setup");
-    const early = await get("/admin/payments", s.cookie);
-    eq([early.status, early.json.error.code], [403, "mfa_setup_required"]);
+    const u = await newUser()
+    await acl.assignRole({
+      userId: u,
+      roleName: "payment_handler",
+      branchId: b1,
+      actor: root,
+    })
+    const s = await post("/auth/sign-in", {
+      identifier: await emailOf(u),
+      password: GOOD,
+    })
+    eq(s.json.restriction, "mfa_setup")
+    const early = await get("/admin/payments", s.cookie)
+    eq([early.status, early.json.error.code], [403, "mfa_setup_required"])
     // Half signed in: the password cannot be changed yet, but the enrolment route stays open.
-    const early2 = await post("/auth/change-password", { currentPassword: GOOD, newPassword: "a brand new password" }, s.cookie);
-    eq([early2.status, early2.json.error.code], [403, "mfa_setup_required"]);
-    eq((await post("/auth/mfa/begin", { password: GOOD }, s.cookie)).status, 200);
-    const cookie = await staffCookie(u);
-    eq((await get("/admin/payments", cookie)).status, 200);
-    eq((await get("/admin/payments")).status, 401);
+    const early2 = await post(
+      "/auth/change-password",
+      { currentPassword: GOOD, newPassword: "a brand new password" },
+      s.cookie
+    )
+    eq([early2.status, early2.json.error.code], [403, "mfa_setup_required"])
+    eq(
+      (await post("/auth/mfa/begin", { password: GOOD }, s.cookie)).status,
+      200
+    )
+    const cookie = await staffCookie(u)
+    eq((await get("/admin/payments", cookie)).status, 200)
+    eq((await get("/admin/payments")).status, 401)
 
-    const nobody = await newUser();
-    const plain = await plainCookie(nobody);
-    const r = await get("/admin/payments", plain);
-    eq([r.status, r.json.error.code], [403, "forbidden"]);
-  });
+    const nobody = await newUser()
+    const plain = await plainCookie(nobody)
+    const r = await get("/admin/payments", plain)
+    eq([r.status, r.json.error.code], [403, "forbidden"])
+  })
 
   test("payments are scoped to the caller's branches and verified once", async () => {
-    const lec = await id(`INSERT INTO lecturer (full_name) VALUES ('Mr Silva')`);
-    const stu = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('API1','Kid','2014-05-01')`);
-    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [stu, b1]);
-    const item = await content.createItem({ lecturerId: lec, kind: "recording", title: "Paid", externalUrl: "https://youtu.be/abc", accessType: "paid", price: "500.00", branchIds: [b1] });
-    await content.setStatus({ actor: root, contentId: item.id, status: "published" });
-    const purchase = await content.purchase({ contentId: item.id, studentId: stu });
-    const method = String((await q(`SELECT id FROM payment_method WHERE type = 'bank_transfer'`))[0]!.id);
-    const bank = await id(`INSERT INTO bank_account (branch_id, bank_name, account_name, account_number) VALUES ($1,'BOC','T','1')`, [b1]);
-    const slip = await id(`INSERT INTO file (storage_key, mime_type, size_bytes) VALUES ('slips/api.jpg','image/jpeg',10)`);
-    const pending = await payments.submitPayment({ studentId: stu, branchId: b1, paymentMethodId: method, bankAccountId: bank, slipFileId: slip, amount: "500.00", paidOn: "2027-03-10", referenceNo: "API-1", submittedBy: root, invoiceIds: [purchase.invoiceId!] } as never);
+    const lec = await id(`INSERT INTO lecturer (full_name) VALUES ('Mr Silva')`)
+    const stu = await id(
+      `INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('API1','Kid','2014-05-01')`
+    )
+    await q(
+      `INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`,
+      [stu, b1]
+    )
+    const item = await content.createItem({
+      lecturerId: lec,
+      kind: "recording",
+      title: "Paid",
+      externalUrl: "https://youtu.be/abc",
+      accessType: "paid",
+      price: "500.00",
+      branchIds: [b1],
+    })
+    await content.setStatus({
+      actor: root,
+      contentId: item.id,
+      status: "published",
+    })
+    const purchase = await content.purchase({
+      contentId: item.id,
+      studentId: stu,
+    })
+    const method = String(
+      (
+        await q(`SELECT id FROM payment_method WHERE type = 'bank_transfer'`)
+      )[0]!.id
+    )
+    const bank = await id(
+      `INSERT INTO bank_account (branch_id, bank_name, account_name, account_number) VALUES ($1,'BOC','T','1')`,
+      [b1]
+    )
+    const slip = await id(
+      `INSERT INTO file (storage_key, mime_type, size_bytes) VALUES ('slips/api.jpg','image/jpeg',10)`
+    )
+    const pending = await payments.submitPayment({
+      studentId: stu,
+      branchId: b1,
+      paymentMethodId: method,
+      bankAccountId: bank,
+      slipFileId: slip,
+      amount: "500.00",
+      paidOn: "2027-03-10",
+      referenceNo: "API-1",
+      submittedBy: root,
+      invoiceIds: [purchase.invoiceId!],
+    } as never)
 
-    const here = await newUser();
-    const there = await newUser();
-    await acl.assignRole({ userId: here, roleName: "payment_handler", branchId: b1, actor: root });
-    await acl.assignRole({ userId: there, roleName: "payment_handler", branchId: b2, actor: root });
-    const hereCookie = await staffCookie(here);
-    const thereCookie = await staffCookie(there);
+    const here = await newUser()
+    const there = await newUser()
+    await acl.assignRole({
+      userId: here,
+      roleName: "payment_handler",
+      branchId: b1,
+      actor: root,
+    })
+    await acl.assignRole({
+      userId: there,
+      roleName: "payment_handler",
+      branchId: b2,
+      actor: root,
+    })
+    const hereCookie = await staffCookie(here)
+    const thereCookie = await staffCookie(there)
 
-    eq((await get("/admin/payments", hereCookie)).json.payments.map((p: { id: string }) => p.id), [pending.id]);
-    eq((await get("/admin/payments", thereCookie)).json.payments, []);
-    const denied = await post(`/admin/payments/${pending.id}/verify`, {}, thereCookie);
-    eq([denied.status, denied.json.error.code], [403, "forbidden"]);
-    eq((await post(`/admin/payments/${pending.id}/reject`, { reason: "no" }, hereCookie)).status, 400);
+    eq(
+      (await get("/admin/payments", hereCookie)).json.payments.map(
+        (p: { id: string }) => p.id
+      ),
+      [pending.id]
+    )
+    eq((await get("/admin/payments", thereCookie)).json.payments, [])
+    const denied = await post(
+      `/admin/payments/${pending.id}/verify`,
+      {},
+      thereCookie
+    )
+    eq([denied.status, denied.json.error.code], [403, "forbidden"])
+    eq(
+      (
+        await post(
+          `/admin/payments/${pending.id}/reject`,
+          { reason: "no" },
+          hereCookie
+        )
+      ).status,
+      400
+    )
 
-    const ok = await post(`/admin/payments/${pending.id}/verify`, {}, hereCookie);
-    eq(ok.status, 200);
-    eq(typeof ok.json.receiptNo, "string");
-    const again = await post(`/admin/payments/${pending.id}/verify`, {}, hereCookie);
-    eq([again.status, again.json.error.code], [409, "payment_not_pending"]);
-    eq((await get("/admin/payments?status=verified", hereCookie)).json.payments.length, 1);
+    const ok = await post(
+      `/admin/payments/${pending.id}/verify`,
+      {},
+      hereCookie
+    )
+    eq(ok.status, 200)
+    eq(typeof ok.json.receiptNo, "string")
+    const again = await post(
+      `/admin/payments/${pending.id}/verify`,
+      {},
+      hereCookie
+    )
+    eq([again.status, again.json.error.code], [409, "payment_not_pending"])
+    eq(
+      (await get("/admin/payments?status=verified", hereCookie)).json.payments
+        .length,
+      1
+    )
 
-    const noVoid = await post(`/admin/payments/${pending.id}/void`, { reason: "mistake" }, hereCookie);
-    eq([noVoid.status, noVoid.json.error.code], [403, "forbidden"]);
-    const rootCookie = await staffCookie(root);
-    eq((await post(`/admin/payments/${pending.id}/void`, { reason: "mistake" }, rootCookie)).status, 200);
-    eq((await post(`/admin/payments/${await id(`SELECT gen_random_uuid() AS id`).catch(() => "00000000-0000-0000-0000-000000000000")}/verify`, {}, rootCookie)).status, 404);
-  });
+    const noVoid = await post(
+      `/admin/payments/${pending.id}/void`,
+      { reason: "mistake" },
+      hereCookie
+    )
+    eq([noVoid.status, noVoid.json.error.code], [403, "forbidden"])
+    const rootCookie = await staffCookie(root)
+    eq(
+      (
+        await post(
+          `/admin/payments/${pending.id}/void`,
+          { reason: "mistake" },
+          rootCookie
+        )
+      ).status,
+      200
+    )
+    eq(
+      (
+        await post(
+          `/admin/payments/${await id(`SELECT gen_random_uuid() AS id`).catch(() => "00000000-0000-0000-0000-000000000000")}/verify`,
+          {},
+          rootCookie
+        )
+      ).status,
+      404
+    )
+  })
 
   test("roles: only roles.manage can assign; disabling a user ends their session", async () => {
-    const target = await newUser();
-    const counselor = await newUser();
-    await acl.assignRole({ userId: counselor, roleName: "student_counselor", actor: root });
-    const counselorCookie = await staffCookie(counselor);
-    const refused = await post("/admin/roles/assign", { userId: target, roleName: "attendance_marker", branchId: b1 }, counselorCookie);
-    eq([refused.status, refused.json.error.code], [403, "forbidden"]);
+    const target = await newUser()
+    const counselor = await newUser()
+    await acl.assignRole({
+      userId: counselor,
+      roleName: "student_counselor",
+      actor: root,
+    })
+    const counselorCookie = await staffCookie(counselor)
+    const refused = await post(
+      "/admin/roles/assign",
+      { userId: target, roleName: "attendance_marker", branchId: b1 },
+      counselorCookie
+    )
+    eq([refused.status, refused.json.error.code], [403, "forbidden"])
 
-    const rootCookie = await staffCookie(root);
-    eq((await post("/admin/roles/assign", { userId: target, roleName: "attendance_marker", branchId: b1 }, rootCookie)).json.created, true);
-    eq((await post("/admin/roles/revoke", { userId: target, roleName: "attendance_marker", branchId: b1 }, rootCookie)).json.revoked, true);
-    const last = await post("/admin/roles/revoke", { userId: root, roleName: "root_admin" }, rootCookie);
-    eq([last.status, last.json.error.code], [409, "last_root_admin"]);
+    const rootCookie = await staffCookie(root)
+    eq(
+      (
+        await post(
+          "/admin/roles/assign",
+          { userId: target, roleName: "attendance_marker", branchId: b1 },
+          rootCookie
+        )
+      ).json.created,
+      true
+    )
+    eq(
+      (
+        await post(
+          "/admin/roles/revoke",
+          { userId: target, roleName: "attendance_marker", branchId: b1 },
+          rootCookie
+        )
+      ).json.revoked,
+      true
+    )
+    const last = await post(
+      "/admin/roles/revoke",
+      { userId: root, roleName: "root_admin" },
+      rootCookie
+    )
+    eq([last.status, last.json.error.code], [409, "last_root_admin"])
 
-    eq((await get("/admin/payments", counselorCookie)).status, 403);
-    eq((await post(`/admin/users/${counselor}/status`, { status: "disabled" }, rootCookie)).json.status, "disabled");
-    eq((await get("/auth/me", counselorCookie)).status, 401);
+    eq((await get("/admin/payments", counselorCookie)).status, 403)
+    eq(
+      (
+        await post(
+          `/admin/users/${counselor}/status`,
+          { status: "disabled" },
+          rootCookie
+        )
+      ).json.status,
+      "disabled"
+    )
+    eq((await get("/auth/me", counselorCookie)).status, 401)
     // enabling again must not bring the old session back
-    eq((await post(`/admin/users/${counselor}/status`, { status: "active" }, rootCookie)).json.status, "active");
-    eq((await get("/auth/me", counselorCookie)).status, 401);
+    eq(
+      (
+        await post(
+          `/admin/users/${counselor}/status`,
+          { status: "active" },
+          rootCookie
+        )
+      ).json.status,
+      "active"
+    )
+    eq((await get("/auth/me", counselorCookie)).status, 401)
     // a root administrator cannot reset their own second step by writing their id in upper case
-    const self = await post(`/admin/users/${root.toUpperCase()}/reset-mfa`, {}, rootCookie);
-    eq([self.status, self.json.error.code], [403, "forbidden"]);
-  });
-});
+    const self = await post(
+      `/admin/users/${root.toUpperCase()}/reset-mfa`,
+      {},
+      rootCookie
+    )
+    eq([self.status, self.json.error.code], [403, "forbidden"])
+  })
+})
 
 describe("portals", () => {
   test("a student sees their own library; a parent signs in with the phone, sets a password, then sees only their child", async () => {
-    const lec = await id(`INSERT INTO lecturer (full_name) VALUES ('Ms Perera')`);
-    const free = await content.createItem({ lecturerId: lec, kind: "recording", title: "Free lesson", externalUrl: "https://youtu.be/free", accessType: "free_registered", branchIds: [b1] });
-    await content.setStatus({ actor: root, contentId: free.id, status: "published" });
+    const lec = await id(
+      `INSERT INTO lecturer (full_name) VALUES ('Ms Perera')`
+    )
+    const free = await content.createItem({
+      lecturerId: lec,
+      kind: "recording",
+      title: "Free lesson",
+      externalUrl: "https://youtu.be/free",
+      accessType: "free_registered",
+      branchIds: [b1],
+    })
+    await content.setStatus({
+      actor: root,
+      contentId: free.id,
+      status: "published",
+    })
 
-    const su = await newUser();
-    const stu = await id(`INSERT INTO student (student_no, full_name, date_of_birth, user_id) VALUES ('API2','Mine','2012-01-01',$1)`, [su]);
-    const otherStu = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('API3','Other','2012-01-01')`);
-    for (const s of [stu, otherStu]) await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [s, b1]);
-    const sc = await plainCookie(su);
-    const lib = await get("/student/content", sc);
-    eq(lib.status, 200);
-    eq(JSON.stringify(lib.json).includes(free.id), true);
-    eq((await get(`/student/content/${free.id}`, sc)).json.title, "Free lesson");
-    eq((await get("/parent/children", sc)).status, 403);
+    const su = await newUser()
+    const stu = await id(
+      `INSERT INTO student (student_no, full_name, date_of_birth, user_id) VALUES ('API2','Mine','2012-01-01',$1)`,
+      [su]
+    )
+    const otherStu = await id(
+      `INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('API3','Other','2012-01-01')`
+    )
+    for (const s of [stu, otherStu])
+      await q(
+        `INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`,
+        [s, b1]
+      )
+    const sc = await plainCookie(su)
+    const lib = await get("/student/content", sc)
+    eq(lib.status, 200)
+    eq(JSON.stringify(lib.json).includes(free.id), true)
+    eq((await get(`/student/content/${free.id}`, sc)).json.title, "Free lesson")
+    eq((await get("/parent/children", sc)).status, 403)
 
-    const pu = await newUser({ username: "parent-94771239000", phone: "94771239000", password: false });
-    const g = await id(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('Parent','94771239000',$1,true)`, [pu]);
-    await q(`INSERT INTO student_guardian (student_id, guardian_id, relationship, is_primary) VALUES ($1,$2,'mother',true)`, [stu, g]);
+    const pu = await newUser({
+      username: "parent-94771239000",
+      phone: "94771239000",
+      password: false,
+    })
+    const g = await id(
+      `INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('Parent','94771239000',$1,true)`,
+      [pu]
+    )
+    await q(
+      `INSERT INTO student_guardian (student_id, guardian_id, relationship, is_primary) VALUES ($1,$2,'mother',true)`,
+      [stu, g]
+    )
 
-    const first = await post("/auth/first-login", { phone: "077 123 9000" });
-    eq([first.status, first.json.restriction], [200, "set_password"]);
-    const blocked = await get("/parent/children", first.cookie);
-    eq([blocked.status, blocked.json.error.code], [403, "password_setup_required"]);
-    eq((await post("/auth/set-password", { newPassword: "short" }, first.cookie)).status, 400);
-    const done = await post("/auth/set-password", { newPassword: "my new password 1" }, first.cookie);
-    eq([done.status, done.json.restriction], [200, null]);
+    const first = await post("/auth/first-login", { phone: "077 123 9000" })
+    eq([first.status, first.json.restriction], [200, "set_password"])
+    const blocked = await get("/parent/children", first.cookie)
+    eq(
+      [blocked.status, blocked.json.error.code],
+      [403, "password_setup_required"]
+    )
+    eq(
+      (await post("/auth/set-password", { newPassword: "short" }, first.cookie))
+        .status,
+      400
+    )
+    const done = await post(
+      "/auth/set-password",
+      { newPassword: "my new password 1" },
+      first.cookie
+    )
+    eq([done.status, done.json.restriction], [200, null])
 
-    const kids = await get("/parent/children", first.cookie);
-    eq(kids.json.children.map((c: { id: string }) => c.id), [stu]);
-    eq((await get(`/parent/children/${stu}/content`, first.cookie)).status, 200);
-    const other = await get(`/parent/children/${otherStu}/content`, first.cookie);
-    eq([other.status, other.json.error.code], [403, "forbidden"]);
-    eq((await get("/admin/payments", first.cookie)).status, 403);
-    eq((await post("/auth/first-login", { phone: "0771239000" })).status, 401);
-  });
-});
+    const kids = await get("/parent/children", first.cookie)
+    eq(
+      kids.json.children.map((c: { id: string }) => c.id),
+      [stu]
+    )
+    eq((await get(`/parent/children/${stu}/content`, first.cookie)).status, 200)
+    const other = await get(
+      `/parent/children/${otherStu}/content`,
+      first.cookie
+    )
+    eq([other.status, other.json.error.code], [403, "forbidden"])
+    eq((await get("/admin/payments", first.cookie)).status, 403)
+    eq((await post("/auth/first-login", { phone: "0771239000" })).status, 401)
+  })
+})
 
 describe("students, enrolments and invoices", () => {
-  const body = (over: Record<string, unknown> = {}) => ({ branchId: b1, fullName: "Nimal Fernando", dateOfBirth: "1995-02-02", ...over });
+  const body = (over: Record<string, unknown> = {}) => ({
+    branchId: b1,
+    fullName: "Nimal Fernando",
+    dateOfBirth: "1995-02-02",
+    ...over,
+  })
 
   test("registering needs students.create in the branch; lists and records follow the branch", async () => {
-    const c1 = await newUser();
-    const c2 = await newUser();
-    const outsider = await newUser();
-    await acl.assignRole({ userId: c1, roleName: "student_counselor", branchId: b1, actor: root });
-    await acl.assignRole({ userId: c2, roleName: "student_counselor", branchId: b2, actor: root });
-    const k1 = await staffCookie(c1);
-    const k2 = await staffCookie(c2);
+    const c1 = await newUser()
+    const c2 = await newUser()
+    const outsider = await newUser()
+    await acl.assignRole({
+      userId: c1,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    await acl.assignRole({
+      userId: c2,
+      roleName: "student_counselor",
+      branchId: b2,
+      actor: root,
+    })
+    const k1 = await staffCookie(c1)
+    const k2 = await staffCookie(c2)
 
-    const made = await post("/admin/students", body({ fullName: "Route Student One" }), k1);
-    eq(made.status, 201);
-    eq(/^STU-\d{6}$/.test(made.json.student.studentNo), true);
-    const sid = made.json.student.id as string;
-    const wrongBranch = await post("/admin/students", body({ branchId: b2 }), k1);
-    eq([wrongBranch.status, wrongBranch.json.error.code], [403, "forbidden"]);
-    eq((await post("/admin/students", { fullName: "x" }, k1)).status, 400);
-    const young = await post("/admin/students", body({ dateOfBirth: "2018-01-01" }), k1);
-    eq([young.status, young.json.error.code], [422, "guardian_required"]);
-    const withParent = await post("/admin/students", body({ fullName: "Route Kid", dateOfBirth: "2018-01-01", guardians: [{ fullName: "Mum", phone: "0771110077", address: "Kandy" }] }), k1);
-    eq([withParent.status, withParent.json.guardians.length], [201, 1]);
+    const made = await post(
+      "/admin/students",
+      body({ fullName: "Route Student One" }),
+      k1
+    )
+    eq(made.status, 201)
+    eq(/^STU-\d{6}$/.test(made.json.student.studentNo), true)
+    const sid = made.json.student.id as string
+    const wrongBranch = await post(
+      "/admin/students",
+      body({ branchId: b2 }),
+      k1
+    )
+    eq([wrongBranch.status, wrongBranch.json.error.code], [403, "forbidden"])
+    eq((await post("/admin/students", { fullName: "x" }, k1)).status, 400)
+    const young = await post(
+      "/admin/students",
+      body({ dateOfBirth: "2018-01-01" }),
+      k1
+    )
+    eq([young.status, young.json.error.code], [422, "guardian_required"])
+    const withParent = await post(
+      "/admin/students",
+      body({
+        fullName: "Route Kid",
+        dateOfBirth: "2018-01-01",
+        guardians: [{ fullName: "Mum", phone: "0771110077", address: "Kandy" }],
+      }),
+      k1
+    )
+    eq([withParent.status, withParent.json.guardians.length], [201, 1])
 
-    eq((await get("/admin/students?q=Route Student", k1)).json.students.map((s: { id: string }) => s.id), [sid]);
-    eq((await get("/admin/students?q=Route Student", k2)).json.students, []);
-    eq((await get(`/admin/students/${sid}`, k1)).json.student.fullName, "Route Student One");
-    const hidden = await get(`/admin/students/${sid}`, k2);
-    eq([hidden.status, hidden.json.error.code], [403, "forbidden"]);
-    eq((await get("/admin/students/00000000-0000-0000-0000-000000000000", k1)).status, 404);
-    eq((await get("/admin/students", await plainCookie(outsider))).status, 403);
-    const marker = await newUser();
-    await q(`INSERT INTO role (name, description) VALUES ('fee_only', 'custom')`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'fee_only' AND p.code = 'fees.manage'`);
-    await acl.assignRole({ userId: marker, roleName: "fee_only", branchId: b1, actor: root });
-    const noRead = await get("/admin/students", await staffCookie(marker));
-    eq([noRead.status, noRead.json.error.code], [403, "forbidden"]);
+    eq(
+      (await get("/admin/students?q=Route Student", k1)).json.students.map(
+        (s: { id: string }) => s.id
+      ),
+      [sid]
+    )
+    eq((await get("/admin/students?q=Route Student", k2)).json.students, [])
+    eq(
+      (await get(`/admin/students/${sid}`, k1)).json.student.fullName,
+      "Route Student One"
+    )
+    const hidden = await get(`/admin/students/${sid}`, k2)
+    eq([hidden.status, hidden.json.error.code], [403, "forbidden"])
+    eq(
+      (await get("/admin/students/00000000-0000-0000-0000-000000000000", k1))
+        .status,
+      404
+    )
+    eq((await get("/admin/students", await plainCookie(outsider))).status, 403)
+    const marker = await newUser()
+    await q(
+      `INSERT INTO role (name, description) VALUES ('fee_only', 'custom')`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'fee_only' AND p.code = 'fees.manage'`
+    )
+    await acl.assignRole({
+      userId: marker,
+      roleName: "fee_only",
+      branchId: b1,
+      actor: root,
+    })
+    const noRead = await get("/admin/students", await staffCookie(marker))
+    eq([noRead.status, noRead.json.error.code], [403, "forbidden"])
 
-    const edited = await call("PATCH", `/admin/students/${sid}`, { body: { schoolName: "Royal College", status: "suspended" }, cookie: k1 });
-    eq([edited.status, edited.json.student.schoolName, edited.json.student.status], [200, "Royal College", "suspended"]);
-    eq((await call("PATCH", `/admin/students/${sid}`, { body: { status: "gone" }, cookie: k1 })).status, 400);
-    eq((await call("PATCH", `/admin/students/${sid}`, { body: { fullName: "No" }, cookie: k2 })).status, 403);
+    const edited = await call("PATCH", `/admin/students/${sid}`, {
+      body: { schoolName: "Royal College", status: "suspended" },
+      cookie: k1,
+    })
+    eq(
+      [
+        edited.status,
+        edited.json.student.schoolName,
+        edited.json.student.status,
+      ],
+      [200, "Royal College", "suspended"]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/students/${sid}`, {
+          body: { status: "gone" },
+          cookie: k1,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/students/${sid}`, {
+          body: { fullName: "No" },
+          cookie: k2,
+        })
+      ).status,
+      403
+    )
     // A login for a student registered without one: only for a student the caller may update, once, with a valid and free name.
-    eq((await post(`/admin/students/${sid}/login`, { username: "route.student" }, k2)).status, 403);
-    eq((await post(`/admin/students/${sid}/login`, {}, k1)).status, 400);
-    const granted = await post(`/admin/students/${sid}/login`, { username: "route.student", email: "route.student@example.com" }, k1);
-    eq([granted.status, typeof granted.json.userId], [201, "string"]);
-    eq((await get(`/admin/students/${sid}`, k1)).json.login, { email: "route.student@example.com", username: "route.student", status: "active" });
-    const again = await post(`/admin/students/${sid}/login`, { username: "route.other" }, k1);
-    eq([again.status, again.json.error.code], [409, "student_has_login"]);
-    eq((await post(`/admin/students/${sid}/login`, { username: "route.student" }, await staffCookie(root))).status, 409);
+    eq(
+      (
+        await post(
+          `/admin/students/${sid}/login`,
+          { username: "route.student" },
+          k2
+        )
+      ).status,
+      403
+    )
+    eq((await post(`/admin/students/${sid}/login`, {}, k1)).status, 400)
+    const granted = await post(
+      `/admin/students/${sid}/login`,
+      { username: "route.student", email: "route.student@example.com" },
+      k1
+    )
+    eq([granted.status, typeof granted.json.userId], [201, "string"])
+    eq((await get(`/admin/students/${sid}`, k1)).json.login, {
+      email: "route.student@example.com",
+      username: "route.student",
+      status: "active",
+    })
+    const again = await post(
+      `/admin/students/${sid}/login`,
+      { username: "route.other" },
+      k1
+    )
+    eq([again.status, again.json.error.code], [409, "student_has_login"])
+    eq(
+      (
+        await post(
+          `/admin/students/${sid}/login`,
+          { username: "route.student" },
+          await staffCookie(root)
+        )
+      ).status,
+      409
+    )
     // A temporary password for that login: only for staff who manage the student, shown once, and the student can sign in with it.
-    eq((await post(`/admin/students/${sid}/temporary-password`, {}, k2)).status, 403);
-    const temp = await post(`/admin/students/${sid}/temporary-password`, {}, k1);
-    eq([temp.status, /^[a-z2-9]{4}(-[a-z2-9]{4}){2}$/.test(temp.json.password)], [201, true]);
-    const studentIn = await post("/auth/sign-in", { identifier: "route.student", password: temp.json.password });
-    eq(studentIn.status, 200);
-  });
+    eq(
+      (await post(`/admin/students/${sid}/temporary-password`, {}, k2)).status,
+      403
+    )
+    const temp = await post(`/admin/students/${sid}/temporary-password`, {}, k1)
+    eq(
+      [temp.status, /^[a-z2-9]{4}(-[a-z2-9]{4}){2}$/.test(temp.json.password)],
+      [201, true]
+    )
+    const studentIn = await post("/auth/sign-in", {
+      identifier: "route.student",
+      password: temp.json.password,
+    })
+    eq(studentIn.status, 200)
+  })
 
   test("a record shows only the enrolments of the caller's branches; impossible birth dates are client errors", async () => {
-    const subj = await id(`INSERT INTO subject (name) VALUES ('Scope Maths')`);
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Scope Maths')`)
     const mk = async (branch: string, name: string) => {
-      const c = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,$3,'program','self_paced',false)`, [subj, branch, name]);
-      return { c, fs: await id(`INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type) VALUES ($1,$2,'Pkg',true,'one_time_package')`, [branch, c]) };
-    };
-    const c1 = await newUser();
-    const c2 = await newUser();
-    await acl.assignRole({ userId: c1, roleName: "student_counselor", branchId: b1, actor: root });
-    await acl.assignRole({ userId: c2, roleName: "student_counselor", branchId: b2, actor: root });
-    const [k1, k2, kr] = [await staffCookie(c1), await staffCookie(c2), await staffCookie(root)];
-    const sid = (await post("/admin/students", body({ fullName: "Two Branch Route" }), k1)).json.student.id as string;
-    await q(`INSERT INTO student_branch (student_id, branch_id) VALUES ($1,$2)`, [sid, b2]);
-    const [a, b] = [await mk(b1, "Scope A"), await mk(b2, "Scope B")];
-    for (const x of [a, b]) await q(`INSERT INTO enrollment (course_id, student_id, fee_structure_id) VALUES ($1,$2,$3)`, [x.c, sid, x.fs]);
-    const seen = async (k: string) => ((await get(`/admin/students/${sid}`, k)).json.enrolments as { courseId: string }[]).map((e) => e.courseId).sort();
-    eq(await seen(k1), [a.c], "branch 1 staff");
-    eq(await seen(k2), [b.c], "branch 2 staff");
-    eq(await seen(kr), [a.c, b.c].sort(), "all-branches staff");
+      const c = await id(
+        `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,$3,'program','self_paced',false)`,
+        [subj, branch, name]
+      )
+      return {
+        c,
+        fs: await id(
+          `INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type) VALUES ($1,$2,'Pkg',true,'one_time_package')`,
+          [branch, c]
+        ),
+      }
+    }
+    const c1 = await newUser()
+    const c2 = await newUser()
+    await acl.assignRole({
+      userId: c1,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    await acl.assignRole({
+      userId: c2,
+      roleName: "student_counselor",
+      branchId: b2,
+      actor: root,
+    })
+    const [k1, k2, kr] = [
+      await staffCookie(c1),
+      await staffCookie(c2),
+      await staffCookie(root),
+    ]
+    const sid = (
+      await post("/admin/students", body({ fullName: "Two Branch Route" }), k1)
+    ).json.student.id as string
+    await q(
+      `INSERT INTO student_branch (student_id, branch_id) VALUES ($1,$2)`,
+      [sid, b2]
+    )
+    const [a, b] = [await mk(b1, "Scope A"), await mk(b2, "Scope B")]
+    for (const x of [a, b])
+      await q(
+        `INSERT INTO enrollment (course_id, student_id, fee_structure_id) VALUES ($1,$2,$3)`,
+        [x.c, sid, x.fs]
+      )
+    const seen = async (k: string) =>
+      (
+        (await get(`/admin/students/${sid}`, k)).json.enrolments as {
+          courseId: string
+        }[]
+      )
+        .map((e) => e.courseId)
+        .sort()
+    eq(await seen(k1), [a.c], "branch 1 staff")
+    eq(await seen(k2), [b.c], "branch 2 staff")
+    eq(await seen(kr), [a.c, b.c].sort(), "all-branches staff")
 
     // registration and update share the schema: an impossible day is a 400 before anything is written
-    const before = (await q(`SELECT count(*)::int AS c FROM student`))[0]!.c;
+    const before = (await q(`SELECT count(*)::int AS c FROM student`))[0]!.c
     for (const dob of ["2027-02-31", "1995-13-01", "1995-00-10"]) {
-      const reg = await post("/admin/students", body({ dateOfBirth: dob }), k1);
-      eq([reg.status, reg.json.error.code], [400, "invalid_request"]); // the schema answers, before the service
+      const reg = await post("/admin/students", body({ dateOfBirth: dob }), k1)
+      eq([reg.status, reg.json.error.code], [400, "invalid_request"]) // the schema answers, before the service
     }
-    eq((await q(`SELECT count(*)::int AS c FROM student`))[0]!.c, before, "nothing registered");
-    const bad = await call("PATCH", `/admin/students/${sid}`, { body: { dateOfBirth: "2025-02-30" }, cookie: k1 });
-    eq([bad.status, bad.json.error.code], [400, "invalid_request"]); // the shared schema; the service's own check is covered in the domain tests
-    const future = await call("PATCH", `/admin/students/${sid}`, { body: { dateOfBirth: "2999-01-01" }, cookie: k1 });
-    eq([future.status, future.json.error.code], [400, "invalid_input"]);
-    const noGuardian = await call("PATCH", `/admin/students/${sid}`, { body: { dateOfBirth: "2018-01-01" }, cookie: k1 });
-    eq([noGuardian.status, noGuardian.json.error.code], [422, "guardian_required"]);
-  });
+    eq(
+      (await q(`SELECT count(*)::int AS c FROM student`))[0]!.c,
+      before,
+      "nothing registered"
+    )
+    const bad = await call("PATCH", `/admin/students/${sid}`, {
+      body: { dateOfBirth: "2025-02-30" },
+      cookie: k1,
+    })
+    eq([bad.status, bad.json.error.code], [400, "invalid_request"]) // the shared schema; the service's own check is covered in the domain tests
+    const future = await call("PATCH", `/admin/students/${sid}`, {
+      body: { dateOfBirth: "2999-01-01" },
+      cookie: k1,
+    })
+    eq([future.status, future.json.error.code], [400, "invalid_input"])
+    const noGuardian = await call("PATCH", `/admin/students/${sid}`, {
+      body: { dateOfBirth: "2018-01-01" },
+      cookie: k1,
+    })
+    eq(
+      [noGuardian.status, noGuardian.json.error.code],
+      [422, "guardian_required"]
+    )
+  })
 
   test("enrolling uses the course's branch, makes an invoice, and the invoice is readable only in its branch", async () => {
-    const subj = await id(`INSERT INTO subject (name) VALUES ('Route Maths')`);
-    const course = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Route Course','program','self_paced',false)`, [subj, b1]);
-    const fee = await id(`INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type) VALUES ($1,$2,'Pkg',true,'one_time_package')`, [b1, course]);
-    await q(`INSERT INTO fee_rate (fee_structure_id, amount, effective_from) VALUES ($1,'7500','2020-01-01')`, [fee]);
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Route Maths')`)
+    const course = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Route Course','program','self_paced',false)`,
+      [subj, b1]
+    )
+    const fee = await id(
+      `INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type) VALUES ($1,$2,'Pkg',true,'one_time_package')`,
+      [b1, course]
+    )
+    await q(
+      `INSERT INTO fee_rate (fee_structure_id, amount, effective_from) VALUES ($1,'7500','2020-01-01')`,
+      [fee]
+    )
 
-    const c1 = await newUser();
-    const c2 = await newUser();
-    const h1 = await newUser();
-    const h2 = await newUser();
-    await acl.assignRole({ userId: c1, roleName: "student_counselor", branchId: b1, actor: root });
-    await acl.assignRole({ userId: c2, roleName: "student_counselor", branchId: b2, actor: root });
-    await acl.assignRole({ userId: h1, roleName: "payment_handler", branchId: b1, actor: root });
-    await acl.assignRole({ userId: h2, roleName: "payment_handler", branchId: b2, actor: root });
-    const [k1, k2, p1, p2] = [await staffCookie(c1), await staffCookie(c2), await staffCookie(h1), await staffCookie(h2)];
+    const c1 = await newUser()
+    const c2 = await newUser()
+    const h1 = await newUser()
+    const h2 = await newUser()
+    await acl.assignRole({
+      userId: c1,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    await acl.assignRole({
+      userId: c2,
+      roleName: "student_counselor",
+      branchId: b2,
+      actor: root,
+    })
+    await acl.assignRole({
+      userId: h1,
+      roleName: "payment_handler",
+      branchId: b1,
+      actor: root,
+    })
+    await acl.assignRole({
+      userId: h2,
+      roleName: "payment_handler",
+      branchId: b2,
+      actor: root,
+    })
+    const [k1, k2, p1, p2] = [
+      await staffCookie(c1),
+      await staffCookie(c2),
+      await staffCookie(h1),
+      await staffCookie(h2),
+    ]
 
-    const sid = (await post("/admin/students", body({ fullName: "Enrol Me" }), k1)).json.student.id as string;
-    const denied = await post("/admin/enrollments", { studentId: sid, courseId: course }, k2);
-    eq([denied.status, denied.json.error.code], [403, "forbidden"]);
-    eq((await post("/admin/enrollments", { studentId: sid, courseId: "00000000-0000-0000-0000-000000000000" }, k1)).status, 404);
-    eq((await post("/admin/enrollments", { studentId: "nope", courseId: course }, k1)).status, 400);
-    const ok = await post("/admin/enrollments", { studentId: sid, courseId: course }, k1);
-    eq(ok.status, 201);
-    const invoiceId = ok.json.invoiceId as string;
-    const dup = await post("/admin/enrollments", { studentId: sid, courseId: course }, k1);
-    eq(dup.status >= 400, true);
+    const sid = (
+      await post("/admin/students", body({ fullName: "Enrol Me" }), k1)
+    ).json.student.id as string
+    const denied = await post(
+      "/admin/enrollments",
+      { studentId: sid, courseId: course },
+      k2
+    )
+    eq([denied.status, denied.json.error.code], [403, "forbidden"])
+    eq(
+      (
+        await post(
+          "/admin/enrollments",
+          { studentId: sid, courseId: "00000000-0000-0000-0000-000000000000" },
+          k1
+        )
+      ).status,
+      404
+    )
+    eq(
+      (
+        await post(
+          "/admin/enrollments",
+          { studentId: "nope", courseId: course },
+          k1
+        )
+      ).status,
+      400
+    )
+    const ok = await post(
+      "/admin/enrollments",
+      { studentId: sid, courseId: course },
+      k1
+    )
+    eq(ok.status, 201)
+    const invoiceId = ok.json.invoiceId as string
+    const dup = await post(
+      "/admin/enrollments",
+      { studentId: sid, courseId: course },
+      k1
+    )
+    eq(dup.status >= 400, true)
 
-    const mine = await get(`/admin/students/${sid}/invoices`, p1);
-    eq([mine.status, mine.json.invoices.map((i: { id: string }) => i.id)], [200, [invoiceId]]);
-    eq((await get(`/admin/students/${sid}/invoices`, p2)).json.invoices, []);
-    const one = await get(`/admin/invoices/${invoiceId}`, p1);
-    eq([one.status, one.json.invoice.total, one.json.items.length], [200, "7500.00", 1]);
-    eq((await get(`/admin/invoices/${invoiceId}`, p2)).status, 403);
-    eq((await get(`/admin/invoices/${invoiceId}`, k1)).status, 200);
-    eq((await get(`/admin/invoices/${invoiceId}`, k2)).status, 403);
-    eq((await get("/admin/invoices/00000000-0000-0000-0000-000000000000", p1)).status, 404);
+    const mine = await get(`/admin/students/${sid}/invoices`, p1)
+    eq(
+      [mine.status, mine.json.invoices.map((i: { id: string }) => i.id)],
+      [200, [invoiceId]]
+    )
+    eq((await get(`/admin/students/${sid}/invoices`, p2)).json.invoices, [])
+    const one = await get(`/admin/invoices/${invoiceId}`, p1)
+    eq(
+      [one.status, one.json.invoice.total, one.json.items.length],
+      [200, "7500.00", 1]
+    )
+    eq((await get(`/admin/invoices/${invoiceId}`, p2)).status, 403)
+    eq((await get(`/admin/invoices/${invoiceId}`, k1)).status, 200)
+    eq((await get(`/admin/invoices/${invoiceId}`, k2)).status, 403)
+    eq(
+      (await get("/admin/invoices/00000000-0000-0000-0000-000000000000", p1))
+        .status,
+      404
+    )
 
-    const enrolId = String((await q(`SELECT id FROM enrollment WHERE student_id = $1`, [sid]))[0]!.id);
-    eq((await post(`/admin/enrollments/${enrolId}/drop`, {}, k2)).status, 403);
-    const dropped = await post(`/admin/enrollments/${enrolId}/drop`, { reason: "moved away" }, k1);
-    eq([dropped.status, dropped.json.enrollment.status], [200, "dropped"]);
-    eq((await post(`/admin/enrollments/${enrolId}/drop`, { reason: "again" }, k1)).status, 400);
-  });
+    const enrolId = String(
+      (await q(`SELECT id FROM enrollment WHERE student_id = $1`, [sid]))[0]!.id
+    )
+    eq((await post(`/admin/enrollments/${enrolId}/drop`, {}, k2)).status, 403)
+    const dropped = await post(
+      `/admin/enrollments/${enrolId}/drop`,
+      { reason: "moved away" },
+      k1
+    )
+    eq([dropped.status, dropped.json.enrollment.status], [200, "dropped"])
+    eq(
+      (
+        await post(
+          `/admin/enrollments/${enrolId}/drop`,
+          { reason: "again" },
+          k1
+        )
+      ).status,
+      400
+    )
+  })
 
   test("student grade route: needs students.update in the student's branch, strict body, the history is read back", async () => {
-    const g = (await q(`SELECT id FROM grade_level ORDER BY ordinal LIMIT 2`)) as { id: string }[];
-    const a = await newUser();
-    await acl.assignRole({ userId: a, roleName: "student_counselor", branchId: b1, actor: root });
-    const other = await newUser();
-    await acl.assignRole({ userId: other, roleName: "student_counselor", branchId: b2, actor: root });
-    const [ka, ko] = [await staffCookie(a), await staffCookie(other)];
-    const sid = (await post("/admin/students", body({ fullName: "Grade Route" }), ka)).json.student.id as string;
-    eq((await post(`/admin/students/${sid}/grade`, { gradeLevelId: g[0]!.id }, ko)).status, 403);
-    eq((await post(`/admin/students/${sid}/grade`, { gradeLevelId: "nope" }, ka)).status, 400);
-    eq((await post(`/admin/students/${sid}/grade`, { gradeLevelId: g[0]!.id, extra: 1 }, ka)).status, 400);
-    const ok = await post(`/admin/students/${sid}/grade`, { gradeLevelId: g[0]!.id }, ka);
-    eq([ok.status, ok.json.level.gradeLevelId], [200, g[0]!.id]);
-    const same = await post(`/admin/students/${sid}/grade`, { gradeLevelId: g[0]!.id }, ka);
-    eq([same.status, same.json.error.code], [400, "invalid_input"]);
-    const detail = await get(`/admin/students/${sid}`, ka);
-    eq([detail.json.levels.length, detail.json.levels[0].gradeLevelId, detail.json.branches[0].name.length > 0], [1, g[0]!.id, true]);
-  });
+    const g = (await q(
+      `SELECT id FROM grade_level ORDER BY ordinal LIMIT 2`
+    )) as { id: string }[]
+    const a = await newUser()
+    await acl.assignRole({
+      userId: a,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    const other = await newUser()
+    await acl.assignRole({
+      userId: other,
+      roleName: "student_counselor",
+      branchId: b2,
+      actor: root,
+    })
+    const [ka, ko] = [await staffCookie(a), await staffCookie(other)]
+    const sid = (
+      await post("/admin/students", body({ fullName: "Grade Route" }), ka)
+    ).json.student.id as string
+    eq(
+      (
+        await post(
+          `/admin/students/${sid}/grade`,
+          { gradeLevelId: g[0]!.id },
+          ko
+        )
+      ).status,
+      403
+    )
+    eq(
+      (await post(`/admin/students/${sid}/grade`, { gradeLevelId: "nope" }, ka))
+        .status,
+      400
+    )
+    eq(
+      (
+        await post(
+          `/admin/students/${sid}/grade`,
+          { gradeLevelId: g[0]!.id, extra: 1 },
+          ka
+        )
+      ).status,
+      400
+    )
+    const ok = await post(
+      `/admin/students/${sid}/grade`,
+      { gradeLevelId: g[0]!.id },
+      ka
+    )
+    eq([ok.status, ok.json.level.gradeLevelId], [200, g[0]!.id])
+    const same = await post(
+      `/admin/students/${sid}/grade`,
+      { gradeLevelId: g[0]!.id },
+      ka
+    )
+    eq([same.status, same.json.error.code], [400, "invalid_input"])
+    const detail = await get(`/admin/students/${sid}`, ka)
+    eq(
+      [
+        detail.json.levels.length,
+        detail.json.levels[0].gradeLevelId,
+        detail.json.branches[0].name.length > 0,
+      ],
+      [1, g[0]!.id, true]
+    )
+  })
 
   test("enrolment routes: list by branch scope, the student must be visible, grade override with a reason, drop needs a reason, strict bodies", async () => {
-    const subj = await id(`INSERT INTO subject (name) VALUES ('Enrol Route Subject')`);
-    const g = (await q(`SELECT id FROM grade_level ORDER BY ordinal LIMIT 2`)) as { id: string }[];
-    const cls = await id(`INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, 'Enrol route class', 'class', 'active')`, [subj, b1]);
-    await q(`INSERT INTO course_grade_level (course_id, grade_level_id) VALUES ($1, $2)`, [cls, g[0]!.id]);
-    const a = await newUser();
-    await acl.assignRole({ userId: a, roleName: "student_counselor", branchId: b1, actor: root });
-    const other = await newUser();
-    await acl.assignRole({ userId: other, roleName: "student_counselor", branchId: b2, actor: root });
-    const [ka, ko] = [await staffCookie(a), await staffCookie(other)];
-    const stu = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('ENR-R1', 'Enrol Route', '2014-01-01')`);
-    await q(`INSERT INTO student_level (student_id, grade_level_id, from_date) VALUES ($1, $2, '2020-01-01')`, [stu, g[1]!.id]);
-    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary, joined_on) VALUES ($1, $2, true, '2020-01-01')`, [stu, b1]);
+    const subj = await id(
+      `INSERT INTO subject (name) VALUES ('Enrol Route Subject')`
+    )
+    const g = (await q(
+      `SELECT id FROM grade_level ORDER BY ordinal LIMIT 2`
+    )) as { id: string }[]
+    const cls = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, 'Enrol route class', 'class', 'active')`,
+      [subj, b1]
+    )
+    await q(
+      `INSERT INTO course_grade_level (course_id, grade_level_id) VALUES ($1, $2)`,
+      [cls, g[0]!.id]
+    )
+    const a = await newUser()
+    await acl.assignRole({
+      userId: a,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    const other = await newUser()
+    await acl.assignRole({
+      userId: other,
+      roleName: "student_counselor",
+      branchId: b2,
+      actor: root,
+    })
+    const [ka, ko] = [await staffCookie(a), await staffCookie(other)]
+    const stu = await id(
+      `INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('ENR-R1', 'Enrol Route', '2014-01-01')`
+    )
+    await q(
+      `INSERT INTO student_level (student_id, grade_level_id, from_date) VALUES ($1, $2, '2020-01-01')`,
+      [stu, g[1]!.id]
+    )
+    await q(
+      `INSERT INTO student_branch (student_id, branch_id, is_primary, joined_on) VALUES ($1, $2, true, '2020-01-01')`,
+      [stu, b1]
+    )
 
-    eq((await get("/admin/enrollments", "sms_session=bogus")).status, 401);
-    eq((await get(`/admin/enrollments?studentId=${stu}`, ka)).json.enrollments, []);
-    eq((await get("/admin/enrollments", ka)).status, 400);
-    eq((await get("/admin/enrollments?studentId=nope", ka)).status, 400);
+    eq((await get("/admin/enrollments", "sms_session=bogus")).status, 401)
+    eq(
+      (await get(`/admin/enrollments?studentId=${stu}`, ka)).json.enrollments,
+      []
+    )
+    eq((await get("/admin/enrollments", ka)).status, 400)
+    eq((await get("/admin/enrollments?studentId=nope", ka)).status, 400)
 
     // the student is in branch 1 only: a counsellor of branch 2 may not enrol them anywhere, even where they may enrol
-    const cls2 = await id(`INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, 'Enrol route class 2', 'class', 'active')`, [subj, b2]);
-    const unseen = await post("/admin/enrollments", { studentId: stu, courseId: cls2 }, ko);
-    eq([unseen.status, unseen.json.error.code], [403, "forbidden"]);
+    const cls2 = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, 'Enrol route class 2', 'class', 'active')`,
+      [subj, b2]
+    )
+    const unseen = await post(
+      "/admin/enrollments",
+      { studentId: stu, courseId: cls2 },
+      ko
+    )
+    eq([unseen.status, unseen.json.error.code], [403, "forbidden"])
 
-    const wrong = await post("/admin/enrollments", { studentId: stu, courseId: cls }, ka);
-    eq([wrong.status, wrong.json.error.code], [422, "grade_not_allowed"]);
-    eq((await post("/admin/enrollments", { studentId: stu, courseId: cls, gradeOverride: { reason: "  " } }, ka)).status, 400);
-    eq((await post("/admin/enrollments", { studentId: stu, courseId: cls, gradeOverride: { reason: "ok", by: "x" } }, ka)).status, 400);
-    eq((await post("/admin/enrollments", { studentId: stu, courseId: cls, extra: 1 }, ka)).status, 400);
-    const ok = await post("/admin/enrollments", { studentId: stu, courseId: cls, gradeOverride: { reason: "Gifted student" } }, ka);
-    eq(ok.status, 201);
-    const audit = (await q(`SELECT actor_user_id, reason FROM audit_log WHERE action = 'enrollment.grade_override' AND entity_id = $1`, [stu])) as { actor_user_id: string; reason: string }[];
-    eq([audit.length, audit[0]!.actor_user_id, audit[0]!.reason], [1, a, "Gifted student"]);
+    const wrong = await post(
+      "/admin/enrollments",
+      { studentId: stu, courseId: cls },
+      ka
+    )
+    eq([wrong.status, wrong.json.error.code], [422, "grade_not_allowed"])
+    eq(
+      (
+        await post(
+          "/admin/enrollments",
+          { studentId: stu, courseId: cls, gradeOverride: { reason: "  " } },
+          ka
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/enrollments",
+          {
+            studentId: stu,
+            courseId: cls,
+            gradeOverride: { reason: "ok", by: "x" },
+          },
+          ka
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/enrollments",
+          { studentId: stu, courseId: cls, extra: 1 },
+          ka
+        )
+      ).status,
+      400
+    )
+    const ok = await post(
+      "/admin/enrollments",
+      {
+        studentId: stu,
+        courseId: cls,
+        gradeOverride: { reason: "Gifted student" },
+      },
+      ka
+    )
+    eq(ok.status, 201)
+    const audit = (await q(
+      `SELECT actor_user_id, reason FROM audit_log WHERE action = 'enrollment.grade_override' AND entity_id = $1`,
+      [stu]
+    )) as { actor_user_id: string; reason: string }[]
+    eq(
+      [audit.length, audit[0]!.actor_user_id, audit[0]!.reason],
+      [1, a, "Gifted student"]
+    )
 
-    const mine = await get(`/admin/enrollments?studentId=${stu}`, ka);
-    eq([mine.status, mine.json.enrollments.length, mine.json.enrollments[0].course.id, mine.json.enrollments[0].status], [200, 1, cls, "active"]);
-    eq((await get(`/admin/enrollments?studentId=${stu}`, ko)).json.enrollments, []);
-    eq((await get(`/admin/enrollments?courseId=${cls}`, ka)).json.enrollments.length, 1);
-    eq((await get(`/admin/enrollments?courseId=${cls}`, ko)).json.enrollments, []);
+    const mine = await get(`/admin/enrollments?studentId=${stu}`, ka)
+    eq(
+      [
+        mine.status,
+        mine.json.enrollments.length,
+        mine.json.enrollments[0].course.id,
+        mine.json.enrollments[0].status,
+      ],
+      [200, 1, cls, "active"]
+    )
+    eq(
+      (await get(`/admin/enrollments?studentId=${stu}`, ko)).json.enrollments,
+      []
+    )
+    eq(
+      (await get(`/admin/enrollments?courseId=${cls}`, ka)).json.enrollments
+        .length,
+      1
+    )
+    eq(
+      (await get(`/admin/enrollments?courseId=${cls}`, ko)).json.enrollments,
+      []
+    )
 
-    const enrolId = mine.json.enrollments[0].id as string;
-    eq((await post(`/admin/enrollments/${enrolId}/drop`, {}, ka)).status, 400);
-    eq((await post(`/admin/enrollments/${enrolId}/drop`, { reason: "   " }, ka)).status, 400);
-    eq((await post(`/admin/enrollments/${enrolId}/drop`, { reason: "x", extra: 1 }, ka)).status, 400);
-    eq((await post(`/admin/enrollments/${enrolId}/drop`, { reason: "moved" }, ko)).status, 403);
-    const dropped = await post(`/admin/enrollments/${enrolId}/drop`, { reason: "moved" }, ka);
-    eq([dropped.status, dropped.json.enrollment.status], [200, "dropped"]);
-    eq((await get(`/admin/enrollments?studentId=${stu}`, ka)).json.enrollments[0].endReason, "dropped");
-  });
-});
+    const enrolId = mine.json.enrollments[0].id as string
+    eq((await post(`/admin/enrollments/${enrolId}/drop`, {}, ka)).status, 400)
+    eq(
+      (await post(`/admin/enrollments/${enrolId}/drop`, { reason: "   " }, ka))
+        .status,
+      400
+    )
+    eq(
+      (
+        await post(
+          `/admin/enrollments/${enrolId}/drop`,
+          { reason: "x", extra: 1 },
+          ka
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          `/admin/enrollments/${enrolId}/drop`,
+          { reason: "moved" },
+          ko
+        )
+      ).status,
+      403
+    )
+    const dropped = await post(
+      `/admin/enrollments/${enrolId}/drop`,
+      { reason: "moved" },
+      ka
+    )
+    eq([dropped.status, dropped.json.enrollment.status], [200, "dropped"])
+    eq(
+      (await get(`/admin/enrollments?studentId=${stu}`, ka)).json.enrollments[0]
+        .endReason,
+      "dropped"
+    )
+  })
+})
 
 describe("attendance, lecturer portal and exams", () => {
-  const subj = id(`INSERT INTO subject (name) VALUES ('Route Science')`);
-  let k = 0;
+  const subj = id(`INSERT INTO subject (name) VALUES ('Route Science')`)
+  let k = 0
   async function enrolledStudent(courseId: string) {
-    const userId = await newUser();
-    const studentId = await id(`INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,$2,$3,'2012-01-01')`, [userId, `AT${++k}`, `Pupil ${k}`]);
-    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [studentId, b1]);
-    await q(`INSERT INTO enrollment (course_id, student_id, access_starts_on) VALUES ($1,$2,'2027-01-01')`, [courseId, studentId]);
-    return { userId, studentId };
+    const userId = await newUser()
+    const studentId = await id(
+      `INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,$2,$3,'2012-01-01')`,
+      [userId, `AT${++k}`, `Pupil ${k}`]
+    )
+    await q(
+      `INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`,
+      [studentId, b1]
+    )
+    await q(
+      `INSERT INTO enrollment (course_id, student_id, access_starts_on) VALUES ($1,$2,'2027-01-01')`,
+      [courseId, studentId]
+    )
+    return { userId, studentId }
   }
 
   test("markers work in their branch only; students and parents see the result; a marked session cannot be cancelled", async () => {
-    const courseId = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled, delivery_mode) VALUES ($1,$2,'Route Class','class','scheduled',true,'physical')`, [await subj, b1]);
-    const pupil = await enrolledStudent(courseId);
-    const m1 = await newUser();
-    const m2 = await newUser();
-    await acl.assignRole({ userId: m1, roleName: "attendance_marker", branchId: b1, actor: root });
-    await acl.assignRole({ userId: m2, roleName: "attendance_marker", branchId: b2, actor: root });
-    const [k1, k2] = [await staffCookie(m1), await staffCookie(m2)];
+    const courseId = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled, delivery_mode) VALUES ($1,$2,'Route Class','class','scheduled',true,'physical')`,
+      [await subj, b1]
+    )
+    const pupil = await enrolledStudent(courseId)
+    const m1 = await newUser()
+    const m2 = await newUser()
+    await acl.assignRole({
+      userId: m1,
+      roleName: "attendance_marker",
+      branchId: b1,
+      actor: root,
+    })
+    await acl.assignRole({
+      userId: m2,
+      roleName: "attendance_marker",
+      branchId: b2,
+      actor: root,
+    })
+    const [k1, k2] = [await staffCookie(m1), await staffCookie(m2)]
 
-    const sess = { courseId, sessionDate: "2027-03-10", startsAt: "16:00", endsAt: "18:00" };
-    const denied = await post("/admin/attendance/sessions", sess, k2);
-    eq([denied.status, denied.json.error.code], [403, "forbidden"]);
-    const made = await post("/admin/attendance/sessions", sess, k1);
-    eq(made.status, 201);
-    const sid = made.json.session.id as string;
-    eq((await post("/admin/attendance/sessions", sess, k1)).status, 422);
-    eq((await get(`/admin/attendance/sessions/${sid}/roster`, k2)).status, 403);
-    eq((await get(`/admin/attendance/sessions/${sid}/roster`, k1)).json.students.map((s: { studentId: string }) => s.studentId), [pupil.studentId]);
+    const sess = {
+      courseId,
+      sessionDate: "2027-03-10",
+      startsAt: "16:00",
+      endsAt: "18:00",
+    }
+    const denied = await post("/admin/attendance/sessions", sess, k2)
+    eq([denied.status, denied.json.error.code], [403, "forbidden"])
+    const made = await post("/admin/attendance/sessions", sess, k1)
+    eq(made.status, 201)
+    const sid = made.json.session.id as string
+    eq((await post("/admin/attendance/sessions", sess, k1)).status, 422)
+    eq((await get(`/admin/attendance/sessions/${sid}/roster`, k2)).status, 403)
+    eq(
+      (
+        await get(`/admin/attendance/sessions/${sid}/roster`, k1)
+      ).json.students.map((s: { studentId: string }) => s.studentId),
+      [pupil.studentId]
+    )
 
-    eq((await post(`/admin/attendance/sessions/${sid}/mark`, { entries: [{ studentId: pupil.studentId, status: "bogus" }] }, k1)).status, 400);
-    eq((await post(`/admin/attendance/sessions/${sid}/mark`, { entries: [{ studentId: pupil.studentId, status: "present" }] }, k2)).status, 403);
-    eq((await post(`/admin/attendance/sessions/${sid}/mark`, { entries: [{ studentId: pupil.studentId, status: "present" }] }, k1)).status, 200);
-    eq((await post(`/admin/attendance/sessions/${sid}/mark-remaining-absent`, {}, k1)).json.marked, 0);
-    const cancel = await post(`/admin/attendance/sessions/${sid}/cancel`, {}, k1);
-    eq([cancel.status, cancel.json.error.code], [422, "session_has_attendance"]);
+    eq(
+      (
+        await post(
+          `/admin/attendance/sessions/${sid}/mark`,
+          { entries: [{ studentId: pupil.studentId, status: "bogus" }] },
+          k1
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          `/admin/attendance/sessions/${sid}/mark`,
+          { entries: [{ studentId: pupil.studentId, status: "present" }] },
+          k2
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          `/admin/attendance/sessions/${sid}/mark`,
+          { entries: [{ studentId: pupil.studentId, status: "present" }] },
+          k1
+        )
+      ).status,
+      200
+    )
+    eq(
+      (
+        await post(
+          `/admin/attendance/sessions/${sid}/mark-remaining-absent`,
+          {},
+          k1
+        )
+      ).json.marked,
+      0
+    )
+    const cancel = await post(
+      `/admin/attendance/sessions/${sid}/cancel`,
+      {},
+      k1
+    )
+    eq([cancel.status, cancel.json.error.code], [422, "session_has_attendance"])
 
-    const mine = await get("/student/attendance", await plainCookie(pupil.userId));
-    eq(mine.status, 200);
-    eq(JSON.stringify(mine.json).includes('"present":1'), true);
-    eq((await get(`/admin/students/${pupil.studentId}/attendance`, k1)).status, 200);
-    eq((await get(`/admin/students/${pupil.studentId}/attendance`, k2)).status, 403);
+    const mine = await get(
+      "/student/attendance",
+      await plainCookie(pupil.userId)
+    )
+    eq(mine.status, 200)
+    eq(JSON.stringify(mine.json).includes('"present":1'), true)
+    eq(
+      (await get(`/admin/students/${pupil.studentId}/attendance`, k1)).status,
+      200
+    )
+    eq(
+      (await get(`/admin/students/${pupil.studentId}/attendance`, k2)).status,
+      403
+    )
 
-    const pu = await newUser({ username: "parent-94771237777", phone: "94771237777" });
-    const g = await id(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('Mum','94771237777',$1,true)`, [pu]);
-    await q(`INSERT INTO student_guardian (student_id, guardian_id, relationship, is_primary) VALUES ($1,$2,'mother',true)`, [pupil.studentId, g]);
-    const stranger = await enrolledStudent(courseId);
-    const pc = (await post("/auth/sign-in", { identifier: "0771237777", password: GOOD })).cookie!;
-    eq((await get(`/parent/children/${pupil.studentId}/attendance`, pc)).status, 200);
-    eq((await get(`/parent/children/${stranger.studentId}/attendance`, pc)).status, 403);
+    const pu = await newUser({
+      username: "parent-94771237777",
+      phone: "94771237777",
+    })
+    const g = await id(
+      `INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('Mum','94771237777',$1,true)`,
+      [pu]
+    )
+    await q(
+      `INSERT INTO student_guardian (student_id, guardian_id, relationship, is_primary) VALUES ($1,$2,'mother',true)`,
+      [pupil.studentId, g]
+    )
+    const stranger = await enrolledStudent(courseId)
+    const pc = (
+      await post("/auth/sign-in", { identifier: "0771237777", password: GOOD })
+    ).cookie!
+    eq(
+      (await get(`/parent/children/${pupil.studentId}/attendance`, pc)).status,
+      200
+    )
+    eq(
+      (await get(`/parent/children/${stranger.studentId}/attendance`, pc))
+        .status,
+      403
+    )
 
     // dates: an impossible day is a 400 on both portals; from is inclusive and to is exclusive
-    for (const path of ["/student/attendance", `/parent/children/${pupil.studentId}/attendance`]) {
-      const ck = path.startsWith("/student") ? await plainCookie(pupil.userId) : pc;
-      for (const bad of ["from=2027-02-30", "to=2027-13-01", "from=2027-00-10"]) {
-        const r = await get(`${path}?${bad}`, ck);
-        eq([r.status, r.json.error.code], [400, "invalid_request"], `${path}?${bad}`);
+    for (const path of [
+      "/student/attendance",
+      `/parent/children/${pupil.studentId}/attendance`,
+    ]) {
+      const ck = path.startsWith("/student")
+        ? await plainCookie(pupil.userId)
+        : pc
+      for (const bad of [
+        "from=2027-02-30",
+        "to=2027-13-01",
+        "from=2027-00-10",
+      ]) {
+        const r = await get(`${path}?${bad}`, ck)
+        eq(
+          [r.status, r.json.error.code],
+          [400, "invalid_request"],
+          `${path}?${bad}`
+        )
       }
-      eq((await get(`${path}?from=2027-03-10&to=2027-03-11`, ck)).json.sessions, 1, "inclusive from");
-      eq((await get(`${path}?from=2027-03-01&to=2027-03-10`, ck)).json.sessions, 0, "exclusive to");
+      eq(
+        (await get(`${path}?from=2027-03-10&to=2027-03-11`, ck)).json.sessions,
+        1,
+        "inclusive from"
+      )
+      eq(
+        (await get(`${path}?from=2027-03-01&to=2027-03-10`, ck)).json.sessions,
+        0,
+        "exclusive to"
+      )
     }
 
     // a guardian who is also staff with students.read in this branch still sees only their own children through the parent portal
-    await acl.assignRole({ userId: pu, roleName: "student_counselor", branchId: b1, actor: root });
-    await q(`UPDATE "user" SET email = 'dual-role@example.com' WHERE id = $1`, [pu]); // so the helper can sign them in
-    const both = await staffCookie(pu); // staff need two-step sign-in; the same account is still the parent
-    eq((await get(`/admin/students/${stranger.studentId}/attendance`, both)).status, 200, "as staff they may read this student");
-    eq((await get(`/parent/children/${stranger.studentId}/attendance`, both)).status, 403);
-    eq((await get(`/parent/children/${stranger.studentId}/content`, both)).status, 403);
-    eq((await get(`/parent/children/${pupil.studentId}/content`, both)).status, 200);
-    eq((await get(`/parent/children/${pupil.studentId}/attendance`, both)).status, 200);
-  });
+    await acl.assignRole({
+      userId: pu,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    await q(`UPDATE "user" SET email = 'dual-role@example.com' WHERE id = $1`, [
+      pu,
+    ]) // so the helper can sign them in
+    const both = await staffCookie(pu) // staff need two-step sign-in; the same account is still the parent
+    eq(
+      (await get(`/admin/students/${stranger.studentId}/attendance`, both))
+        .status,
+      200,
+      "as staff they may read this student"
+    )
+    eq(
+      (await get(`/parent/children/${stranger.studentId}/attendance`, both))
+        .status,
+      403
+    )
+    eq(
+      (await get(`/parent/children/${stranger.studentId}/content`, both))
+        .status,
+      403
+    )
+    eq(
+      (await get(`/parent/children/${pupil.studentId}/content`, both)).status,
+      200
+    )
+    eq(
+      (await get(`/parent/children/${pupil.studentId}/attendance`, both))
+        .status,
+      200
+    )
+  })
 
   test("a lecturer builds and runs an exam on their own course; other lecturers are kept out; root can fix a question", async () => {
-    const courseId = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Exam Class','class','scheduled',false)`, [await subj, b1]);
-    const otherCourse = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Not Mine','class','scheduled',false)`, [await subj, b1]);
-    const lu1 = await newUser();
-    const lu2 = await newUser();
-    const lec1 = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Lec One', $1)`, [lu1]);
-    const lec2 = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Lec Two', $1)`, [lu2]);
-    for (const l of [lec1, lec2]) await acl.setLecturerPortal({ lecturerId: l, enabled: true, actor: root });
-    await q(`INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2)`, [courseId, lec1]);
-    const [c1, c2] = [await plainCookie(lu1), await plainCookie(lu2)];
-    const pupil = await enrolledStudent(courseId);
-    const pupil2 = await enrolledStudent(courseId);
+    const courseId = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Exam Class','class','scheduled',false)`,
+      [await subj, b1]
+    )
+    const otherCourse = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Not Mine','class','scheduled',false)`,
+      [await subj, b1]
+    )
+    const lu1 = await newUser()
+    const lu2 = await newUser()
+    const lec1 = await id(
+      `INSERT INTO lecturer (full_name, user_id) VALUES ('Lec One', $1)`,
+      [lu1]
+    )
+    const lec2 = await id(
+      `INSERT INTO lecturer (full_name, user_id) VALUES ('Lec Two', $1)`,
+      [lu2]
+    )
+    for (const l of [lec1, lec2])
+      await acl.setLecturerPortal({ lecturerId: l, enabled: true, actor: root })
+    await q(
+      `INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2)`,
+      [courseId, lec1]
+    )
+    const [c1, c2] = [await plainCookie(lu1), await plainCookie(lu2)]
+    const pupil = await enrolledStudent(courseId)
+    const pupil2 = await enrolledStudent(courseId)
 
-    eq((await get("/admin/payments", c1)).status, 403);
-    const opt = [{ body: "Right", isCorrect: true }, { body: "Wrong", isCorrect: false }];
-    const q1 = (await post("/lecturer/questions", { body: "Two plus two?", options: opt, defaultMarks: 2 }, c1)).json.question.id as string;
-    const q2 = (await post("/lecturer/questions", { body: "Capital of Sri Lanka?", options: opt, defaultMarks: 2 }, c1)).json.question.id as string;
-    eq((await post("/lecturer/questions", { body: "x", options: [{ body: "a", isCorrect: true }] }, c1)).status, 400);
+    eq((await get("/admin/payments", c1)).status, 403)
+    const opt = [
+      { body: "Right", isCorrect: true },
+      { body: "Wrong", isCorrect: false },
+    ]
+    const q1 = (
+      await post(
+        "/lecturer/questions",
+        { body: "Two plus two?", options: opt, defaultMarks: 2 },
+        c1
+      )
+    ).json.question.id as string
+    const q2 = (
+      await post(
+        "/lecturer/questions",
+        { body: "Capital of Sri Lanka?", options: opt, defaultMarks: 2 },
+        c1
+      )
+    ).json.question.id as string
+    eq(
+      (
+        await post(
+          "/lecturer/questions",
+          { body: "x", options: [{ body: "a", isCorrect: true }] },
+          c1
+        )
+      ).status,
+      400
+    )
     // Revoking the lecturer role closes question creation even while the portal flag stays on (as it does for updates); restoring it reopens it.
-    await acl.revokeRole({ userId: lu2, roleName: "lecturer", actor: root });
-    eq((await post("/lecturer/questions", { body: "Revoked", options: opt, defaultMarks: 1 }, c2)).status, 403, "no role, no new questions");
-    await acl.assignRole({ userId: lu2, roleName: "lecturer", actor: root });
-    eq((await post("/lecturer/questions", { body: "Restored", options: opt, defaultMarks: 1 }, c2)).status, 201, "role back");
+    await acl.revokeRole({ userId: lu2, roleName: "lecturer", actor: root })
+    eq(
+      (
+        await post(
+          "/lecturer/questions",
+          { body: "Revoked", options: opt, defaultMarks: 1 },
+          c2
+        )
+      ).status,
+      403,
+      "no role, no new questions"
+    )
+    await acl.assignRole({ userId: lu2, roleName: "lecturer", actor: root })
+    eq(
+      (
+        await post(
+          "/lecturer/questions",
+          { body: "Restored", options: opt, defaultMarks: 1 },
+          c2
+        )
+      ).status,
+      201,
+      "role back"
+    )
 
-    const window = { opensAt: "2027-03-10T08:00:00Z", closesAt: "2027-03-10T12:00:00Z", maxAttempts: 1 };
-    const notMine = await post("/lecturer/exams", { title: "Bad", mode: "online_mcq", courseIds: [otherCourse], ...window }, c1);
-    eq([notMine.status, notMine.json.error.code], [403, "forbidden"]);
-    const made = await post("/lecturer/exams", { title: "Route Quiz", mode: "online_mcq", courseIds: [courseId], ...window }, c1);
-    eq(made.status, 201);
-    const examId = made.json.exam.id as string;
+    const window = {
+      opensAt: "2027-03-10T08:00:00Z",
+      closesAt: "2027-03-10T12:00:00Z",
+      maxAttempts: 1,
+    }
+    const notMine = await post(
+      "/lecturer/exams",
+      { title: "Bad", mode: "online_mcq", courseIds: [otherCourse], ...window },
+      c1
+    )
+    eq([notMine.status, notMine.json.error.code], [403, "forbidden"])
+    const made = await post(
+      "/lecturer/exams",
+      {
+        title: "Route Quiz",
+        mode: "online_mcq",
+        courseIds: [courseId],
+        ...window,
+      },
+      c1
+    )
+    eq(made.status, 201)
+    const examId = made.json.exam.id as string
 
-    eq((await call("PUT", `/lecturer/questions/${q1}`, { body: { body: "Hacked", options: opt }, cookie: c2 })).status, 403);
-    eq((await call("PUT", `/lecturer/exams/${examId}/questions`, { body: { questions: [{ questionId: q1 }] }, cookie: c2 })).status, 403);
-    eq((await post(`/lecturer/exams/${examId}/publish`, {}, c2)).status, 403);
-    eq((await call("PUT", `/lecturer/exams/${examId}/questions`, { body: { questions: [{ questionId: q1 }, { questionId: q2 }] }, cookie: c1 })).status, 200);
-    eq((await post(`/lecturer/exams/${examId}/publish`, {}, c1)).status, 200);
+    eq(
+      (
+        await call("PUT", `/lecturer/questions/${q1}`, {
+          body: { body: "Hacked", options: opt },
+          cookie: c2,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call("PUT", `/lecturer/exams/${examId}/questions`, {
+          body: { questions: [{ questionId: q1 }] },
+          cookie: c2,
+        })
+      ).status,
+      403
+    )
+    eq((await post(`/lecturer/exams/${examId}/publish`, {}, c2)).status, 403)
+    eq(
+      (
+        await call("PUT", `/lecturer/exams/${examId}/questions`, {
+          body: { questions: [{ questionId: q1 }, { questionId: q2 }] },
+          cookie: c1,
+        })
+      ).status,
+      200
+    )
+    eq((await post(`/lecturer/exams/${examId}/publish`, {}, c1)).status, 200)
 
-    const sc = await plainCookie(pupil.userId);
-    eq((await post("/lecturer/questions", { body: "x", options: opt }, sc)).status, 403);
-    eq((await post("/admin/exams/exams", { title: "x", mode: "paper", courseIds: [courseId] }, sc)).status, 403);
-    const started = await post(`/student/exams/${examId}/attempts`, {}, sc);
-    eq(started.status, 201);
-    const paper = started.json.paper;
-    eq(JSON.stringify(paper).includes("isCorrect"), false);
-    const attemptId = paper.attemptId as string;
-    const answers = paper.questions.map((x: { examQuestionId: string }) => ({ examQuestionId: x.examQuestionId, selectedOptionKey: "A" }));
-    eq((await call("PUT", `/student/attempts/${attemptId}/answers`, { body: { answers }, cookie: sc })).status, 200);
-    eq((await get(`/student/attempts/${attemptId}`, await plainCookie(pupil2.userId))).status >= 400, true);
-    eq((await post(`/student/attempts/${attemptId}/submit`, {}, await plainCookie(pupil2.userId))).status >= 400, true);
-    const submitted = await post(`/student/attempts/${attemptId}/submit`, {}, sc);
+    const sc = await plainCookie(pupil.userId)
+    eq(
+      (await post("/lecturer/questions", { body: "x", options: opt }, sc))
+        .status,
+      403
+    )
+    eq(
+      (
+        await post(
+          "/admin/exams/exams",
+          { title: "x", mode: "paper", courseIds: [courseId] },
+          sc
+        )
+      ).status,
+      403
+    )
+    const started = await post(`/student/exams/${examId}/attempts`, {}, sc)
+    eq(started.status, 201)
+    const paper = started.json.paper
+    eq(JSON.stringify(paper).includes("isCorrect"), false)
+    const attemptId = paper.attemptId as string
+    const answers = paper.questions.map((x: { examQuestionId: string }) => ({
+      examQuestionId: x.examQuestionId,
+      selectedOptionKey: "A",
+    }))
+    eq(
+      (
+        await call("PUT", `/student/attempts/${attemptId}/answers`, {
+          body: { answers },
+          cookie: sc,
+        })
+      ).status,
+      200
+    )
+    eq(
+      (
+        await get(
+          `/student/attempts/${attemptId}`,
+          await plainCookie(pupil2.userId)
+        )
+      ).status >= 400,
+      true
+    )
+    eq(
+      (
+        await post(
+          `/student/attempts/${attemptId}/submit`,
+          {},
+          await plainCookie(pupil2.userId)
+        )
+      ).status >= 400,
+      true
+    )
+    const submitted = await post(
+      `/student/attempts/${attemptId}/submit`,
+      {},
+      sc
+    )
     // the default exam shows results only after release: the attempt answers carry the status but no score
-    eq([submitted.status, submitted.json.status, submitted.json.score], [200, "graded", null]);
-    const readBack = await get(`/student/attempts/${attemptId}`, sc);
-    eq([readBack.status, readBack.json.score, readBack.json.scoreHidden], [200, null, true]);
-    eq((await get(`/student/exams/${examId}/result`, sc)).json.visible, false);
-    eq((await post(`/student/exams/${examId}/attempts`, {}, sc)).status >= 400, true);
+    eq(
+      [submitted.status, submitted.json.status, submitted.json.score],
+      [200, "graded", null]
+    )
+    const readBack = await get(`/student/attempts/${attemptId}`, sc)
+    eq(
+      [readBack.status, readBack.json.score, readBack.json.scoreHidden],
+      [200, null, true]
+    )
+    eq((await get(`/student/exams/${examId}/result`, sc)).json.visible, false)
+    eq(
+      (await post(`/student/exams/${examId}/attempts`, {}, sc)).status >= 400,
+      true
+    )
 
-    eq((await get(`/lecturer/exams/${examId}/results`, c2)).status, 403);
-    const res = await get(`/lecturer/exams/${examId}/results`, c1);
-    eq(res.status, 200);
-    eq(JSON.stringify(res.json).includes(pupil.studentId), true);
-    const rel = await post(`/lecturer/exams/${examId}/release`, {}, c1);
-    eq([rel.status, rel.json.error.code], [403, "forbidden"]);
+    eq((await get(`/lecturer/exams/${examId}/results`, c2)).status, 403)
+    const res = await get(`/lecturer/exams/${examId}/results`, c1)
+    eq(res.status, 200)
+    eq(JSON.stringify(res.json).includes(pupil.studentId), true)
+    const rel = await post(`/lecturer/exams/${examId}/release`, {}, c1)
+    eq([rel.status, rel.json.error.code], [403, "forbidden"])
 
-    const rootCookie = await staffCookie(root);
-    const fixed = await call("PUT", `/admin/exams/questions/${q1}`, { body: { body: "Two plus two equals?", options: opt }, cookie: rootCookie });
-    eq(fixed.status, 200);
-    const counselor = await newUser();
-    await acl.assignRole({ userId: counselor, roleName: "student_counselor", actor: root });
-    const refused = await call("PUT", `/admin/exams/questions/${q1}`, { body: { body: "Nope", options: opt }, cookie: await staffCookie(counselor) });
-    eq(refused.status, 403);
-  });
+    const rootCookie = await staffCookie(root)
+    const fixed = await call("PUT", `/admin/exams/questions/${q1}`, {
+      body: { body: "Two plus two equals?", options: opt },
+      cookie: rootCookie,
+    })
+    eq(fixed.status, 200)
+    const counselor = await newUser()
+    await acl.assignRole({
+      userId: counselor,
+      roleName: "student_counselor",
+      actor: root,
+    })
+    const refused = await call("PUT", `/admin/exams/questions/${q1}`, {
+      body: { body: "Nope", options: opt },
+      cookie: await staffCookie(counselor),
+    })
+    eq(refused.status, 403)
+  })
 
   test("with the online_exams module off every exam route is refused, for every portal that mounts it", async () => {
-    const ON = `'{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true}'::jsonb`;
-    const OFF = `'{"parent_portal": true, "content_store": true, "lecturer_portal": true}'::jsonb`;
-    await q(`UPDATE organization SET enabled_modules = ${ON}`);
+    const ON = `'{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true}'::jsonb`
+    const OFF = `'{"parent_portal": true, "content_store": true, "lecturer_portal": true}'::jsonb`
+    await q(`UPDATE organization SET enabled_modules = ${ON}`)
     // real session users and real resources, built while the module is on, so a refusal can only come from the module
-    const subj = await id(`INSERT INTO subject (name) VALUES ('Off Subject')`);
-    const course = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Off Class','class','scheduled',false)`, [subj, b1]);
-    const lu = await newUser();
-    const lec = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Off Lec', $1)`, [lu]);
-    await acl.setLecturerPortal({ lecturerId: lec, enabled: true, actor: root });
-    await q(`INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2)`, [course, lec]);
-    const lecCookie = await plainCookie(lu);
-    const rootCookie = await staffCookie(root);
-    const su = await newUser();
-    const stu = await id(`INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,$2,$3,'2012-01-01')`, [su, `OFF${++n}`, `Off Pupil ${n}`]);
-    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [stu, b1]);
-    await q(`INSERT INTO enrollment (course_id, student_id, access_starts_on) VALUES ($1,$2,'2020-01-01')`, [course, stu]);
-    const stuCookie = await plainCookie(su);
-    const opts = [{ body: "a", isCorrect: true }, { body: "b", isCorrect: false }];
-    const qn = await post("/lecturer/questions", { body: "Off question", options: opts }, lecCookie);
-    eq(qn.status, 201, "question");
-    const questionId = qn.json.question?.id ?? qn.json.id;
-    const mk = await post("/lecturer/exams", { title: "Off exam", mode: "online_mcq", courseIds: [course], opensAt: "2020-01-01T00:00:00Z", closesAt: "2099-01-01T00:00:00Z", maxAttempts: 2 }, lecCookie);
-    eq(mk.status, 201, "exam");
-    const examId = mk.json.exam.id as string;
-    eq((await call("PUT", `/lecturer/exams/${examId}/questions`, { body: { questions: [{ questionId }] }, cookie: lecCookie })).status, 200);
-    eq((await post(`/lecturer/exams/${examId}/publish`, {}, lecCookie)).status, 200);
-    const started = await post(`/student/exams/${examId}/attempts`, {}, stuCookie);
-    eq(started.status, 201, "attempt");
-    const attemptId = started.json.paper.attemptId as string;
-    const examQuestionId = started.json.paper.questions[0].examQuestionId as string;
-    const paperEx = await post("/lecturer/exams", { title: "Off paper", mode: "paper", courseIds: [course], examDate: "2027-03-20", maxMarks: 100 }, lecCookie);
-    eq(paperEx.status, 201, "paper exam");
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Off Subject')`)
+    const course = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Off Class','class','scheduled',false)`,
+      [subj, b1]
+    )
+    const lu = await newUser()
+    const lec = await id(
+      `INSERT INTO lecturer (full_name, user_id) VALUES ('Off Lec', $1)`,
+      [lu]
+    )
+    await acl.setLecturerPortal({ lecturerId: lec, enabled: true, actor: root })
+    await q(
+      `INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2)`,
+      [course, lec]
+    )
+    const lecCookie = await plainCookie(lu)
+    const rootCookie = await staffCookie(root)
+    const su = await newUser()
+    const stu = await id(
+      `INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,$2,$3,'2012-01-01')`,
+      [su, `OFF${++n}`, `Off Pupil ${n}`]
+    )
+    await q(
+      `INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`,
+      [stu, b1]
+    )
+    await q(
+      `INSERT INTO enrollment (course_id, student_id, access_starts_on) VALUES ($1,$2,'2020-01-01')`,
+      [course, stu]
+    )
+    const stuCookie = await plainCookie(su)
+    const opts = [
+      { body: "a", isCorrect: true },
+      { body: "b", isCorrect: false },
+    ]
+    const qn = await post(
+      "/lecturer/questions",
+      { body: "Off question", options: opts },
+      lecCookie
+    )
+    eq(qn.status, 201, "question")
+    const questionId = qn.json.question?.id ?? qn.json.id
+    const mk = await post(
+      "/lecturer/exams",
+      {
+        title: "Off exam",
+        mode: "online_mcq",
+        courseIds: [course],
+        opensAt: "2020-01-01T00:00:00Z",
+        closesAt: "2099-01-01T00:00:00Z",
+        maxAttempts: 2,
+      },
+      lecCookie
+    )
+    eq(mk.status, 201, "exam")
+    const examId = mk.json.exam.id as string
+    eq(
+      (
+        await call("PUT", `/lecturer/exams/${examId}/questions`, {
+          body: { questions: [{ questionId }] },
+          cookie: lecCookie,
+        })
+      ).status,
+      200
+    )
+    eq(
+      (await post(`/lecturer/exams/${examId}/publish`, {}, lecCookie)).status,
+      200
+    )
+    const started = await post(
+      `/student/exams/${examId}/attempts`,
+      {},
+      stuCookie
+    )
+    eq(started.status, 201, "attempt")
+    const attemptId = started.json.paper.attemptId as string
+    const examQuestionId = started.json.paper.questions[0]
+      .examQuestionId as string
+    const paperEx = await post(
+      "/lecturer/exams",
+      {
+        title: "Off paper",
+        mode: "paper",
+        courseIds: [course],
+        examDate: "2027-03-20",
+        maxMarks: 100,
+      },
+      lecCookie
+    )
+    eq(paperEx.status, 201, "paper exam")
 
-    const routes: [string, string, string, unknown, string][] = [];
-    for (const [prefix, cookie] of [["/lecturer", lecCookie], ["/admin/exams", rootCookie]] as const) {
+    const routes: [string, string, string, unknown, string][] = []
+    for (const [prefix, cookie] of [
+      ["/lecturer", lecCookie],
+      ["/admin/exams", rootCookie],
+    ] as const) {
       routes.push(
-        ["POST", `${prefix}/questions`, prefix, { body: "x", options: opts }, cookie],
-        ["PUT", `${prefix}/questions/${questionId}`, prefix, { body: "x", options: opts }, cookie],
-        ["POST", `${prefix}/exams`, prefix, { title: "t", mode: "paper", courseIds: [course], examDate: "2027-03-20", maxMarks: 100 }, cookie],
-        ["PUT", `${prefix}/exams/${examId}/questions`, prefix, { questions: [{ questionId }] }, cookie],
+        [
+          "POST",
+          `${prefix}/questions`,
+          prefix,
+          { body: "x", options: opts },
+          cookie,
+        ],
+        [
+          "PUT",
+          `${prefix}/questions/${questionId}`,
+          prefix,
+          { body: "x", options: opts },
+          cookie,
+        ],
+        [
+          "POST",
+          `${prefix}/exams`,
+          prefix,
+          {
+            title: "t",
+            mode: "paper",
+            courseIds: [course],
+            examDate: "2027-03-20",
+            maxMarks: 100,
+          },
+          cookie,
+        ],
+        [
+          "PUT",
+          `${prefix}/exams/${examId}/questions`,
+          prefix,
+          { questions: [{ questionId }] },
+          cookie,
+        ],
         ["POST", `${prefix}/exams/${examId}/publish`, prefix, {}, cookie],
         ["POST", `${prefix}/exams/${examId}/close`, prefix, {}, cookie],
-        ["POST", `${prefix}/exams/${paperEx.json.exam.id}/marks`, prefix, { entries: [{ studentId: stu, marks: 1 }] }, cookie],
+        [
+          "POST",
+          `${prefix}/exams/${paperEx.json.exam.id}/marks`,
+          prefix,
+          { entries: [{ studentId: stu, marks: 1 }] },
+          cookie,
+        ],
         ["POST", `${prefix}/exams/${examId}/release`, prefix, {}, cookie],
-        ["GET", `${prefix}/exams/${examId}/results`, prefix, undefined, cookie],
-      );
+        ["GET", `${prefix}/exams/${examId}/results`, prefix, undefined, cookie]
+      )
     }
     routes.push(
       ["POST", `/student/exams/${examId}/attempts`, "/student", {}, stuCookie],
-      ["GET", `/student/attempts/${attemptId}`, "/student", undefined, stuCookie],
-      ["PUT", `/student/attempts/${attemptId}/answers`, "/student", { answers: [{ examQuestionId, selectedOptionKey: "A" }] }, stuCookie],
-      ["POST", `/student/attempts/${attemptId}/submit`, "/student", {}, stuCookie],
-      ["GET", `/student/exams/${examId}/result`, "/student", undefined, stuCookie],
-    );
-    eq(routes.length, 23, "every exam route is in the list: 9 on each of two mounts and 5 for students");
+      [
+        "GET",
+        `/student/attempts/${attemptId}`,
+        "/student",
+        undefined,
+        stuCookie,
+      ],
+      [
+        "PUT",
+        `/student/attempts/${attemptId}/answers`,
+        "/student",
+        { answers: [{ examQuestionId, selectedOptionKey: "A" }] },
+        stuCookie,
+      ],
+      [
+        "POST",
+        `/student/attempts/${attemptId}/submit`,
+        "/student",
+        {},
+        stuCookie,
+      ],
+      [
+        "GET",
+        `/student/exams/${examId}/result`,
+        "/student",
+        undefined,
+        stuCookie,
+      ]
+    )
+    eq(
+      routes.length,
+      23,
+      "every exam route is in the list: 9 on each of two mounts and 5 for students"
+    )
 
-    await q(`UPDATE organization SET enabled_modules = ${OFF}`);
+    await q(`UPDATE organization SET enabled_modules = ${OFF}`)
     try {
       for (const [method, path, , body, cookie] of routes) {
-        const r = await call(method, path, { body, cookie });
-        eq([method, path, r.status, r.json?.error?.code], [method, path, 403, "module_disabled"]);
+        const r = await call(method, path, { body, cookie })
+        eq(
+          [method, path, r.status, r.json?.error?.code],
+          [method, path, 403, "module_disabled"]
+        )
       }
     } finally {
-      await q(`UPDATE organization SET enabled_modules = ${ON}`);
+      await q(`UPDATE organization SET enabled_modules = ${ON}`)
     }
     // the same sessions and resources work again once the module is back, so the refusals above were the module's alone
-    eq((await get(`/student/attempts/${attemptId}`, stuCookie)).status, 200);
-    eq((await get(`/lecturer/exams/${examId}/results`, lecCookie)).status, 200);
-  });
-});
+    eq((await get(`/student/attempts/${attemptId}`, stuCookie)).status, 200)
+    eq((await get(`/lecturer/exams/${examId}/results`, lecCookie)).status, 200)
+  })
+})
 
 describe("fee exceptions, promotion and payouts", () => {
-  const MODULES = `'{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true, "fee_exceptions": true, "commissions": true}'::jsonb`;
-  async function withRole(name: string, codes: string[], branchId: string | null) {
-    await q(`INSERT INTO role (name, description) VALUES ($1, 'custom') ON CONFLICT DO NOTHING`, [name]);
-    for (const code of codes) await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = $1 AND p.code = $2 ON CONFLICT DO NOTHING`, [name, code]);
-    const u = await newUser();
-    await acl.assignRole({ userId: u, roleName: name, branchId, actor: root });
-    return staffCookie(u);
+  const MODULES = `'{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true, "fee_exceptions": true, "commissions": true}'::jsonb`
+  async function withRole(
+    name: string,
+    codes: string[],
+    branchId: string | null
+  ) {
+    await q(
+      `INSERT INTO role (name, description) VALUES ($1, 'custom') ON CONFLICT DO NOTHING`,
+      [name]
+    )
+    for (const code of codes)
+      await q(
+        `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = $1 AND p.code = $2 ON CONFLICT DO NOTHING`,
+        [name, code]
+      )
+    const u = await newUser()
+    await acl.assignRole({ userId: u, roleName: name, branchId, actor: root })
+    return staffCookie(u)
   }
 
   test("fee exceptions follow the course's branch; promotion and payouts need an all-branches role", async () => {
-    await q(`UPDATE organization SET enabled_modules = ${MODULES}`);
-    const subj = await id(`INSERT INTO subject (name) VALUES ('Money Subject')`);
-    const courseId = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Money Course','program','self_paced',false)`, [subj, b1]);
-    const fee = await id(`INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type) VALUES ($1,$2,'Pkg',true,'one_time_package')`, [b1, courseId]);
-    await q(`INSERT INTO fee_rate (fee_structure_id, amount, effective_from) VALUES ($1,'9000','2020-01-01')`, [fee]);
-    const rootCookie = await staffCookie(root);
-    const sid = (await post("/admin/students", { branchId: b1, fullName: "Money Student", dateOfBirth: "1999-01-01" }, rootCookie)).json.student.id as string;
-    await post("/admin/enrollments", { studentId: sid, courseId }, rootCookie);
-    const enrolId = String((await q(`SELECT id FROM enrollment WHERE student_id = $1`, [sid]))[0]!.id);
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Money Subject')`)
+    const courseId = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Money Course','program','self_paced',false)`,
+      [subj, b1]
+    )
+    const fee = await id(
+      `INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type) VALUES ($1,$2,'Pkg',true,'one_time_package')`,
+      [b1, courseId]
+    )
+    await q(
+      `INSERT INTO fee_rate (fee_structure_id, amount, effective_from) VALUES ($1,'9000','2020-01-01')`,
+      [fee]
+    )
+    const rootCookie = await staffCookie(root)
+    const sid = (
+      await post(
+        "/admin/students",
+        { branchId: b1, fullName: "Money Student", dateOfBirth: "1999-01-01" },
+        rootCookie
+      )
+    ).json.student.id as string
+    await post("/admin/enrollments", { studentId: sid, courseId }, rootCookie)
+    const enrolId = String(
+      (await q(`SELECT id FROM enrollment WHERE student_id = $1`, [sid]))[0]!.id
+    )
 
-    const here = await withRole("fee_here", ["fees.override"], b1);
-    const there = await withRole("fee_there", ["fees.override"], b2);
-    const body = { enrollmentId: enrolId, kind: "discount", discountType: "percent", discountValue: "10", effectiveFrom: "2027-03-01", reason: "Sibling discount" };
-    const denied = await post("/admin/fee-exceptions", body, there);
-    eq([denied.status, denied.json.error.code], [403, "forbidden"]);
-    eq((await post("/admin/fee-exceptions", { ...body, reason: "x" }, here)).status, 400);
-    const made = await post("/admin/fee-exceptions", body, here);
-    eq(made.status, 201);
-    const exId = made.json.exception.id as string;
-    eq((await post(`/admin/fee-exceptions/${exId}/end`, {}, there)).status, 403);
-    eq((await post(`/admin/fee-exceptions/${exId}/end`, { effectiveTo: "2027-04-31" }, here)).status, 400);
-    // K: with the module off an authorized operator cannot end it either
-    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"fee_exceptions": false}'::jsonb`);
-    try {
-      const off = await post(`/admin/fee-exceptions/${exId}/end`, { effectiveTo: "2027-04-01" }, here);
-      eq([off.status, off.json.error.code], [403, "module_disabled"]);
-    } finally {
-      await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"fee_exceptions": true}'::jsonb`);
+    const here = await withRole("fee_here", ["fees.override"], b1)
+    const there = await withRole("fee_there", ["fees.override"], b2)
+    const body = {
+      enrollmentId: enrolId,
+      kind: "discount",
+      discountType: "percent",
+      discountValue: "10",
+      effectiveFrom: "2027-03-01",
+      reason: "Sibling discount",
     }
-    eq((await post(`/admin/fee-exceptions/${exId}/end`, { effectiveTo: "2027-04-01" }, here)).status, 200);
-    eq((await post("/admin/fee-exceptions/00000000-0000-0000-0000-000000000000/end", {}, here)).status, 404);
+    const denied = await post("/admin/fee-exceptions", body, there)
+    eq([denied.status, denied.json.error.code], [403, "forbidden"])
+    eq(
+      (await post("/admin/fee-exceptions", { ...body, reason: "x" }, here))
+        .status,
+      400
+    )
+    const made = await post("/admin/fee-exceptions", body, here)
+    eq(made.status, 201)
+    const exId = made.json.exception.id as string
+    eq((await post(`/admin/fee-exceptions/${exId}/end`, {}, there)).status, 403)
+    eq(
+      (
+        await post(
+          `/admin/fee-exceptions/${exId}/end`,
+          { effectiveTo: "2027-04-31" },
+          here
+        )
+      ).status,
+      400
+    )
+    // K: with the module off an authorized operator cannot end it either
+    await q(
+      `UPDATE organization SET enabled_modules = enabled_modules || '{"fee_exceptions": false}'::jsonb`
+    )
+    try {
+      const off = await post(
+        `/admin/fee-exceptions/${exId}/end`,
+        { effectiveTo: "2027-04-01" },
+        here
+      )
+      eq([off.status, off.json.error.code], [403, "module_disabled"])
+    } finally {
+      await q(
+        `UPDATE organization SET enabled_modules = enabled_modules || '{"fee_exceptions": true}'::jsonb`
+      )
+    }
+    eq(
+      (
+        await post(
+          `/admin/fee-exceptions/${exId}/end`,
+          { effectiveTo: "2027-04-01" },
+          here
+        )
+      ).status,
+      200
+    )
+    eq(
+      (
+        await post(
+          "/admin/fee-exceptions/00000000-0000-0000-0000-000000000000/end",
+          {},
+          here
+        )
+      ).status,
+      404
+    )
 
-    await q(`UPDATE organization SET enabled_modules = '{"parent_portal": true}'::jsonb`);
-    const off = await post("/admin/fee-exceptions", body, here);
-    eq([off.status, off.json.error.code], [403, "module_disabled"]);
-    await q(`UPDATE organization SET enabled_modules = ${MODULES}`);
+    await q(
+      `UPDATE organization SET enabled_modules = '{"parent_portal": true}'::jsonb`
+    )
+    const off = await post("/admin/fee-exceptions", body, here)
+    eq([off.status, off.json.error.code], [403, "module_disabled"])
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
 
-    const promoBranch = await withRole("promo_branch", ["promotion.run", "payouts.manage"], b1);
-    eq((await post("/admin/promotion/runs", {}, promoBranch)).status, 403);
-    eq((await get("/admin/payouts", promoBranch)).status, 403);
-    const promoAll = await withRole("promo_all", ["promotion.run", "payouts.manage"], null);
-    eq((await post("/admin/promotion/runs", { effectiveDate: "2027-04-31" }, promoAll)).status, 400);
-    const draft = await post("/admin/promotion/runs", {}, promoAll);
-    eq(draft.status, 201);
-    const runId = draft.json.runId as string;
-    const view = await get(`/admin/promotion/runs/${runId}`, promoAll);
-    eq([view.status, view.json.run.status], [200, "draft"]);
-    eq((await get(`/admin/promotion/runs/${runId}`, promoBranch)).status, 403);
-    eq((await call("PUT", `/admin/promotion/runs/${runId}/effective-date`, { body: { effectiveDate: "2027-05-01" }, cookie: promoAll })).status, 200);
-    eq((await call("PUT", `/admin/promotion/runs/${runId}/effective-date`, { body: { effectiveDate: "soon" }, cookie: promoAll })).status, 400);
-    eq((await post(`/admin/promotion/runs/${runId}/discard`, {}, promoAll)).status, 200);
-    const again = await post(`/admin/promotion/runs/${runId}/confirm`, {}, promoAll);
-    eq([again.status, again.json.error.code], [422, "promotion_not_draft"]);
-    const clear = await post(`/admin/enrollments/${enrolId}/clear-billing-grade`, { reason: "wrong grade" }, there);
-    eq(clear.status, 403);
-  });
+    const promoBranch = await withRole(
+      "promo_branch",
+      ["promotion.run", "payouts.manage"],
+      b1
+    )
+    eq((await post("/admin/promotion/runs", {}, promoBranch)).status, 403)
+    eq((await get("/admin/payouts", promoBranch)).status, 403)
+    const promoAll = await withRole(
+      "promo_all",
+      ["promotion.run", "payouts.manage"],
+      null
+    )
+    eq(
+      (
+        await post(
+          "/admin/promotion/runs",
+          { effectiveDate: "2027-04-31" },
+          promoAll
+        )
+      ).status,
+      400
+    )
+    const draft = await post("/admin/promotion/runs", {}, promoAll)
+    eq(draft.status, 201)
+    const runId = draft.json.runId as string
+    const view = await get(`/admin/promotion/runs/${runId}`, promoAll)
+    eq([view.status, view.json.run.status], [200, "draft"])
+    eq((await get(`/admin/promotion/runs/${runId}`, promoBranch)).status, 403)
+    eq(
+      (
+        await call("PUT", `/admin/promotion/runs/${runId}/effective-date`, {
+          body: { effectiveDate: "2027-05-01" },
+          cookie: promoAll,
+        })
+      ).status,
+      200
+    )
+    eq(
+      (
+        await call("PUT", `/admin/promotion/runs/${runId}/effective-date`, {
+          body: { effectiveDate: "soon" },
+          cookie: promoAll,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (await post(`/admin/promotion/runs/${runId}/discard`, {}, promoAll))
+        .status,
+      200
+    )
+    const again = await post(
+      `/admin/promotion/runs/${runId}/confirm`,
+      {},
+      promoAll
+    )
+    eq([again.status, again.json.error.code], [422, "promotion_not_draft"])
+    const clear = await post(
+      `/admin/enrollments/${enrolId}/clear-billing-grade`,
+      { reason: "wrong grade" },
+      there
+    )
+    eq(clear.status, 403)
+  })
 
   test("payouts: preview and carry-forward over HTTP; a lecturer sees only their own approved statements", async () => {
-    await q(`UPDATE organization SET enabled_modules = ${MODULES}`);
-    const lu1 = await newUser();
-    const lu2 = await newUser();
-    const lec1 = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Pay One', $1)`, [lu1]);
-    const lec2 = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Pay Two', $1)`, [lu2]);
-    for (const l of [lec1, lec2]) await acl.setLecturerPortal({ lecturerId: l, enabled: true, actor: root });
-    const all = await withRole("pay_all", ["payouts.manage"], null);
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    const lu1 = await newUser()
+    const lu2 = await newUser()
+    const lec1 = await id(
+      `INSERT INTO lecturer (full_name, user_id) VALUES ('Pay One', $1)`,
+      [lu1]
+    )
+    const lec2 = await id(
+      `INSERT INTO lecturer (full_name, user_id) VALUES ('Pay Two', $1)`,
+      [lu2]
+    )
+    for (const l of [lec1, lec2])
+      await acl.setLecturerPortal({ lecturerId: l, enabled: true, actor: root })
+    const all = await withRole("pay_all", ["payouts.manage"], null)
 
-    const prev = await get(`/admin/payouts/preview?lecturerId=${lec1}`, all);
-    eq([prev.status, prev.json.blocker], [200, "no_entries"]);
-    const future = await post("/admin/payouts", { lecturerId: lec1, periodEnd: "2027-03-31" }, all);
-    eq([future.status, future.json.error.code], [422, "payout_period_invalid"]);
-    const cf = await post("/admin/payouts", { lecturerId: lec1, periodEnd: "2027-03-10" }, all);
-    eq([cf.status, cf.json.status, cf.json.reason], [200, "carried_forward", "no_entries"]);
-    eq((await post("/admin/payouts", { lecturerId: lec1, periodEnd: "march" }, all)).status, 400);
+    const prev = await get(`/admin/payouts/preview?lecturerId=${lec1}`, all)
+    eq([prev.status, prev.json.blocker], [200, "no_entries"])
+    const future = await post(
+      "/admin/payouts",
+      { lecturerId: lec1, periodEnd: "2027-03-31" },
+      all
+    )
+    eq([future.status, future.json.error.code], [422, "payout_period_invalid"])
+    const cf = await post(
+      "/admin/payouts",
+      { lecturerId: lec1, periodEnd: "2027-03-10" },
+      all
+    )
+    eq(
+      [cf.status, cf.json.status, cf.json.reason],
+      [200, "carried_forward", "no_entries"]
+    )
+    eq(
+      (
+        await post(
+          "/admin/payouts",
+          { lecturerId: lec1, periodEnd: "march" },
+          all
+        )
+      ).status,
+      400
+    )
     // an impossible day is a 400 from the shared schema (it used to reach the database cast and answer 500)
-    eq((await post("/admin/payouts", { lecturerId: lec1, periodEnd: "2027-02-31" }, all)).status, 400);
-    eq((await get(`/admin/payouts/preview?lecturerId=${lec1}&periodEnd=2027-02-31`, all)).status, 400);
+    eq(
+      (
+        await post(
+          "/admin/payouts",
+          { lecturerId: lec1, periodEnd: "2027-02-31" },
+          all
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await get(
+          `/admin/payouts/preview?lecturerId=${lec1}&periodEnd=2027-02-31`,
+          all
+        )
+      ).status,
+      400
+    )
 
-    const draft = await id(`INSERT INTO teacher_payout (lecturer_id, period_start, period_end, gross_collected, commission_total, net_payable, status) VALUES ($1,'2027-01-01','2027-02-01','1000','200','800','draft')`, [lec1]);
-    const approved = await id(`INSERT INTO teacher_payout (lecturer_id, period_start, period_end, gross_collected, commission_total, net_payable) VALUES ($1,'2027-02-01','2027-03-01','1000','100','900')`, [lec1]);
-    await q(`UPDATE teacher_payout SET status = 'approved', approved_by = $2 WHERE id = $1`, [approved, root]);
-    const theirs = await id(`INSERT INTO teacher_payout (lecturer_id, period_start, period_end, gross_collected, commission_total, net_payable) VALUES ($1,'2027-02-01','2027-03-01','500','50','450')`, [lec2]);
-    await q(`UPDATE teacher_payout SET status = 'approved', approved_by = $2 WHERE id = $1`, [theirs, root]);
+    const draft = await id(
+      `INSERT INTO teacher_payout (lecturer_id, period_start, period_end, gross_collected, commission_total, net_payable, status) VALUES ($1,'2027-01-01','2027-02-01','1000','200','800','draft')`,
+      [lec1]
+    )
+    const approved = await id(
+      `INSERT INTO teacher_payout (lecturer_id, period_start, period_end, gross_collected, commission_total, net_payable) VALUES ($1,'2027-02-01','2027-03-01','1000','100','900')`,
+      [lec1]
+    )
+    await q(
+      `UPDATE teacher_payout SET status = 'approved', approved_by = $2 WHERE id = $1`,
+      [approved, root]
+    )
+    const theirs = await id(
+      `INSERT INTO teacher_payout (lecturer_id, period_start, period_end, gross_collected, commission_total, net_payable) VALUES ($1,'2027-02-01','2027-03-01','500','50','450')`,
+      [lec2]
+    )
+    await q(
+      `UPDATE teacher_payout SET status = 'approved', approved_by = $2 WHERE id = $1`,
+      [theirs, root]
+    )
 
-    eq((await get("/admin/payouts?status=draft", all)).json.payouts.map((p: { id: string }) => p.id), [draft]);
-    eq((await get(`/admin/payouts/${draft}`, all)).status, 200);
-    const c1 = await plainCookie(lu1);
-    eq((await get("/lecturer/payouts", c1)).json.payouts.map((p: { id: string }) => p.id), [approved]);
-    eq((await get(`/lecturer/payouts/${approved}`, c1)).status, 200);
-    eq((await get(`/lecturer/payouts/${draft}`, c1)).status, 404);
-    eq((await get(`/lecturer/payouts/${theirs}`, c1)).status, 404);
-    eq((await get(`/admin/payouts/${approved}`, c1)).status, 403);
-    eq((await get("/lecturer/payouts")).status, 401);
+    eq(
+      (await get("/admin/payouts?status=draft", all)).json.payouts.map(
+        (p: { id: string }) => p.id
+      ),
+      [draft]
+    )
+    eq((await get(`/admin/payouts/${draft}`, all)).status, 200)
+    const c1 = await plainCookie(lu1)
+    eq(
+      (await get("/lecturer/payouts", c1)).json.payouts.map(
+        (p: { id: string }) => p.id
+      ),
+      [approved]
+    )
+    eq((await get(`/lecturer/payouts/${approved}`, c1)).status, 200)
+    eq((await get(`/lecturer/payouts/${draft}`, c1)).status, 404)
+    eq((await get(`/lecturer/payouts/${theirs}`, c1)).status, 404)
+    eq((await get(`/admin/payouts/${approved}`, c1)).status, 403)
+    eq((await get("/lecturer/payouts")).status, 401)
 
-    const paid = await post(`/admin/payouts/${approved}/paid`, { paymentReference: "BANK-123", paidOn: "2027-03-10" }, all);
-    eq(paid.status, 200);
-    eq(paid.json.payout.status, "paid");
-    eq((await post(`/admin/payouts/${approved}/paid`, { paymentReference: "" }, all)).status, 400);
+    const paid = await post(
+      `/admin/payouts/${approved}/paid`,
+      { paymentReference: "BANK-123", paidOn: "2027-03-10" },
+      all
+    )
+    eq(paid.status, 200)
+    eq(paid.json.payout.status, "paid")
+    eq(
+      (
+        await post(
+          `/admin/payouts/${approved}/paid`,
+          { paymentReference: "" },
+          all
+        )
+      ).status,
+      400
+    )
     // approve and refresh share one shape: { payout, pulledReversals }.
-    const second = await id(`INSERT INTO teacher_payout (lecturer_id, period_start, period_end, gross_collected, commission_total, net_payable, status) VALUES ($1,'2027-03-01','2027-04-01','100','20','80','draft')`, [lec2]);
+    const second = await id(
+      `INSERT INTO teacher_payout (lecturer_id, period_start, period_end, gross_collected, commission_total, net_payable, status) VALUES ($1,'2027-03-01','2027-04-01','100','20','80','draft')`,
+      [lec2]
+    )
     // One accrual entry in the draft, without building the payment chain behind it (foreign keys are skipped for this insert only).
     try {
-      await q(`SET session_replication_role = replica`);
-      await q(`INSERT INTO commission_entry (payment_allocation_id, rule_id, lecturer_id, entry_type, calc_type_applied, rate_applied, share_percent_applied, basis_applied, base_amount, commission_amount, teacher_amount, status, payout_id) VALUES (gen_random_uuid(), gen_random_uuid(), $1,'accrual','percent',20,100,'paid',100,20,80,'settled',$2)`, [lec2, second]);
+      await q(`SET session_replication_role = replica`)
+      await q(
+        `INSERT INTO commission_entry (payment_allocation_id, rule_id, lecturer_id, entry_type, calc_type_applied, rate_applied, share_percent_applied, basis_applied, base_amount, commission_amount, teacher_amount, status, payout_id) VALUES (gen_random_uuid(), gen_random_uuid(), $1,'accrual','percent',20,100,'paid',100,20,80,'settled',$2)`,
+        [lec2, second]
+      )
     } finally {
-      await q(`SET session_replication_role = origin`);
+      await q(`SET session_replication_role = origin`)
     }
-    const refreshed = await post(`/admin/payouts/${second}/refresh`, {}, all);
-    eq([refreshed.status, refreshed.json.payout.id, typeof refreshed.json.pulledReversals], [200, second, "number"]);
-    const ok = await post(`/admin/payouts/${second}/approve`, {}, all);
-    eq([ok.status, ok.json.payout.id, ok.json.payout.status, typeof ok.json.pulledReversals], [200, second, "approved", "number"]);
-    eq((await post(`/admin/payouts/${draft}/discard`, { reason: "test" }, all)).status, 200);
-    eq((await post(`/admin/payouts/${draft}/approve`, {}, c1)).status, 403);
-  });
-});
+    const refreshed = await post(`/admin/payouts/${second}/refresh`, {}, all)
+    eq(
+      [
+        refreshed.status,
+        refreshed.json.payout.id,
+        typeof refreshed.json.pulledReversals,
+      ],
+      [200, second, "number"]
+    )
+    const ok = await post(`/admin/payouts/${second}/approve`, {}, all)
+    eq(
+      [
+        ok.status,
+        ok.json.payout.id,
+        ok.json.payout.status,
+        typeof ok.json.pulledReversals,
+      ],
+      [200, second, "approved", "number"]
+    )
+    eq(
+      (await post(`/admin/payouts/${draft}/discard`, { reason: "test" }, all))
+        .status,
+      200
+    )
+    eq((await post(`/admin/payouts/${draft}/approve`, {}, c1)).status, 403)
+  })
+})
 
 describe("content management", () => {
-  const MODULES = `'{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true, "commissions": true}'::jsonb`;
-  const link = "https://youtu.be/route";
+  const MODULES = `'{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true, "commissions": true}'::jsonb`
+  const link = "https://youtu.be/route"
 
   test("a lecturer manages their own content in branches where they teach; others are refused", async () => {
-    await q(`UPDATE organization SET enabled_modules = ${MODULES}`);
-    const subj = await id(`INSERT INTO subject (name) VALUES ('Content Subject')`);
-    const courseId = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Content Course','class','scheduled',false)`, [subj, b1]);
-    const lu1 = await newUser();
-    const lu2 = await newUser();
-    const lec1 = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Content One', $1)`, [lu1]);
-    const lec2 = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Content Two', $1)`, [lu2]);
-    for (const l of [lec1, lec2]) await acl.setLecturerPortal({ lecturerId: l, enabled: true, actor: root });
-    await q(`INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2)`, [courseId, lec1]);
-    const [c1, c2] = [await plainCookie(lu1), await plainCookie(lu2)];
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    const subj = await id(
+      `INSERT INTO subject (name) VALUES ('Content Subject')`
+    )
+    const courseId = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Content Course','class','scheduled',false)`,
+      [subj, b1]
+    )
+    const lu1 = await newUser()
+    const lu2 = await newUser()
+    const lec1 = await id(
+      `INSERT INTO lecturer (full_name, user_id) VALUES ('Content One', $1)`,
+      [lu1]
+    )
+    const lec2 = await id(
+      `INSERT INTO lecturer (full_name, user_id) VALUES ('Content Two', $1)`,
+      [lu2]
+    )
+    for (const l of [lec1, lec2])
+      await acl.setLecturerPortal({ lecturerId: l, enabled: true, actor: root })
+    await q(
+      `INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2)`,
+      [courseId, lec1]
+    )
+    const [c1, c2] = [await plainCookie(lu1), await plainCookie(lu2)]
 
-    const bad = await post("/lecturer/content/items", { kind: "recording", title: "No link", branchIds: [b1] }, c1);
-    eq([bad.status, bad.json.error.code], [422, "content_invalid"]);
-    const elsewhere = await post("/lecturer/content/items", { kind: "recording", title: "X", externalUrl: link, accessType: "free_registered", branchIds: [b2] }, c1);
-    eq([elsewhere.status, elsewhere.json.error.code], [403, "forbidden"]);
-    eq((await post("/lecturer/content/items", { kind: "recording", title: "Lonely", externalUrl: link, branchIds: [b1] }, c2)).status, 403);
+    const bad = await post(
+      "/lecturer/content/items",
+      { kind: "recording", title: "No link", branchIds: [b1] },
+      c1
+    )
+    eq([bad.status, bad.json.error.code], [422, "content_invalid"])
+    const elsewhere = await post(
+      "/lecturer/content/items",
+      {
+        kind: "recording",
+        title: "X",
+        externalUrl: link,
+        accessType: "free_registered",
+        branchIds: [b2],
+      },
+      c1
+    )
+    eq([elsewhere.status, elsewhere.json.error.code], [403, "forbidden"])
+    eq(
+      (
+        await post(
+          "/lecturer/content/items",
+          {
+            kind: "recording",
+            title: "Lonely",
+            externalUrl: link,
+            branchIds: [b1],
+          },
+          c2
+        )
+      ).status,
+      403
+    )
 
-    const made = await post("/lecturer/content/items", { kind: "recording", title: "Lesson 1", externalUrl: link, accessType: "free_registered", branchIds: [b1] }, c1);
-    eq(made.status, 201);
-    const itemId = made.json.item.id as string;
-    eq((await call("PATCH", `/lecturer/content/items/${itemId}`, { body: { title: "Hacked" }, cookie: c2 })).status, 403);
-    eq((await call("PATCH", `/lecturer/content/items/${itemId}`, { body: { title: "Lesson One" }, cookie: c1 })).json.item.title, "Lesson One");
-    eq((await post(`/lecturer/content/items/${itemId}/status`, { status: "published" }, c2)).status, 403);
-    eq((await post(`/lecturer/content/items/${itemId}/status`, { status: "published" }, c1)).json.item.status, "published");
-    eq((await post(`/lecturer/content/items/${itemId}/branches`, { branchIds: [b2] }, c1)).status, 403);
+    const made = await post(
+      "/lecturer/content/items",
+      {
+        kind: "recording",
+        title: "Lesson 1",
+        externalUrl: link,
+        accessType: "free_registered",
+        branchIds: [b1],
+      },
+      c1
+    )
+    eq(made.status, 201)
+    const itemId = made.json.item.id as string
+    eq(
+      (
+        await call("PATCH", `/lecturer/content/items/${itemId}`, {
+          body: { title: "Hacked" },
+          cookie: c2,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call("PATCH", `/lecturer/content/items/${itemId}`, {
+          body: { title: "Lesson One" },
+          cookie: c1,
+        })
+      ).json.item.title,
+      "Lesson One"
+    )
+    eq(
+      (
+        await post(
+          `/lecturer/content/items/${itemId}/status`,
+          { status: "published" },
+          c2
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          `/lecturer/content/items/${itemId}/status`,
+          { status: "published" },
+          c1
+        )
+      ).json.item.status,
+      "published"
+    )
+    eq(
+      (
+        await post(
+          `/lecturer/content/items/${itemId}/branches`,
+          { branchIds: [b2] },
+          c1
+        )
+      ).status,
+      403
+    )
 
-    const sec = await post(`/lecturer/content/courses/${courseId}/sections`, { title: "Week 1" }, c1);
-    eq(sec.status, 201);
-    eq((await post(`/lecturer/content/courses/${courseId}/sections`, { title: "Week 1" }, c2)).status, 403);
-    eq((await post(`/lecturer/content/courses/${courseId}/content`, { contentId: itemId, sectionId: sec.json.section.id }, c1)).status, 201);
+    const sec = await post(
+      `/lecturer/content/courses/${courseId}/sections`,
+      { title: "Week 1" },
+      c1
+    )
+    eq(sec.status, 201)
+    eq(
+      (
+        await post(
+          `/lecturer/content/courses/${courseId}/sections`,
+          { title: "Week 1" },
+          c2
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          `/lecturer/content/courses/${courseId}/content`,
+          { contentId: itemId, sectionId: sec.json.section.id },
+          c1
+        )
+      ).status,
+      201
+    )
     // A position-only repeat attach keeps the section; an explicit null clears it.
-    const moved = await post(`/lecturer/content/courses/${courseId}/content`, { contentId: itemId, position: 5 }, c1);
-    eq([moved.json.link.sectionId, moved.json.link.position], [sec.json.section.id, 5], "section kept");
-    eq((await post(`/lecturer/content/courses/${courseId}/content`, { contentId: itemId, sectionId: null }, c1)).json.link.sectionId, null, "explicit null clears");
-    await post(`/lecturer/content/courses/${courseId}/content`, { contentId: itemId, sectionId: sec.json.section.id }, c1);
-    eq((await post(`/lecturer/content/courses/${courseId}/content`, { contentId: itemId }, c2)).status, 403);
-    eq((await call("DELETE", `/lecturer/content/courses/${courseId}/content/${itemId}`, { cookie: c2 })).status, 403);
-    eq((await call("DELETE", `/lecturer/content/courses/${courseId}/content/${itemId}`, { cookie: c1 })).status, 200);
-    eq((await get("/lecturer/content/handovers", c1)).status, 404);
-  });
+    const moved = await post(
+      `/lecturer/content/courses/${courseId}/content`,
+      { contentId: itemId, position: 5 },
+      c1
+    )
+    eq(
+      [moved.json.link.sectionId, moved.json.link.position],
+      [sec.json.section.id, 5],
+      "section kept"
+    )
+    eq(
+      (
+        await post(
+          `/lecturer/content/courses/${courseId}/content`,
+          { contentId: itemId, sectionId: null },
+          c1
+        )
+      ).json.link.sectionId,
+      null,
+      "explicit null clears"
+    )
+    await post(
+      `/lecturer/content/courses/${courseId}/content`,
+      { contentId: itemId, sectionId: sec.json.section.id },
+      c1
+    )
+    eq(
+      (
+        await post(
+          `/lecturer/content/courses/${courseId}/content`,
+          { contentId: itemId },
+          c2
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call(
+          "DELETE",
+          `/lecturer/content/courses/${courseId}/content/${itemId}`,
+          { cookie: c2 }
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call(
+          "DELETE",
+          `/lecturer/content/courses/${courseId}/content/${itemId}`,
+          { cookie: c1 }
+        )
+      ).status,
+      200
+    )
+    eq((await get("/lecturer/content/handovers", c1)).status, 404)
+  })
 
   test("staff list content only in branches where they hold content.manage; students buy and cancel only their own purchases", async () => {
-    await q(`UPDATE organization SET enabled_modules = ${MODULES}`);
-    const lecturerId = await id(`INSERT INTO lecturer (full_name) VALUES ('Staff Owned')`);
-    await q(`INSERT INTO role (name, description) VALUES ('content_b1', 'custom'), ('handover_b1', 'custom'), ('handover_b2', 'custom')`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE (r.name = 'content_b1' AND p.code = 'content.manage') OR (r.name LIKE 'handover_%' AND p.code = 'content.handover')`);
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    const lecturerId = await id(
+      `INSERT INTO lecturer (full_name) VALUES ('Staff Owned')`
+    )
+    await q(
+      `INSERT INTO role (name, description) VALUES ('content_b1', 'custom'), ('handover_b1', 'custom'), ('handover_b2', 'custom')`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE (r.name = 'content_b1' AND p.code = 'content.manage') OR (r.name LIKE 'handover_%' AND p.code = 'content.handover')`
+    )
     const mk = async (role: string, branchId: string) => {
-      const u = await newUser();
-      await acl.assignRole({ userId: u, roleName: role, branchId, actor: root });
-      return staffCookie(u);
-    };
-    const [mgr, h1, h2] = [await mk("content_b1", b1), await mk("handover_b1", b1), await mk("handover_b2", b2)];
+      const u = await newUser()
+      await acl.assignRole({ userId: u, roleName: role, branchId, actor: root })
+      return staffCookie(u)
+    }
+    const [mgr, h1, h2] = [
+      await mk("content_b1", b1),
+      await mk("handover_b1", b1),
+      await mk("handover_b2", b2),
+    ]
 
-    const body = { lecturerId, kind: "physical_book", title: "Workbook", accessType: "paid", price: "1200.00" };
-    eq((await post("/admin/content/items", { ...body, branchIds: [b2] }, mgr)).status, 403);
-    eq((await post("/admin/content/items", { ...body, branchIds: [] }, mgr)).status, 403);
-    eq((await post("/admin/content/items", { ...body }, "sms_session=bogus")).status, 401);
-    const made = await post("/admin/content/items", { ...body, branchIds: [b1] }, mgr);
-    eq(made.status, 201);
-    const itemId = made.json.item.id as string;
-    eq((await post(`/admin/content/items/${itemId}/status`, { status: "published" }, mgr)).status, 200);
-    eq((await call("PATCH", `/admin/content/items/${itemId}`, { body: { price: "1500.00" }, cookie: h1 })).status, 403);
+    const body = {
+      lecturerId,
+      kind: "physical_book",
+      title: "Workbook",
+      accessType: "paid",
+      price: "1200.00",
+    }
+    eq(
+      (await post("/admin/content/items", { ...body, branchIds: [b2] }, mgr))
+        .status,
+      403
+    )
+    eq(
+      (await post("/admin/content/items", { ...body, branchIds: [] }, mgr))
+        .status,
+      403
+    )
+    eq(
+      (await post("/admin/content/items", { ...body }, "sms_session=bogus"))
+        .status,
+      401
+    )
+    const made = await post(
+      "/admin/content/items",
+      { ...body, branchIds: [b1] },
+      mgr
+    )
+    eq(made.status, 201)
+    const itemId = made.json.item.id as string
+    eq(
+      (
+        await post(
+          `/admin/content/items/${itemId}/status`,
+          { status: "published" },
+          mgr
+        )
+      ).status,
+      200
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/content/items/${itemId}`, {
+          body: { price: "1500.00" },
+          cookie: h1,
+        })
+      ).status,
+      403
+    )
 
-    const su = await newUser();
-    const stu = await id(`INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,'CT1','Buyer','2000-01-01')`, [su]);
-    const other = await newUser();
-    await id(`INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,'CT2','Other Buyer','2000-01-01')`, [other]);
-    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [stu, b1]);
-    const sc = await plainCookie(su);
-    const bought = await post(`/student/content/${itemId}/purchase`, {}, sc);
-    eq(bought.status, 201);
-    const purchaseId = String((await q(`SELECT id FROM content_purchase WHERE student_id = $1`, [stu]))[0]!.id);
-    eq((await post(`/student/purchases/${purchaseId}/cancel`, {}, await plainCookie(other))).status, 404);
+    const su = await newUser()
+    const stu = await id(
+      `INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,'CT1','Buyer','2000-01-01')`,
+      [su]
+    )
+    const other = await newUser()
+    await id(
+      `INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,'CT2','Other Buyer','2000-01-01')`,
+      [other]
+    )
+    await q(
+      `INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`,
+      [stu, b1]
+    )
+    const sc = await plainCookie(su)
+    const bought = await post(`/student/content/${itemId}/purchase`, {}, sc)
+    eq(bought.status, 201)
+    const purchaseId = String(
+      (
+        await q(`SELECT id FROM content_purchase WHERE student_id = $1`, [stu])
+      )[0]!.id
+    )
+    eq(
+      (
+        await post(
+          `/student/purchases/${purchaseId}/cancel`,
+          {},
+          await plainCookie(other)
+        )
+      ).status,
+      404
+    )
 
-    const early = await post(`/admin/content/purchases/${purchaseId}/hand-over`, {}, h1);
-    eq([early.status, early.json.error.code], [422, "purchase_not_paid"]);
-    eq((await post(`/admin/content/purchases/${purchaseId}/hand-over`, {}, h2)).status, 403);
+    const early = await post(
+      `/admin/content/purchases/${purchaseId}/hand-over`,
+      {},
+      h1
+    )
+    eq([early.status, early.json.error.code], [422, "purchase_not_paid"])
+    eq(
+      (await post(`/admin/content/purchases/${purchaseId}/hand-over`, {}, h2))
+        .status,
+      403
+    )
     // Force the purchase into the waiting-for-handover state to check branch scoping of the list.
-    await q(`UPDATE content_purchase SET status = 'paid', channel = 'physical' WHERE id = $1`, [purchaseId]);
-    eq((await get("/admin/content/handovers", h1)).json.handovers.map((x: { purchase: { id: string } }) => x.purchase.id), [purchaseId], "own branch sees it");
-    eq((await get("/admin/content/handovers", h2)).json.handovers, [], "other branch sees nothing");
-    await q(`UPDATE content_purchase SET status = 'pending' WHERE id = $1`, [purchaseId]);
-    eq((await get("/admin/content/handovers", mgr)).status, 403);
-    eq((await post(`/admin/content/purchases/${purchaseId}/cancel`, {}, h2)).status, 403);
-    eq((await post(`/student/purchases/${purchaseId}/cancel`, {}, sc)).json.purchase.status, "cancelled");
-  });
-});
+    await q(
+      `UPDATE content_purchase SET status = 'paid', channel = 'physical' WHERE id = $1`,
+      [purchaseId]
+    )
+    eq(
+      (await get("/admin/content/handovers", h1)).json.handovers.map(
+        (x: { purchase: { id: string } }) => x.purchase.id
+      ),
+      [purchaseId],
+      "own branch sees it"
+    )
+    eq(
+      (await get("/admin/content/handovers", h2)).json.handovers,
+      [],
+      "other branch sees nothing"
+    )
+    await q(`UPDATE content_purchase SET status = 'pending' WHERE id = $1`, [
+      purchaseId,
+    ])
+    eq((await get("/admin/content/handovers", mgr)).status, 403)
+    eq(
+      (await post(`/admin/content/purchases/${purchaseId}/cancel`, {}, h2))
+        .status,
+      403
+    )
+    eq(
+      (await post(`/student/purchases/${purchaseId}/cancel`, {}, sc)).json
+        .purchase.status,
+      "cancelled"
+    )
+  })
+})
 
 describe("content authorization hardening", () => {
-  const MODULES = `'{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true, "commissions": true}'::jsonb`;
-  const link = "https://youtu.be/hardening";
+  const MODULES = `'{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true, "commissions": true}'::jsonb`
+  const link = "https://youtu.be/hardening"
 
   test("a price or archive change needs content.manage in every branch the item is listed in", async () => {
-    await q(`UPDATE organization SET enabled_modules = ${MODULES}`);
-    const lecturerId = await id(`INSERT INTO lecturer (full_name) VALUES ('Shared Owner')`);
-    await q(`INSERT INTO role (name, description) VALUES ('content_wide', 'custom') ON CONFLICT DO NOTHING`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'content_wide' AND p.code = 'content.manage' ON CONFLICT DO NOTHING`);
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    const lecturerId = await id(
+      `INSERT INTO lecturer (full_name) VALUES ('Shared Owner')`
+    )
+    await q(
+      `INSERT INTO role (name, description) VALUES ('content_wide', 'custom') ON CONFLICT DO NOTHING`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'content_wide' AND p.code = 'content.manage' ON CONFLICT DO NOTHING`
+    )
     const mk = async (...branches: string[]) => {
-      const u = await newUser();
-      for (const branchId of branches) await acl.assignRole({ userId: u, roleName: "content_wide", branchId, actor: root });
-      return staffCookie(u);
-    };
-    const [onlyA, both, rootC] = [await mk(b1), await mk(b1, b2), await staffCookie(root)];
-    const shared = await post("/admin/content/items", { lecturerId, kind: "physical_book", title: "Shared Book", accessType: "paid", price: "1200.00", branchIds: [b1, b2] }, rootC);
-    eq(shared.status, 201);
-    const sid = shared.json.item.id as string;
-    const single = await post("/admin/content/items", { lecturerId, kind: "physical_book", title: "Single Book", accessType: "paid", price: "900.00", branchIds: [b1] }, onlyA);
-    eq(single.status, 201);
-    const oid = single.json.item.id as string;
+      const u = await newUser()
+      for (const branchId of branches)
+        await acl.assignRole({
+          userId: u,
+          roleName: "content_wide",
+          branchId,
+          actor: root,
+        })
+      return staffCookie(u)
+    }
+    const [onlyA, both, rootC] = [
+      await mk(b1),
+      await mk(b1, b2),
+      await staffCookie(root),
+    ]
+    const shared = await post(
+      "/admin/content/items",
+      {
+        lecturerId,
+        kind: "physical_book",
+        title: "Shared Book",
+        accessType: "paid",
+        price: "1200.00",
+        branchIds: [b1, b2],
+      },
+      rootC
+    )
+    eq(shared.status, 201)
+    const sid = shared.json.item.id as string
+    const single = await post(
+      "/admin/content/items",
+      {
+        lecturerId,
+        kind: "physical_book",
+        title: "Single Book",
+        accessType: "paid",
+        price: "900.00",
+        branchIds: [b1],
+      },
+      onlyA
+    )
+    eq(single.status, 201)
+    const oid = single.json.item.id as string
 
     // the manager of one of two listing branches cannot reprice or archive the shared item
-    eq((await call("PATCH", `/admin/content/items/${sid}`, { body: { price: "1.00" }, cookie: onlyA })).status, 403);
-    eq((await post(`/admin/content/items/${sid}/status`, { status: "archived" }, onlyA)).status, 403);
-    eq(String((await q(`SELECT price::text AS p, status FROM content_item WHERE id = $1`, [sid]))[0]!.p), "1200.00");
-    eq(String((await q(`SELECT status FROM content_item WHERE id = $1`, [sid]))[0]!.status) !== "archived", true);
+    eq(
+      (
+        await call("PATCH", `/admin/content/items/${sid}`, {
+          body: { price: "1.00" },
+          cookie: onlyA,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          `/admin/content/items/${sid}/status`,
+          { status: "archived" },
+          onlyA
+        )
+      ).status,
+      403
+    )
+    eq(
+      String(
+        (
+          await q(
+            `SELECT price::text AS p, status FROM content_item WHERE id = $1`,
+            [sid]
+          )
+        )[0]!.p
+      ),
+      "1200.00"
+    )
+    eq(
+      String(
+        (await q(`SELECT status FROM content_item WHERE id = $1`, [sid]))[0]!
+          .status
+      ) !== "archived",
+      true
+    )
     // staff of every listing branch, and an all-branches role, still can
-    eq((await call("PATCH", `/admin/content/items/${sid}`, { body: { price: "1300.00" }, cookie: both })).json.item.price, "1300.00");
-    eq((await post(`/admin/content/items/${sid}/status`, { status: "published" }, rootC)).status, 200);
+    eq(
+      (
+        await call("PATCH", `/admin/content/items/${sid}`, {
+          body: { price: "1300.00" },
+          cookie: both,
+        })
+      ).json.item.price,
+      "1300.00"
+    )
+    eq(
+      (
+        await post(
+          `/admin/content/items/${sid}/status`,
+          { status: "published" },
+          rootC
+        )
+      ).status,
+      200
+    )
     // a single-branch item stays manageable by that branch's manager
-    eq((await call("PATCH", `/admin/content/items/${oid}`, { body: { price: "950.00" }, cookie: onlyA })).status, 200);
-    eq((await post(`/admin/content/items/${oid}/status`, { status: "published" }, onlyA)).status, 200);
-    eq((await post(`/admin/content/items/${oid}/status`, { status: "archived" }, onlyA)).status, 200);
+    eq(
+      (
+        await call("PATCH", `/admin/content/items/${oid}`, {
+          body: { price: "950.00" },
+          cookie: onlyA,
+        })
+      ).status,
+      200
+    )
+    eq(
+      (
+        await post(
+          `/admin/content/items/${oid}/status`,
+          { status: "published" },
+          onlyA
+        )
+      ).status,
+      200
+    )
+    eq(
+      (
+        await post(
+          `/admin/content/items/${oid}/status`,
+          { status: "archived" },
+          onlyA
+        )
+      ).status,
+      200
+    )
     // an item listed nowhere is for all-branches staff only
-    const unlisted = await post("/admin/content/items", { lecturerId, kind: "recording", title: "Unlisted", externalUrl: link, accessType: "course", branchIds: [] }, rootC);
-    eq(unlisted.status, 201);
-    eq((await call("PATCH", `/admin/content/items/${unlisted.json.item.id}`, { body: { title: "Renamed" }, cookie: onlyA })).status, 403);
-    eq((await call("PATCH", `/admin/content/items/${unlisted.json.item.id}`, { body: { title: "Renamed" }, cookie: rootC })).status, 200);
-  });
+    const unlisted = await post(
+      "/admin/content/items",
+      {
+        lecturerId,
+        kind: "recording",
+        title: "Unlisted",
+        externalUrl: link,
+        accessType: "course",
+        branchIds: [],
+      },
+      rootC
+    )
+    eq(unlisted.status, 201)
+    eq(
+      (
+        await call("PATCH", `/admin/content/items/${unlisted.json.item.id}`, {
+          body: { title: "Renamed" },
+          cookie: onlyA,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/content/items/${unlisted.json.item.id}`, {
+          body: { title: "Renamed" },
+          cookie: rootC,
+        })
+      ).status,
+      200
+    )
+  })
 
   test("a lecturer without the role's content.manage cannot create; a co-teacher cannot unlink another lecturer's item", async () => {
-    await q(`UPDATE organization SET enabled_modules = ${MODULES}`);
-    const subj = await id(`INSERT INTO subject (name) VALUES ('Hardening Content')`);
-    const courseId = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Shared Course','class','scheduled',false)`, [subj, b1]);
-    const [u1, u2, u3] = [await newUser(), await newUser(), await newUser()];
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    const subj = await id(
+      `INSERT INTO subject (name) VALUES ('Hardening Content')`
+    )
+    const courseId = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Shared Course','class','scheduled',false)`,
+      [subj, b1]
+    )
+    const [u1, u2, u3] = [await newUser(), await newUser(), await newUser()]
     const [l1, l2, l3] = [
-      await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Owner', $1)`, [u1]),
-      await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Co Teacher', $1)`, [u2]),
-      await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Revoked', $1)`, [u3]),
-    ];
-    for (const l of [l1, l2, l3]) await acl.setLecturerPortal({ lecturerId: l, enabled: true, actor: root });
-    for (const l of [l1, l2, l3]) await q(`INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2)`, [courseId, l]);
-    const [c1, c2, c3] = [await plainCookie(u1), await plainCookie(u2), await plainCookie(u3)];
+      await id(
+        `INSERT INTO lecturer (full_name, user_id) VALUES ('Owner', $1)`,
+        [u1]
+      ),
+      await id(
+        `INSERT INTO lecturer (full_name, user_id) VALUES ('Co Teacher', $1)`,
+        [u2]
+      ),
+      await id(
+        `INSERT INTO lecturer (full_name, user_id) VALUES ('Revoked', $1)`,
+        [u3]
+      ),
+    ]
+    for (const l of [l1, l2, l3])
+      await acl.setLecturerPortal({ lecturerId: l, enabled: true, actor: root })
+    for (const l of [l1, l2, l3])
+      await q(
+        `INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2)`,
+        [courseId, l]
+      )
+    const [c1, c2, c3] = [
+      await plainCookie(u1),
+      await plainCookie(u2),
+      await plainCookie(u3),
+    ]
 
     // unlink: both teach the course, only the owner may remove the owner's item from it
-    const made = await post("/lecturer/content/items", { kind: "recording", title: "Owner Lesson", externalUrl: link, accessType: "free_registered", branchIds: [b1] }, c1);
-    eq(made.status, 201);
-    const itemId = made.json.item.id as string;
-    eq((await post(`/lecturer/content/courses/${courseId}/content`, { contentId: itemId }, c1)).status, 201);
-    eq((await call("DELETE", `/lecturer/content/courses/${courseId}/content/${itemId}`, { cookie: c2 })).status, 403);
-    eq((await q(`SELECT count(*)::int AS c FROM course_content WHERE course_id = $1 AND content_id = $2`, [courseId, itemId]))[0]!.c, 1, "link kept");
-    eq((await call("DELETE", `/lecturer/content/courses/${courseId}/content/${itemId}`, { cookie: c1 })).status, 200);
+    const made = await post(
+      "/lecturer/content/items",
+      {
+        kind: "recording",
+        title: "Owner Lesson",
+        externalUrl: link,
+        accessType: "free_registered",
+        branchIds: [b1],
+      },
+      c1
+    )
+    eq(made.status, 201)
+    const itemId = made.json.item.id as string
+    eq(
+      (
+        await post(
+          `/lecturer/content/courses/${courseId}/content`,
+          { contentId: itemId },
+          c1
+        )
+      ).status,
+      201
+    )
+    eq(
+      (
+        await call(
+          "DELETE",
+          `/lecturer/content/courses/${courseId}/content/${itemId}`,
+          { cookie: c2 }
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await q(
+          `SELECT count(*)::int AS c FROM course_content WHERE course_id = $1 AND content_id = $2`,
+          [courseId, itemId]
+        )
+      )[0]!.c,
+      1,
+      "link kept"
+    )
+    eq(
+      (
+        await call(
+          "DELETE",
+          `/lecturer/content/courses/${courseId}/content/${itemId}`,
+          { cookie: c1 }
+        )
+      ).status,
+      200
+    )
 
     // create: the lecturer role without content.manage, portal still open
-    await q(`DELETE FROM role_permission WHERE role_id = (SELECT id FROM role WHERE name = 'lecturer') AND permission_id = (SELECT id FROM permission WHERE code = 'content.manage')`);
+    await q(
+      `DELETE FROM role_permission WHERE role_id = (SELECT id FROM role WHERE name = 'lecturer') AND permission_id = (SELECT id FROM permission WHERE code = 'content.manage')`
+    )
     try {
-      const noPerm = await post("/lecturer/content/items", { kind: "recording", title: "Orphan", externalUrl: link, accessType: "course" }, c3);
-      eq([noPerm.status, noPerm.json.error.code], [403, "forbidden"]);
-      eq((await post("/lecturer/content/items", { kind: "recording", title: "Orphan 2", externalUrl: link, accessType: "free_registered", branchIds: [b1] }, c3)).status, 403);
-      eq((await q(`SELECT count(*)::int AS c FROM content_item WHERE title LIKE 'Orphan%'`))[0]!.c, 0, "nothing created");
+      const noPerm = await post(
+        "/lecturer/content/items",
+        {
+          kind: "recording",
+          title: "Orphan",
+          externalUrl: link,
+          accessType: "course",
+        },
+        c3
+      )
+      eq([noPerm.status, noPerm.json.error.code], [403, "forbidden"])
+      eq(
+        (
+          await post(
+            "/lecturer/content/items",
+            {
+              kind: "recording",
+              title: "Orphan 2",
+              externalUrl: link,
+              accessType: "free_registered",
+              branchIds: [b1],
+            },
+            c3
+          )
+        ).status,
+        403
+      )
+      eq(
+        (
+          await q(
+            `SELECT count(*)::int AS c FROM content_item WHERE title LIKE 'Orphan%'`
+          )
+        )[0]!.c,
+        0,
+        "nothing created"
+      )
     } finally {
-      await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'lecturer' AND p.code = 'content.manage' ON CONFLICT DO NOTHING`);
+      await q(
+        `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'lecturer' AND p.code = 'content.manage' ON CONFLICT DO NOTHING`
+      )
     }
-    eq((await post("/lecturer/content/items", { kind: "recording", title: "Fine again", externalUrl: link, accessType: "course" }, c3)).status, 201);
-  });
-});
+    eq(
+      (
+        await post(
+          "/lecturer/content/items",
+          {
+            kind: "recording",
+            title: "Fine again",
+            externalUrl: link,
+            accessType: "course",
+          },
+          c3
+        )
+      ).status,
+      201
+    )
+  })
+})
 
 describe("notices", () => {
   test("staff write notices in their own branch; students and parents read what is aimed at them", async () => {
-    await q(`DELETE FROM notice`);
-    await q(`INSERT INTO role (name, description) VALUES ('notice_b1', 'custom') ON CONFLICT DO NOTHING`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'notice_b1' AND p.code = 'notices.manage' ON CONFLICT DO NOTHING`);
-    const wu = await newUser();
-    await acl.assignRole({ userId: wu, roleName: "notice_b1", branchId: b1, actor: root });
-    const w = await staffCookie(wu);
+    await q(`DELETE FROM notice`)
+    await q(
+      `INSERT INTO role (name, description) VALUES ('notice_b1', 'custom') ON CONFLICT DO NOTHING`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'notice_b1' AND p.code = 'notices.manage' ON CONFLICT DO NOTHING`
+    )
+    const wu = await newUser()
+    await acl.assignRole({
+      userId: wu,
+      roleName: "notice_b1",
+      branchId: b1,
+      actor: root,
+    })
+    const w = await staffCookie(wu)
 
-    eq((await post("/admin/notices", { branchId: b2, title: "Kandy", body: "x" }, w)).status, 403);
-    eq((await post("/admin/notices", { branchId: b2.toUpperCase(), title: "Kandy", body: "x" }, w)).status, 403);
-    const own = await post("/admin/notices", { branchId: b1.toUpperCase(), title: "Own branch", body: "x" }, w);
-    eq([own.status, own.json.notice.branchId], [201, b1]);
-    eq((await call("DELETE", `/admin/notices/${own.json.notice.id}`, { cookie: w })).status, 200);
-    eq((await post("/admin/notices", { branchId: null, title: "Org", body: "x" }, w)).status, 403);
-    eq((await post("/admin/notices", { branchId: b1, title: " ", body: "x" }, w)).json.error.code, "invalid_input");
-    eq((await post("/admin/notices", { branchId: b1, title: "t", body: "x", extra: 1 }, w)).status, 400);
-    eq((await post("/admin/notices", { branchId: b1, title: "t", body: "x" }, "sms_session=bogus")).status, 401);
+    eq(
+      (
+        await post(
+          "/admin/notices",
+          { branchId: b2, title: "Kandy", body: "x" },
+          w
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          "/admin/notices",
+          { branchId: b2.toUpperCase(), title: "Kandy", body: "x" },
+          w
+        )
+      ).status,
+      403
+    )
+    const own = await post(
+      "/admin/notices",
+      { branchId: b1.toUpperCase(), title: "Own branch", body: "x" },
+      w
+    )
+    eq([own.status, own.json.notice.branchId], [201, b1])
+    eq(
+      (
+        await call("DELETE", `/admin/notices/${own.json.notice.id}`, {
+          cookie: w,
+        })
+      ).status,
+      200
+    )
+    eq(
+      (
+        await post(
+          "/admin/notices",
+          { branchId: null, title: "Org", body: "x" },
+          w
+        )
+      ).status,
+      403
+    )
+    eq(
+      (await post("/admin/notices", { branchId: b1, title: " ", body: "x" }, w))
+        .json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (
+        await post(
+          "/admin/notices",
+          { branchId: b1, title: "t", body: "x", extra: 1 },
+          w
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/notices",
+          { branchId: b1, title: "t", body: "x" },
+          "sms_session=bogus"
+        )
+      ).status,
+      401
+    )
 
-    const su = await newUser();
-    const stu = await id(`INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,'NT1','Reader','2000-01-01')`, [su]);
-    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [stu, b1]);
-    const other = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('NT2','Other','2000-01-01')`);
-    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [other, b1]);
+    const su = await newUser()
+    const stu = await id(
+      `INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,'NT1','Reader','2000-01-01')`,
+      [su]
+    )
+    await q(
+      `INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`,
+      [stu, b1]
+    )
+    const other = await id(
+      `INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('NT2','Other','2000-01-01')`
+    )
+    await q(
+      `INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`,
+      [other, b1]
+    )
 
-    const all = await post("/admin/notices", { branchId: b1, title: "Hello all", body: "x" }, w);
-    eq(all.status, 201);
-    await post("/admin/notices", { branchId: b1, title: "Only Reader", body: "x", targets: [{ type: "student", id: stu }] }, w);
-    await post("/admin/notices", { branchId: b1, title: "Only Other", body: "x", targets: [{ type: "student", id: other }] }, w);
-    await post("/admin/notices", { branchId: null, title: "Org wide", body: "x" }, await staffCookie(root));
-    const kandy = await post("/admin/notices", { branchId: b2, title: "Kandy only", body: "x" }, await staffCookie(root));
+    const all = await post(
+      "/admin/notices",
+      { branchId: b1, title: "Hello all", body: "x" },
+      w
+    )
+    eq(all.status, 201)
+    await post(
+      "/admin/notices",
+      {
+        branchId: b1,
+        title: "Only Reader",
+        body: "x",
+        targets: [{ type: "student", id: stu }],
+      },
+      w
+    )
+    await post(
+      "/admin/notices",
+      {
+        branchId: b1,
+        title: "Only Other",
+        body: "x",
+        targets: [{ type: "student", id: other }],
+      },
+      w
+    )
+    await post(
+      "/admin/notices",
+      { branchId: null, title: "Org wide", body: "x" },
+      await staffCookie(root)
+    )
+    const kandy = await post(
+      "/admin/notices",
+      { branchId: b2, title: "Kandy only", body: "x" },
+      await staffCookie(root)
+    )
 
-    const sc = await plainCookie(su);
-    eq((await get("/student/notices", sc)).json.notices.map((n: { title: string }) => n.title).sort(), ["Hello all", "Only Reader", "Org wide"]);
+    const sc = await plainCookie(su)
+    eq(
+      (await get("/student/notices", sc)).json.notices
+        .map((n: { title: string }) => n.title)
+        .sort(),
+      ["Hello all", "Only Reader", "Org wide"]
+    )
 
-    const pu = await newUser({ username: "parent-94771230001", phone: "94771230001", password: false });
-    const g = await id(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('NParent','94771230001',$1,true)`, [pu]);
-    await q(`INSERT INTO student_guardian (student_id, guardian_id, relationship, is_primary) VALUES ($1,$2,'mother',true)`, [stu, g]);
-    const first = await post("/auth/first-login", { phone: "94771230001" });
-    const pc = (await post("/auth/set-password", { newPassword: "my new password 2" }, first.cookie)).cookie ?? first.cookie;
-    eq((await get("/parent/notices", pc)).json.notices.map((n: { title: string }) => n.title).sort(), ["Hello all", "Only Reader", "Org wide"]);
-    eq((await get("/admin/notices", sc)).status, 403);
-    eq((await get("/student/notices", pc)).status, 403);
+    const pu = await newUser({
+      username: "parent-94771230001",
+      phone: "94771230001",
+      password: false,
+    })
+    const g = await id(
+      `INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('NParent','94771230001',$1,true)`,
+      [pu]
+    )
+    await q(
+      `INSERT INTO student_guardian (student_id, guardian_id, relationship, is_primary) VALUES ($1,$2,'mother',true)`,
+      [stu, g]
+    )
+    const first = await post("/auth/first-login", { phone: "94771230001" })
+    const pc =
+      (
+        await post(
+          "/auth/set-password",
+          { newPassword: "my new password 2" },
+          first.cookie
+        )
+      ).cookie ?? first.cookie
+    eq(
+      (await get("/parent/notices", pc)).json.notices
+        .map((n: { title: string }) => n.title)
+        .sort(),
+      ["Hello all", "Only Reader", "Org wide"]
+    )
+    eq((await get("/admin/notices", sc)).status, 403)
+    eq((await get("/student/notices", pc)).status, 403)
 
     // management lists and edits are branch-scoped
-    eq((await get("/admin/notices", w)).json.notices.every((n: { branchId: string }) => n.branchId === b1), true);
-    eq((await get(`/admin/notices/${kandy.json.notice.id}`, w)).status, 403);
-    eq((await call("PATCH", `/admin/notices/${kandy.json.notice.id}`, { body: { title: "Hacked" }, cookie: w })).status, 403);
-    eq((await call("DELETE", `/admin/notices/${kandy.json.notice.id}`, { cookie: w })).status, 403);
-    eq((await call("PATCH", `/admin/notices/${all.json.notice.id}`, { body: { title: "Hello everyone" }, cookie: w })).json.notice.title, "Hello everyone");
-    eq((await call("DELETE", `/admin/notices/${all.json.notice.id}`, { cookie: w })).status, 200);
-    eq((await get(`/admin/notices/${all.json.notice.id}`, w)).status, 404);
-    eq((await get("/admin/notices/mine", w)).json.notices, []);
-  });
-});
+    eq(
+      (await get("/admin/notices", w)).json.notices.every(
+        (n: { branchId: string }) => n.branchId === b1
+      ),
+      true
+    )
+    eq((await get(`/admin/notices/${kandy.json.notice.id}`, w)).status, 403)
+    eq(
+      (
+        await call("PATCH", `/admin/notices/${kandy.json.notice.id}`, {
+          body: { title: "Hacked" },
+          cookie: w,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call("DELETE", `/admin/notices/${kandy.json.notice.id}`, {
+          cookie: w,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/notices/${all.json.notice.id}`, {
+          body: { title: "Hello everyone" },
+          cookie: w,
+        })
+      ).json.notice.title,
+      "Hello everyone"
+    )
+    eq(
+      (
+        await call("DELETE", `/admin/notices/${all.json.notice.id}`, {
+          cookie: w,
+        })
+      ).status,
+      200
+    )
+    eq((await get(`/admin/notices/${all.json.notice.id}`, w)).status, 404)
+    eq((await get("/admin/notices/mine", w)).json.notices, [])
+  })
+})
 
 describe("reports", () => {
   test("owner reports are branch-scoped and need reports.read", async () => {
-    await q(`INSERT INTO role (name, description) VALUES ('report_b1', 'custom') ON CONFLICT DO NOTHING`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'report_b1' AND p.code = 'reports.read' ON CONFLICT DO NOTHING`);
-    const vu = await newUser();
-    await acl.assignRole({ userId: vu, roleName: "report_b1", branchId: b1, actor: root });
-    const viewer = await staffCookie(vu);
-    const rootC = await staffCookie(root);
-    const hu = await newUser();
-    await acl.assignRole({ userId: hu, roleName: "payment_handler", branchId: b1, actor: root });
+    await q(
+      `INSERT INTO role (name, description) VALUES ('report_b1', 'custom') ON CONFLICT DO NOTHING`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'report_b1' AND p.code = 'reports.read' ON CONFLICT DO NOTHING`
+    )
+    const vu = await newUser()
+    await acl.assignRole({
+      userId: vu,
+      roleName: "report_b1",
+      branchId: b1,
+      actor: root,
+    })
+    const viewer = await staffCookie(vu)
+    const rootC = await staffCookie(root)
+    const hu = await newUser()
+    await acl.assignRole({
+      userId: hu,
+      roleName: "payment_handler",
+      branchId: b1,
+      actor: root,
+    })
 
     const mk = async (no: string, b: string, due: string, total: string) => {
-      const s = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ($1,$2,'2010-01-01')`, [no, `Debtor ${no}`]);
-      await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [s, b]);
-      await q(`INSERT INTO invoice (student_id, branch_id, issued_on, due_date, subtotal, total) VALUES ($1,$2,'2026-01-01',$3,$4,$4)`, [s, b, due, total]);
-    };
-    await mk("RP1", b1, "2027-03-01", "111.00");
-    await mk("RP2", b2, "2027-03-01", "222.00");
+      const s = await id(
+        `INSERT INTO student (student_no, full_name, date_of_birth) VALUES ($1,$2,'2010-01-01')`,
+        [no, `Debtor ${no}`]
+      )
+      await q(
+        `INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`,
+        [s, b]
+      )
+      await q(
+        `INSERT INTO invoice (student_id, branch_id, issued_on, due_date, subtotal, total) VALUES ($1,$2,'2026-01-01',$3,$4,$4)`,
+        [s, b, due, total]
+      )
+    }
+    await mk("RP1", b1, "2027-03-01", "111.00")
+    await mk("RP2", b2, "2027-03-01", "222.00")
 
-    const names = (r: { json: { report: { rows: { studentNo: string }[] } } }) => r.json.report.rows.map((x) => x.studentNo).filter((x) => x.startsWith("RP")).sort();
-    eq(names(await get("/admin/reports/overdue", rootC)), ["RP1", "RP2"]);
-    eq(names(await get("/admin/reports/overdue", viewer)), ["RP1"]);
-    eq((await get(`/admin/reports/overdue?branchId=${b2}`, viewer)).status, 403);
-    eq((await get(`/admin/reports/overdue?branchId=${b2.toUpperCase()}`, viewer)).status, 403);
-    eq(names(await get(`/admin/reports/overdue?branchId=${b1.toUpperCase()}`, viewer)), ["RP1"]);
-    eq((await get(`/admin/reports/collections?from=2027-03-01&to=2027-03-31&branchId=${b1.toUpperCase()}`, viewer)).status, 200);
-    eq(names(await get(`/admin/reports/overdue?branchId=${b2}`, rootC)), ["RP2"]);
-    eq((await get("/admin/reports/overdue", await staffCookie(hu))).status, 403);
-    eq((await get("/admin/reports/overdue", "sms_session=bogus")).status, 401);
-    eq((await get("/admin/reports/overdue?limit=0", rootC)).status, 400);
-    eq((await get("/admin/reports/overdue?surprise=1", rootC)).status, 400);
+    const names = (r: {
+      json: { report: { rows: { studentNo: string }[] } }
+    }) =>
+      r.json.report.rows
+        .map((x) => x.studentNo)
+        .filter((x) => x.startsWith("RP"))
+        .sort()
+    eq(names(await get("/admin/reports/overdue", rootC)), ["RP1", "RP2"])
+    eq(names(await get("/admin/reports/overdue", viewer)), ["RP1"])
+    eq((await get(`/admin/reports/overdue?branchId=${b2}`, viewer)).status, 403)
+    eq(
+      (await get(`/admin/reports/overdue?branchId=${b2.toUpperCase()}`, viewer))
+        .status,
+      403
+    )
+    eq(
+      names(
+        await get(`/admin/reports/overdue?branchId=${b1.toUpperCase()}`, viewer)
+      ),
+      ["RP1"]
+    )
+    eq(
+      (
+        await get(
+          `/admin/reports/collections?from=2027-03-01&to=2027-03-31&branchId=${b1.toUpperCase()}`,
+          viewer
+        )
+      ).status,
+      200
+    )
+    eq(names(await get(`/admin/reports/overdue?branchId=${b2}`, rootC)), [
+      "RP2",
+    ])
+    eq((await get("/admin/reports/overdue", await staffCookie(hu))).status, 403)
+    eq((await get("/admin/reports/overdue", "sms_session=bogus")).status, 401)
+    eq((await get("/admin/reports/overdue?limit=0", rootC)).status, 400)
+    eq((await get("/admin/reports/overdue?surprise=1", rootC)).status, 400)
 
-    const ok = await get("/admin/reports/collections?from=2027-03-01&to=2027-03-31", viewer);
-    eq([ok.status, ok.json.report.from, typeof ok.json.report.collected], [200, "2027-03-01", "string"]);
-    eq((await get("/admin/reports/collections?from=2027-03-31&to=2027-03-01", viewer)).json.error.code, "invalid_input");
-    eq((await get("/admin/reports/collections?from=2027-03-01", viewer)).status, 400);
-    eq((await get(`/admin/reports/collections?from=2027-03-01&to=2027-03-31&branchId=${b2}`, viewer)).status, 403);
-    eq((await get("/admin/reports/collections?from=2027-03-01&to=2027-03-31", await staffCookie(hu))).status, 403);
-  });
-});
+    const ok = await get(
+      "/admin/reports/collections?from=2027-03-01&to=2027-03-31",
+      viewer
+    )
+    eq(
+      [ok.status, ok.json.report.from, typeof ok.json.report.collected],
+      [200, "2027-03-01", "string"]
+    )
+    eq(
+      (
+        await get(
+          "/admin/reports/collections?from=2027-03-31&to=2027-03-01",
+          viewer
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (await get("/admin/reports/collections?from=2027-03-01", viewer)).status,
+      400
+    )
+    eq(
+      (
+        await get(
+          `/admin/reports/collections?from=2027-03-01&to=2027-03-31&branchId=${b2}`,
+          viewer
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await get(
+          "/admin/reports/collections?from=2027-03-01&to=2027-03-31",
+          await staffCookie(hu)
+        )
+      ).status,
+      403
+    )
+  })
+})
 
 describe("guardians and commission rules", () => {
   test("guardian routes are checked through the student's branches", async () => {
-    await q(`INSERT INTO role (name, description) VALUES ('guardian_b1', 'custom') ON CONFLICT DO NOTHING`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'guardian_b1' AND p.code = 'guardians.manage' ON CONFLICT DO NOTHING`);
-    const eu = await newUser();
-    await acl.assignRole({ userId: eu, roleName: "guardian_b1", branchId: b1, actor: root });
-    const editor = await staffCookie(eu);
+    await q(
+      `INSERT INTO role (name, description) VALUES ('guardian_b1', 'custom') ON CONFLICT DO NOTHING`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'guardian_b1' AND p.code = 'guardians.manage' ON CONFLICT DO NOTHING`
+    )
+    const eu = await newUser()
+    await acl.assignRole({
+      userId: eu,
+      roleName: "guardian_b1",
+      branchId: b1,
+      actor: root,
+    })
+    const editor = await staffCookie(eu)
     const mkKid = async (no: string, b: string) => {
-      const s = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ($1,$2,'2018-01-01')`, [no, `Kid ${no}`]);
-      await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [s, b]);
-      return s;
-    };
-    const near = await mkKid("GA1", b1);
-    const far = await mkKid("GA2", b2);
+      const s = await id(
+        `INSERT INTO student (student_no, full_name, date_of_birth) VALUES ($1,$2,'2018-01-01')`,
+        [no, `Kid ${no}`]
+      )
+      await q(
+        `INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`,
+        [s, b]
+      )
+      return s
+    }
+    const near = await mkKid("GA1", b1)
+    const far = await mkKid("GA2", b2)
 
-    const made = await post(`/admin/students/${near}/guardians`, { fullName: "Route Mum", phone: "0779990001", relationship: "mother" }, editor);
-    eq([made.status, made.json.link.isPrimary, made.json.link.created], [201, true, true]);
-    const gid = made.json.link.guardianId as string;
-    eq((await post(`/admin/students/${far}/guardians`, { fullName: "X", phone: "0779990002" }, editor)).status, 403);
-    const dupLink = await post(`/admin/students/${near}/guardians`, { fullName: "Route Mum", phone: "0779990001" }, editor);
-    eq([dupLink.status, dupLink.json.error.code], [409, "guardian_linked"]);
-    eq((await post(`/admin/students/${near}/guardians`, { fullName: "X", phone: "0779990003", extra: 1 }, editor)).status, 400);
-    eq((await post(`/admin/students/${near}/guardians`, { fullName: "X", phone: "bad" }, editor)).json.error.code, "invalid_input");
-    eq((await post(`/admin/students/${near}/guardians`, { fullName: "X", phone: "0779990004" }, "sms_session=bogus")).status, 401);
+    const made = await post(
+      `/admin/students/${near}/guardians`,
+      { fullName: "Route Mum", phone: "0779990001", relationship: "mother" },
+      editor
+    )
+    eq(
+      [made.status, made.json.link.isPrimary, made.json.link.created],
+      [201, true, true]
+    )
+    const gid = made.json.link.guardianId as string
+    eq(
+      (
+        await post(
+          `/admin/students/${far}/guardians`,
+          { fullName: "X", phone: "0779990002" },
+          editor
+        )
+      ).status,
+      403
+    )
+    const dupLink = await post(
+      `/admin/students/${near}/guardians`,
+      { fullName: "Route Mum", phone: "0779990001" },
+      editor
+    )
+    eq([dupLink.status, dupLink.json.error.code], [409, "guardian_linked"])
+    eq(
+      (
+        await post(
+          `/admin/students/${near}/guardians`,
+          { fullName: "X", phone: "0779990003", extra: 1 },
+          editor
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          `/admin/students/${near}/guardians`,
+          { fullName: "X", phone: "bad" },
+          editor
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (
+        await post(
+          `/admin/students/${near}/guardians`,
+          { fullName: "X", phone: "0779990004" },
+          "sms_session=bogus"
+        )
+      ).status,
+      401
+    )
 
-    eq((await call("PATCH", `/admin/guardians/${gid}`, { body: { address: "Kandy road" }, cookie: editor })).json.guardian.address, "Kandy road");
-    const dad = await post(`/admin/students/${near}/guardians`, { fullName: "Route Dad", phone: "0779990005" }, editor);
-    eq((await call("PATCH", `/admin/students/${near}/guardians/${dad.json.link.guardianId}`, { body: { isPrimary: true, relationship: "father" }, cookie: editor })).json.link.isPrimary, true);
-    eq((await call("PATCH", `/admin/students/${near}/guardians/${dad.json.link.guardianId}`, { body: { isPrimary: false }, cookie: editor })).status, 400);
-    const taken = await post(`/admin/guardians/${gid}/phone`, { phone: "0779990005" }, editor);
-    eq([taken.status, taken.json.error.code], [409, "phone_taken"]);
-    eq((await post(`/admin/guardians/${gid}/phone`, { phone: "0779990006" }, editor)).json.guardian.phone, "94779990006");
+    eq(
+      (
+        await call("PATCH", `/admin/guardians/${gid}`, {
+          body: { address: "Kandy road" },
+          cookie: editor,
+        })
+      ).json.guardian.address,
+      "Kandy road"
+    )
+    const dad = await post(
+      `/admin/students/${near}/guardians`,
+      { fullName: "Route Dad", phone: "0779990005" },
+      editor
+    )
+    eq(
+      (
+        await call(
+          "PATCH",
+          `/admin/students/${near}/guardians/${dad.json.link.guardianId}`,
+          { body: { isPrimary: true, relationship: "father" }, cookie: editor }
+        )
+      ).json.link.isPrimary,
+      true
+    )
+    eq(
+      (
+        await call(
+          "PATCH",
+          `/admin/students/${near}/guardians/${dad.json.link.guardianId}`,
+          { body: { isPrimary: false }, cookie: editor }
+        )
+      ).status,
+      400
+    )
+    const taken = await post(
+      `/admin/guardians/${gid}/phone`,
+      { phone: "0779990005" },
+      editor
+    )
+    eq([taken.status, taken.json.error.code], [409, "phone_taken"])
+    eq(
+      (
+        await post(
+          `/admin/guardians/${gid}/phone`,
+          { phone: "0779990006" },
+          editor
+        )
+      ).json.guardian.phone,
+      "94779990006"
+    )
 
-    const farG = await post(`/admin/students/${far}/guardians`, { fullName: "Far Mum", phone: "0779990007" }, await staffCookie(root));
-    eq((await call("PATCH", `/admin/guardians/${farG.json.link.guardianId}`, { body: { address: "x" }, cookie: editor })).status, 403);
-    eq((await post(`/admin/guardians/${farG.json.link.guardianId}/phone`, { phone: "0779990008" }, editor)).status, 403);
-    eq((await call("DELETE", `/admin/students/${far}/guardians/${farG.json.link.guardianId}`, { cookie: editor })).status, 403);
-    eq((await call("DELETE", `/admin/students/${near}/guardians/${dad.json.link.guardianId}`, { cookie: editor })).status, 200);
-    eq((await call("DELETE", `/admin/students/${near}/guardians/${gid}`, { cookie: editor })).json.error.code, "guardian_required");
-  });
+    const farG = await post(
+      `/admin/students/${far}/guardians`,
+      { fullName: "Far Mum", phone: "0779990007" },
+      await staffCookie(root)
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/guardians/${farG.json.link.guardianId}`, {
+          body: { address: "x" },
+          cookie: editor,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          `/admin/guardians/${farG.json.link.guardianId}/phone`,
+          { phone: "0779990008" },
+          editor
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call(
+          "DELETE",
+          `/admin/students/${far}/guardians/${farG.json.link.guardianId}`,
+          { cookie: editor }
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call(
+          "DELETE",
+          `/admin/students/${near}/guardians/${dad.json.link.guardianId}`,
+          { cookie: editor }
+        )
+      ).status,
+      200
+    )
+    eq(
+      (
+        await call("DELETE", `/admin/students/${near}/guardians/${gid}`, {
+          cookie: editor,
+        })
+      ).json.error.code,
+      "guardian_required"
+    )
+  })
 
   test("branch routes: staff list their own branches, only an all-branches branches.manage changes them", async () => {
-    const rootC = await staffCookie(root);
-    const staff = await newUser();
-    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
-    const staffC = await staffCookie(staff);
+    const rootC = await staffCookie(root)
+    const staff = await newUser()
+    await acl.assignRole({
+      userId: staff,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    const staffC = await staffCookie(staff)
 
     // reading: signed out is 401; branch staff see their branch only; the all-branches administrator sees every one
-    eq((await get("/admin/branches", "sms_session=bogus")).status, 401);
-    eq((await get("/admin/branches", staffC)).json.branches.map((b: { id: string }) => b.id), [b1]);
-    const all = await get("/admin/branches", rootC);
-    eq([all.status, all.json.branches.length >= 1, all.json.branches.some((b: { isDefault: boolean }) => b.isDefault)], [200, true, true]);
+    eq((await get("/admin/branches", "sms_session=bogus")).status, 401)
+    eq(
+      (await get("/admin/branches", staffC)).json.branches.map(
+        (b: { id: string }) => b.id
+      ),
+      [b1]
+    )
+    const all = await get("/admin/branches", rootC)
+    eq(
+      [
+        all.status,
+        all.json.branches.length >= 1,
+        all.json.branches.some((b: { isDefault: boolean }) => b.isDefault),
+      ],
+      [200, true, true]
+    )
 
     // changing: branch staff are refused whatever they ask for
-    eq((await post("/admin/branches", { name: "Sneaky" }, staffC)).status, 403);
-    eq((await call("PATCH", `/admin/branches/${b1}`, { body: { name: "Renamed" }, cookie: staffC })).status, 403);
-    eq((await post(`/admin/branches/${b1}/default`, undefined, staffC)).status, 403);
-    eq((await post("/admin/branches", { name: "Sneaky" }, "sms_session=bogus")).status, 401);
+    eq((await post("/admin/branches", { name: "Sneaky" }, staffC)).status, 403)
+    eq(
+      (
+        await call("PATCH", `/admin/branches/${b1}`, {
+          body: { name: "Renamed" },
+          cookie: staffC,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (await post(`/admin/branches/${b1}/default`, undefined, staffC)).status,
+      403
+    )
+    eq(
+      (await post("/admin/branches", { name: "Sneaky" }, "sms_session=bogus"))
+        .status,
+      401
+    )
 
-    const made = await post("/admin/branches", { name: " API Branch ", address: "1 Road", phone: "011 222 3333" }, rootC);
-    eq([made.status, made.json.branch.name, made.json.branch.isDefault], [201, "API Branch", false]);
-    const bid = made.json.branch.id as string;
-    eq((await post("/admin/branches", { name: "api branch" }, rootC)).json.error.code, "invalid_input");
-    eq((await post("/admin/branches", { name: "x", surprise: 1 }, rootC)).status, 400);
-    eq((await post("/admin/branches", { name: 5 }, rootC)).status, 400);
-    eq((await post("/admin/branches", { name: "Default says no", isDefault: "yes" }, rootC)).status, 400);
+    const made = await post(
+      "/admin/branches",
+      { name: " API Branch ", address: "1 Road", phone: "011 222 3333" },
+      rootC
+    )
+    eq(
+      [made.status, made.json.branch.name, made.json.branch.isDefault],
+      [201, "API Branch", false]
+    )
+    const bid = made.json.branch.id as string
+    eq(
+      (await post("/admin/branches", { name: "api branch" }, rootC)).json.error
+        .code,
+      "invalid_input"
+    )
+    eq(
+      (await post("/admin/branches", { name: "x", surprise: 1 }, rootC)).status,
+      400
+    )
+    eq((await post("/admin/branches", { name: 5 }, rootC)).status, 400)
+    eq(
+      (
+        await post(
+          "/admin/branches",
+          { name: "Default says no", isDefault: "yes" },
+          rootC
+        )
+      ).status,
+      400
+    )
 
-    const edited = await call("PATCH", `/admin/branches/${bid}`, { body: { address: null, phone: "011 999 0000" }, cookie: rootC });
-    eq([edited.status, edited.json.branch.address, edited.json.branch.phone, edited.json.branch.name], [200, null, "011 999 0000", "API Branch"]);
-    eq((await call("PATCH", `/admin/branches/${bid}`, { body: { isDefault: true }, cookie: rootC })).status, 400); // the default has its own route
-    eq((await call("PATCH", "/admin/branches/not-a-uuid", { body: { name: "x" }, cookie: rootC })).status, 400);
-    eq((await call("PATCH", "/admin/branches/00000000-0000-4000-8000-000000000000", { body: { name: "x" }, cookie: rootC })).status, 404);
+    const edited = await call("PATCH", `/admin/branches/${bid}`, {
+      body: { address: null, phone: "011 999 0000" },
+      cookie: rootC,
+    })
+    eq(
+      [
+        edited.status,
+        edited.json.branch.address,
+        edited.json.branch.phone,
+        edited.json.branch.name,
+      ],
+      [200, null, "011 999 0000", "API Branch"]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/branches/${bid}`, {
+          body: { isDefault: true },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    ) // the default has its own route
+    eq(
+      (
+        await call("PATCH", "/admin/branches/not-a-uuid", {
+          body: { name: "x" },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call(
+          "PATCH",
+          "/admin/branches/00000000-0000-4000-8000-000000000000",
+          { body: { name: "x" }, cookie: rootC }
+        )
+      ).status,
+      404
+    )
 
-    const dflt = await post(`/admin/branches/${bid}/default`, undefined, rootC);
-    eq([dflt.status, dflt.json.branch.isDefault], [200, true]);
-    eq((await get("/admin/branches", rootC)).json.branches.filter((b: { isDefault: boolean }) => b.isDefault).map((b: { id: string }) => b.id), [bid]);
-    eq((await post("/admin/branches/00000000-0000-4000-8000-000000000000/default", undefined, rootC)).status, 404);
-  });
+    const dflt = await post(`/admin/branches/${bid}/default`, undefined, rootC)
+    eq([dflt.status, dflt.json.branch.isDefault], [200, true])
+    eq(
+      (await get("/admin/branches", rootC)).json.branches
+        .filter((b: { isDefault: boolean }) => b.isDefault)
+        .map((b: { id: string }) => b.id),
+      [bid]
+    )
+    eq(
+      (
+        await post(
+          "/admin/branches/00000000-0000-4000-8000-000000000000/default",
+          undefined,
+          rootC
+        )
+      ).status,
+      404
+    )
+  })
 
   test("grade level routes: staff list them, only an all-branches courses.manage adds or edits, the ordinal is never sent", async () => {
-    const rootC = await staffCookie(root);
-    const staff = await newUser();
-    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
-    const staffC = await staffCookie(staff);
+    const rootC = await staffCookie(root)
+    const staff = await newUser()
+    await acl.assignRole({
+      userId: staff,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    const staffC = await staffCookie(staff)
 
-    eq((await get("/admin/grade-levels", "sms_session=bogus")).status, 401);
-    const seen = await get("/admin/grade-levels", staffC);
-    eq([seen.status, seen.json.gradeLevels.length, seen.json.gradeLevels[0].name, seen.json.gradeLevels[0].ordinal], [200, 13, "Grade 1", 1]);
+    eq((await get("/admin/grade-levels", "sms_session=bogus")).status, 401)
+    const seen = await get("/admin/grade-levels", staffC)
+    eq(
+      [
+        seen.status,
+        seen.json.gradeLevels.length,
+        seen.json.gradeLevels[0].name,
+        seen.json.gradeLevels[0].ordinal,
+      ],
+      [200, 13, "Grade 1", 1]
+    )
 
-    eq((await post("/admin/grade-levels", { name: "Grade 14", stage: "advanced_level" }, staffC)).status, 403);
-    eq((await call("PATCH", `/admin/grade-levels/${seen.json.gradeLevels[0].id}`, { body: { name: "Renamed" }, cookie: staffC })).status, 403);
-    eq((await post("/admin/grade-levels", { name: "Grade 14", stage: "advanced_level" }, "sms_session=bogus")).status, 401);
+    eq(
+      (
+        await post(
+          "/admin/grade-levels",
+          { name: "Grade 14", stage: "advanced_level" },
+          staffC
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call(
+          "PATCH",
+          `/admin/grade-levels/${seen.json.gradeLevels[0].id}`,
+          { body: { name: "Renamed" }, cookie: staffC }
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          "/admin/grade-levels",
+          { name: "Grade 14", stage: "advanced_level" },
+          "sms_session=bogus"
+        )
+      ).status,
+      401
+    )
 
-    const made = await post("/admin/grade-levels", { name: " API Grade ", stage: "primary" }, rootC);
-    eq([made.status, made.json.gradeLevel.name, made.json.gradeLevel.ordinal], [201, "API Grade", 14]);
-    const gid = made.json.gradeLevel.id as string;
-    eq((await post("/admin/grade-levels", { name: "api grade", stage: "primary" }, rootC)).json.error.code, "invalid_input");
-    eq((await post("/admin/grade-levels", { name: "Bad stage", stage: "college" }, rootC)).json.error.code, "invalid_input");
-    eq((await post("/admin/grade-levels", { name: "Sets ordinal", stage: "primary", ordinal: 1 }, rootC)).status, 400);
-    eq((await post("/admin/grade-levels", { name: "No stage" }, rootC)).status, 400);
+    const made = await post(
+      "/admin/grade-levels",
+      { name: " API Grade ", stage: "primary" },
+      rootC
+    )
+    eq(
+      [made.status, made.json.gradeLevel.name, made.json.gradeLevel.ordinal],
+      [201, "API Grade", 14]
+    )
+    const gid = made.json.gradeLevel.id as string
+    eq(
+      (
+        await post(
+          "/admin/grade-levels",
+          { name: "api grade", stage: "primary" },
+          rootC
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (
+        await post(
+          "/admin/grade-levels",
+          { name: "Bad stage", stage: "college" },
+          rootC
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (
+        await post(
+          "/admin/grade-levels",
+          { name: "Sets ordinal", stage: "primary", ordinal: 1 },
+          rootC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (await post("/admin/grade-levels", { name: "No stage" }, rootC)).status,
+      400
+    )
 
-    const edited = await call("PATCH", `/admin/grade-levels/${gid}`, { body: { stage: "junior" }, cookie: rootC });
-    eq([edited.status, edited.json.gradeLevel.stage, edited.json.gradeLevel.name, edited.json.gradeLevel.ordinal], [200, "junior", "API Grade", 14]);
-    eq((await call("PATCH", `/admin/grade-levels/${gid}`, { body: { ordinal: 3 }, cookie: rootC })).status, 400);
-    eq((await call("PATCH", "/admin/grade-levels/not-a-uuid", { body: { name: "x" }, cookie: rootC })).status, 400);
-    eq((await call("PATCH", "/admin/grade-levels/00000000-0000-4000-8000-000000000000", { body: { name: "x" }, cookie: rootC })).status, 404);
-  });
+    const edited = await call("PATCH", `/admin/grade-levels/${gid}`, {
+      body: { stage: "junior" },
+      cookie: rootC,
+    })
+    eq(
+      [
+        edited.status,
+        edited.json.gradeLevel.stage,
+        edited.json.gradeLevel.name,
+        edited.json.gradeLevel.ordinal,
+      ],
+      [200, "junior", "API Grade", 14]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/grade-levels/${gid}`, {
+          body: { ordinal: 3 },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call("PATCH", "/admin/grade-levels/not-a-uuid", {
+          body: { name: "x" },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call(
+          "PATCH",
+          "/admin/grade-levels/00000000-0000-4000-8000-000000000000",
+          { body: { name: "x" }, cookie: rootC }
+        )
+      ).status,
+      404
+    )
+  })
 
   test("subject routes: staff list them, only an all-branches courses.manage adds or edits", async () => {
-    const rootC = await staffCookie(root);
-    const staff = await newUser();
-    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
-    const staffC = await staffCookie(staff);
+    const rootC = await staffCookie(root)
+    const staff = await newUser()
+    await acl.assignRole({
+      userId: staff,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    const staffC = await staffCookie(staff)
 
-    eq((await get("/admin/subjects", "sms_session=bogus")).status, 401);
-    eq((await get("/admin/subjects", staffC)).status, 200);
-    eq((await post("/admin/subjects", { name: "Sneaky" }, staffC)).status, 403);
-    eq((await post("/admin/subjects", { name: "Sneaky" }, "sms_session=bogus")).status, 401);
+    eq((await get("/admin/subjects", "sms_session=bogus")).status, 401)
+    eq((await get("/admin/subjects", staffC)).status, 200)
+    eq((await post("/admin/subjects", { name: "Sneaky" }, staffC)).status, 403)
+    eq(
+      (await post("/admin/subjects", { name: "Sneaky" }, "sms_session=bogus"))
+        .status,
+      401
+    )
 
-    const made = await post("/admin/subjects", { name: " API Subject ", code: "api-1" }, rootC);
-    eq([made.status, made.json.subject.name, made.json.subject.code, made.json.subject.courseCount], [201, "API Subject", "API-1", 0]);
-    const sid = made.json.subject.id as string;
-    eq((await call("PATCH", `/admin/subjects/${sid}`, { body: { name: "Renamed" }, cookie: staffC })).status, 403);
-    eq((await post("/admin/subjects", { name: "api subject" }, rootC)).json.error.code, "invalid_input");
-    eq((await post("/admin/subjects", { name: "Other", code: "API-1" }, rootC)).json.error.code, "invalid_input");
-    eq((await post("/admin/subjects", { name: "x", surprise: 1 }, rootC)).status, 400);
-    eq((await post("/admin/subjects", { code: "NONAME" }, rootC)).status, 400);
+    const made = await post(
+      "/admin/subjects",
+      { name: " API Subject ", code: "api-1" },
+      rootC
+    )
+    eq(
+      [
+        made.status,
+        made.json.subject.name,
+        made.json.subject.code,
+        made.json.subject.courseCount,
+      ],
+      [201, "API Subject", "API-1", 0]
+    )
+    const sid = made.json.subject.id as string
+    eq(
+      (
+        await call("PATCH", `/admin/subjects/${sid}`, {
+          body: { name: "Renamed" },
+          cookie: staffC,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (await post("/admin/subjects", { name: "api subject" }, rootC)).json.error
+        .code,
+      "invalid_input"
+    )
+    eq(
+      (await post("/admin/subjects", { name: "Other", code: "API-1" }, rootC))
+        .json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (await post("/admin/subjects", { name: "x", surprise: 1 }, rootC)).status,
+      400
+    )
+    eq((await post("/admin/subjects", { code: "NONAME" }, rootC)).status, 400)
 
-    const edited = await call("PATCH", `/admin/subjects/${sid}`, { body: { code: null }, cookie: rootC });
-    eq([edited.status, edited.json.subject.code, edited.json.subject.name], [200, null, "API Subject"]);
-    eq((await call("PATCH", `/admin/subjects/${sid}`, { body: { id: sid }, cookie: rootC })).status, 400);
-    eq((await call("PATCH", "/admin/subjects/not-a-uuid", { body: { name: "x" }, cookie: rootC })).status, 400);
-    eq((await call("PATCH", "/admin/subjects/00000000-0000-4000-8000-000000000000", { body: { name: "x" }, cookie: rootC })).status, 404);
-    eq((await get("/admin/subjects", staffC)).json.subjects.some((s: { id: string }) => s.id === sid), true);
-  });
+    const edited = await call("PATCH", `/admin/subjects/${sid}`, {
+      body: { code: null },
+      cookie: rootC,
+    })
+    eq(
+      [edited.status, edited.json.subject.code, edited.json.subject.name],
+      [200, null, "API Subject"]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/subjects/${sid}`, {
+          body: { id: sid },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call("PATCH", "/admin/subjects/not-a-uuid", {
+          body: { name: "x" },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call(
+          "PATCH",
+          "/admin/subjects/00000000-0000-4000-8000-000000000000",
+          { body: { name: "x" }, cookie: rootC }
+        )
+      ).status,
+      404
+    )
+    eq(
+      (await get("/admin/subjects", staffC)).json.subjects.some(
+        (s: { id: string }) => s.id === sid
+      ),
+      true
+    )
+  })
 
   test("lecturer routes: staff list the lecturers of their branches, only an all-branches lecturers.manage adds or edits", async () => {
-    const rootC = await staffCookie(root);
-    const staff = await newUser();
-    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
-    const staffC = await staffCookie(staff);
+    const rootC = await staffCookie(root)
+    const staff = await newUser()
+    await acl.assignRole({
+      userId: staff,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    const staffC = await staffCookie(staff)
 
-    eq((await get("/admin/lecturers", "sms_session=bogus")).status, 401);
-    eq((await post("/admin/lecturers", { fullName: "Sneaky", branchIds: [b1] }, staffC)).status, 403);
-    eq((await post("/admin/lecturers", { fullName: "Sneaky", branchIds: [b1] }, "sms_session=bogus")).status, 401);
+    eq((await get("/admin/lecturers", "sms_session=bogus")).status, 401)
+    eq(
+      (
+        await post(
+          "/admin/lecturers",
+          { fullName: "Sneaky", branchIds: [b1] },
+          staffC
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          "/admin/lecturers",
+          { fullName: "Sneaky", branchIds: [b1] },
+          "sms_session=bogus"
+        )
+      ).status,
+      401
+    )
 
-    const made = await post("/admin/lecturers", { fullName: " API Lecturer ", qualification: "B.Sc.", branchIds: [b1, b2] }, rootC);
-    eq([made.status, made.json.lecturer.fullName, made.json.lecturer.branches.length, made.json.lecturer.portalEnabled], [201, "API Lecturer", 2, false]);
-    const lid = made.json.lecturer.id as string;
+    const made = await post(
+      "/admin/lecturers",
+      {
+        fullName: " API Lecturer ",
+        qualification: "B.Sc.",
+        branchIds: [b1, b2],
+      },
+      rootC
+    )
+    eq(
+      [
+        made.status,
+        made.json.lecturer.fullName,
+        made.json.lecturer.branches.length,
+        made.json.lecturer.portalEnabled,
+      ],
+      [201, "API Lecturer", 2, false]
+    )
+    const lid = made.json.lecturer.id as string
 
     // the list says whether the caller may add and edit, so the screen can hide its controls (the writes still check)
-    eq((await get("/admin/lecturers", rootC)).json.canManage, true);
-    eq((await get("/admin/lecturers", staffC)).json.canManage, false);
+    eq((await get("/admin/lecturers", rootC)).json.canManage, true)
+    eq((await get("/admin/lecturers", staffC)).json.canManage, false)
 
     // branch staff see the lecturer with their own branch only
-    const seen = (await get("/admin/lecturers", staffC)).json.lecturers.find((l: { id: string }) => l.id === lid);
-    eq(seen.branches.map((b: { id: string }) => b.id), [b1]);
-    const only2 = await post("/admin/lecturers", { fullName: "Only Two", branchIds: [b2] }, rootC);
-    eq((await get("/admin/lecturers", staffC)).json.lecturers.some((l: { id: string }) => l.id === only2.json.lecturer.id), false);
+    const seen = (await get("/admin/lecturers", staffC)).json.lecturers.find(
+      (l: { id: string }) => l.id === lid
+    )
+    eq(
+      seen.branches.map((b: { id: string }) => b.id),
+      [b1]
+    )
+    const only2 = await post(
+      "/admin/lecturers",
+      { fullName: "Only Two", branchIds: [b2] },
+      rootC
+    )
+    eq(
+      (await get("/admin/lecturers", staffC)).json.lecturers.some(
+        (l: { id: string }) => l.id === only2.json.lecturer.id
+      ),
+      false
+    )
 
-    eq((await call("PATCH", `/admin/lecturers/${lid}`, { body: { fullName: "Renamed" }, cookie: staffC })).status, 403);
-    eq((await post("/admin/lecturers", { fullName: "No branches", branchIds: [] }, rootC)).status, 400);
-    eq((await post("/admin/lecturers", { fullName: "x", branchIds: ["nope"] }, rootC)).status, 400);
-    eq((await post("/admin/lecturers", { fullName: "x", branchIds: [b1], portalEnabled: true }, rootC)).status, 400); // the portal is not set here
-    eq((await post("/admin/lecturers", { branchIds: [b1] }, rootC)).status, 400);
+    eq(
+      (
+        await call("PATCH", `/admin/lecturers/${lid}`, {
+          body: { fullName: "Renamed" },
+          cookie: staffC,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          "/admin/lecturers",
+          { fullName: "No branches", branchIds: [] },
+          rootC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/lecturers",
+          { fullName: "x", branchIds: ["nope"] },
+          rootC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/lecturers",
+          { fullName: "x", branchIds: [b1], portalEnabled: true },
+          rootC
+        )
+      ).status,
+      400
+    ) // the portal is not set here
+    eq((await post("/admin/lecturers", { branchIds: [b1] }, rootC)).status, 400)
 
-    const edited = await call("PATCH", `/admin/lecturers/${lid}`, { body: { qualification: null, branchIds: [b1] }, cookie: rootC });
-    eq([edited.status, edited.json.lecturer.qualification, edited.json.lecturer.branches.length, edited.json.lecturer.fullName], [200, null, 1, "API Lecturer"]);
-    eq((await call("PATCH", `/admin/lecturers/${lid}`, { body: { portalEnabled: true }, cookie: rootC })).status, 400);
-    eq((await call("PATCH", "/admin/lecturers/not-a-uuid", { body: { fullName: "x" }, cookie: rootC })).status, 400);
-    eq((await call("PATCH", "/admin/lecturers/00000000-0000-4000-8000-000000000000", { body: { fullName: "x" }, cookie: rootC })).status, 404);
-  });
+    const edited = await call("PATCH", `/admin/lecturers/${lid}`, {
+      body: { qualification: null, branchIds: [b1] },
+      cookie: rootC,
+    })
+    eq(
+      [
+        edited.status,
+        edited.json.lecturer.qualification,
+        edited.json.lecturer.branches.length,
+        edited.json.lecturer.fullName,
+      ],
+      [200, null, 1, "API Lecturer"]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/lecturers/${lid}`, {
+          body: { portalEnabled: true },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call("PATCH", "/admin/lecturers/not-a-uuid", {
+          body: { fullName: "x" },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call(
+          "PATCH",
+          "/admin/lecturers/00000000-0000-4000-8000-000000000000",
+          { body: { fullName: "x" }, cookie: rootC }
+        )
+      ).status,
+      404
+    )
+  })
 
   test("class setup route: both permissions in the branch, one class per grade with its own price, strict bodies, nothing saved on a refusal", async () => {
-    const rootC = await staffCookie(root);
-    const subjId = await id(`INSERT INTO subject (name) VALUES ('Class Route Subject')`);
-    const termId = await id(`INSERT INTO academic_term (name, starts_on, ends_on) VALUES ('Class Route Term', '2060-01-01', '2060-12-31')`);
-    const grades = await q(`SELECT id FROM grade_level ORDER BY ordinal LIMIT 2`);
-    const [ga, gb] = [String(grades[0]!.id), String(grades[1]!.id)];
-    await q(`INSERT INTO role (name, description) VALUES ('class_route_both', 'custom'), ('class_route_courses', 'custom')`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'class_route_both' AND p.code IN ('courses.manage', 'fees.manage')`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'class_route_courses' AND p.code = 'courses.manage'`);
+    const rootC = await staffCookie(root)
+    const subjId = await id(
+      `INSERT INTO subject (name) VALUES ('Class Route Subject')`
+    )
+    const termId = await id(
+      `INSERT INTO academic_term (name, starts_on, ends_on) VALUES ('Class Route Term', '2060-01-01', '2060-12-31')`
+    )
+    const grades = await q(
+      `SELECT id FROM grade_level ORDER BY ordinal LIMIT 2`
+    )
+    const [ga, gb] = [String(grades[0]!.id), String(grades[1]!.id)]
+    await q(
+      `INSERT INTO role (name, description) VALUES ('class_route_both', 'custom'), ('class_route_courses', 'custom')`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'class_route_both' AND p.code IN ('courses.manage', 'fees.manage')`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'class_route_courses' AND p.code = 'courses.manage'`
+    )
     const cookieFor = async (roleName: string, branch: string) => {
-      const u = await newUser();
-      await acl.assignRole({ userId: u, roleName, branchId: branch, actor: root });
-      return staffCookie(u);
-    };
-    const both = await cookieFor("class_route_both", b1);
-    const coursesOnly = await cookieFor("class_route_courses", b1);
-    const counselor = await cookieFor("student_counselor", b1);
-    const teacher = await id(`INSERT INTO lecturer (full_name) VALUES ('Class Route Teacher')`);
-    await q(`INSERT INTO lecturer_branch (lecturer_id, branch_id) VALUES ($1, $2)`, [teacher, b1]);
+      const u = await newUser()
+      await acl.assignRole({
+        userId: u,
+        roleName,
+        branchId: branch,
+        actor: root,
+      })
+      return staffCookie(u)
+    }
+    const both = await cookieFor("class_route_both", b1)
+    const coursesOnly = await cookieFor("class_route_courses", b1)
+    const counselor = await cookieFor("student_counselor", b1)
+    const teacher = await id(
+      `INSERT INTO lecturer (full_name) VALUES ('Class Route Teacher')`
+    )
+    await q(
+      `INSERT INTO lecturer_branch (lecturer_id, branch_id) VALUES ($1, $2)`,
+      [teacher, b1]
+    )
     const body = (extra: Record<string, unknown> = {}) => ({
       branchId: b1,
       subjectId: subjId,
@@ -1369,243 +4386,1204 @@ describe("guardians and commission rules", () => {
       deliveryMode: "physical",
       frequency: "monthly",
       grades: [
-        { gradeLevelId: ga, amount: "1000.00", slot: { weekday: 6, startsAt: "08:00", endsAt: "10:00", room: "Hall A" } },
-        { gradeLevelId: gb, amount: "1200.00", capacity: 20, slot: { weekday: 3, startsAt: "16:30", endsAt: "18:00" } },
+        {
+          gradeLevelId: ga,
+          amount: "1000.00",
+          slot: {
+            weekday: 6,
+            startsAt: "08:00",
+            endsAt: "10:00",
+            room: "Hall A",
+          },
+        },
+        {
+          gradeLevelId: gb,
+          amount: "1200.00",
+          capacity: 20,
+          slot: { weekday: 3, startsAt: "16:30", endsAt: "18:00" },
+        },
       ],
       lecturerId: teacher,
       ...extra,
-    });
-    const groups = async () => Number((await q(`SELECT count(*)::int AS c FROM course_group WHERE name = 'Class route group'`))[0]!.c);
+    })
+    const groups = async () =>
+      Number(
+        (
+          await q(
+            `SELECT count(*)::int AS c FROM course_group WHERE name = 'Class route group'`
+          )
+        )[0]!.c
+      )
 
-    eq((await post("/admin/courses/classes", body(), "sms_session=bogus")).status, 401);
-    eq((await post("/admin/courses/classes", body(), counselor)).status, 403);
-    eq((await post("/admin/courses/classes", body(), coursesOnly)).status, 403);
-    eq((await post("/admin/courses/classes", body({ branchId: b2, lecturerId: null }), both)).status, 403);
-    eq((await post("/admin/courses/classes", body({ extra: 1 }), both)).status, 400);
-    eq((await post("/admin/courses/classes", body({ slot: { weekday: 6, startsAt: "08:00", endsAt: "10:00" } }), both)).status, 400); // the shared slot is gone
-    eq((await post("/admin/courses/classes", body({ grades: [{ gradeLevelId: ga, amount: "1", slot: { weekday: 6, startsAt: "08:00", endsAt: "10:00", floor: 2 } }] }), both)).status, 400);
-    eq((await post("/admin/courses/classes", body({ grades: [{ gradeLevelId: ga, amount: "1" }] }), both)).status, 400);
-    eq((await post("/admin/courses/classes", body({ grades: [{ gradeLevelId: ga, amount: "1", price: 1, slot: { weekday: 6, startsAt: "08:00", endsAt: "10:00" } }] }), both)).status, 400);
-    eq((await post("/admin/courses/classes", body({ termId: "not-a-uuid" }), both)).status, 400);
-    eq((await post("/admin/courses/classes", body({ grades: [{ gradeLevelId: ga, amount: "1", slot: { weekday: 6, startsAt: "10:00", endsAt: "08:00" } }] }), both)).json.error.code, "invalid_input");
-    eq((await post("/admin/courses/classes", body({ grades: [] }), both)).json.error.code, "invalid_input");
-    eq(await groups(), 0);
+    eq(
+      (await post("/admin/courses/classes", body(), "sms_session=bogus"))
+        .status,
+      401
+    )
+    eq((await post("/admin/courses/classes", body(), counselor)).status, 403)
+    eq((await post("/admin/courses/classes", body(), coursesOnly)).status, 403)
+    eq(
+      (
+        await post(
+          "/admin/courses/classes",
+          body({ branchId: b2, lecturerId: null }),
+          both
+        )
+      ).status,
+      403
+    )
+    eq(
+      (await post("/admin/courses/classes", body({ extra: 1 }), both)).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/courses/classes",
+          body({ slot: { weekday: 6, startsAt: "08:00", endsAt: "10:00" } }),
+          both
+        )
+      ).status,
+      400
+    ) // the shared slot is gone
+    eq(
+      (
+        await post(
+          "/admin/courses/classes",
+          body({
+            grades: [
+              {
+                gradeLevelId: ga,
+                amount: "1",
+                slot: {
+                  weekday: 6,
+                  startsAt: "08:00",
+                  endsAt: "10:00",
+                  floor: 2,
+                },
+              },
+            ],
+          }),
+          both
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/courses/classes",
+          body({ grades: [{ gradeLevelId: ga, amount: "1" }] }),
+          both
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/courses/classes",
+          body({
+            grades: [
+              {
+                gradeLevelId: ga,
+                amount: "1",
+                price: 1,
+                slot: { weekday: 6, startsAt: "08:00", endsAt: "10:00" },
+              },
+            ],
+          }),
+          both
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/courses/classes",
+          body({ termId: "not-a-uuid" }),
+          both
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/courses/classes",
+          body({
+            grades: [
+              {
+                gradeLevelId: ga,
+                amount: "1",
+                slot: { weekday: 6, startsAt: "10:00", endsAt: "08:00" },
+              },
+            ],
+          }),
+          both
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (await post("/admin/courses/classes", body({ grades: [] }), both)).json
+        .error.code,
+      "invalid_input"
+    )
+    eq(await groups(), 0)
 
-    const made = await post("/admin/courses/classes", body({ batchLabel: "Evening" }), both);
-    eq(made.status, 201);
-    const s = made.json.setup;
-    eq([s.group.name, s.group.batchLabel, s.classes.length], ["Class route group", "Evening", 2]);
-    eq(s.classes.map((c: { fee: { amount: string } }) => c.fee.amount), ["1000.00", "1200.00"]);
-    eq(s.classes.map((c: { course: { kind: string; status: string; capacity: number | null } }) => [c.course.kind, c.course.status, c.course.capacity]), [["class", "draft", null], ["class", "draft", 20]]);
-    eq(s.classes.map((c: { course: { name: string } }) => c.course.name.split(" — ")[1]), ["Saturday", "Wednesday"]);
-    eq(s.classes[0].course.lecturers.map((l: { fullName: string }) => l.fullName), ["Class Route Teacher"]);
-    eq((await get(`/admin/courses/${s.classes[1].course.id}`, rootC)).json.course.group.name, "Class route group");
-    eq(await groups(), 1);
-  });
+    const made = await post(
+      "/admin/courses/classes",
+      body({ batchLabel: "Evening" }),
+      both
+    )
+    eq(made.status, 201)
+    const s = made.json.setup
+    eq(
+      [s.group.name, s.group.batchLabel, s.classes.length],
+      ["Class route group", "Evening", 2]
+    )
+    eq(
+      s.classes.map((c: { fee: { amount: string } }) => c.fee.amount),
+      ["1000.00", "1200.00"]
+    )
+    eq(
+      s.classes.map(
+        (c: {
+          course: { kind: string; status: string; capacity: number | null }
+        }) => [c.course.kind, c.course.status, c.course.capacity]
+      ),
+      [
+        ["class", "draft", null],
+        ["class", "draft", 20],
+      ]
+    )
+    eq(
+      s.classes.map(
+        (c: { course: { name: string } }) => c.course.name.split(" — ")[1]
+      ),
+      ["Saturday", "Wednesday"]
+    )
+    eq(
+      s.classes[0].course.lecturers.map(
+        (l: { fullName: string }) => l.fullName
+      ),
+      ["Class Route Teacher"]
+    )
+    eq(
+      (await get(`/admin/courses/${s.classes[1].course.id}`, rootC)).json.course
+        .group.name,
+      "Class route group"
+    )
+    eq(await groups(), 1)
+  })
 
   test("term and intake routes: staff read, courses.manage changes, strict bodies, the program of an intake and a locked date", async () => {
-    const rootC = await staffCookie(root);
-    const subjId = await id(`INSERT INTO subject (name) VALUES ('Term Route Subject')`);
-    const prog = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, status, attendance_enabled) VALUES ($1, $2, 'Term route program', 'program', 'scheduled', 'active', true)`, [subjId, b1]);
-    await q(`INSERT INTO role (name, description) VALUES ('term_route_manager', 'custom')`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'term_route_manager' AND p.code = 'courses.manage'`);
-    const manager = await newUser();
-    await acl.assignRole({ userId: manager, roleName: "term_route_manager", branchId: b1, actor: root });
-    const managerC = await staffCookie(manager);
-    const staff = await newUser();
-    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
-    const staffC = await staffCookie(staff);
+    const rootC = await staffCookie(root)
+    const subjId = await id(
+      `INSERT INTO subject (name) VALUES ('Term Route Subject')`
+    )
+    const prog = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, status, attendance_enabled) VALUES ($1, $2, 'Term route program', 'program', 'scheduled', 'active', true)`,
+      [subjId, b1]
+    )
+    await q(
+      `INSERT INTO role (name, description) VALUES ('term_route_manager', 'custom')`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'term_route_manager' AND p.code = 'courses.manage'`
+    )
+    const manager = await newUser()
+    await acl.assignRole({
+      userId: manager,
+      roleName: "term_route_manager",
+      branchId: b1,
+      actor: root,
+    })
+    const managerC = await staffCookie(manager)
+    const staff = await newUser()
+    await acl.assignRole({
+      userId: staff,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    const staffC = await staffCookie(staff)
 
-    eq((await get("/admin/terms", "sms_session=bogus")).status, 401);
-    eq((await get("/admin/intakes", "sms_session=bogus")).status, 401);
-    eq((await post("/admin/terms", { name: "No", startsOn: "2050-01-01", endsOn: "2050-02-01" }, staffC)).status, 403);
-    eq((await post("/admin/terms", { name: "No", startsOn: "2050-01-01", endsOn: "2050-02-01" }, managerC)).status, 403); // a branch manager is not all-branches
-    const made = await post("/admin/terms", { name: " Route term ", startsOn: "2050-01-01", endsOn: "2050-03-31", isCurrent: true }, rootC);
-    eq([made.status, made.json.term.name, made.json.term.isCurrent, made.json.term.datesLocked], [201, "Route term", true, false]);
-    const tid = made.json.term.id as string;
-    eq((await post("/admin/terms", { name: "Extra", startsOn: "2050-01-01", endsOn: "2050-03-31", phase: "ended" }, rootC)).status, 400);
-    eq((await post("/admin/terms", { name: "Backwards", startsOn: "2050-03-01", endsOn: "2050-01-01" }, rootC)).json.error.code, "invalid_input");
-    eq((await get("/admin/terms", staffC)).json.terms.some((t: { id: string }) => t.id === tid), true);
-    const swapped = await call("PATCH", `/admin/terms/${tid}`, { body: { name: "Renamed term", isCurrent: false }, cookie: rootC });
-    eq([swapped.status, swapped.json.term.name, swapped.json.term.isCurrent], [200, "Renamed term", false]);
-    eq((await call("PATCH", `/admin/terms/${tid}`, { body: { name: "No" }, cookie: managerC })).status, 403);
-    eq((await call("PATCH", `/admin/terms/${tid}`, { body: { courseCount: 3 }, cookie: rootC })).status, 400);
-    eq((await call("PATCH", "/admin/terms/not-a-uuid", { body: { name: "x" }, cookie: rootC })).status, 400);
-    eq((await call("PATCH", "/admin/terms/00000000-0000-4000-8000-000000000000", { body: { name: "x" }, cookie: rootC })).status, 404);
+    eq((await get("/admin/terms", "sms_session=bogus")).status, 401)
+    eq((await get("/admin/intakes", "sms_session=bogus")).status, 401)
+    eq(
+      (
+        await post(
+          "/admin/terms",
+          { name: "No", startsOn: "2050-01-01", endsOn: "2050-02-01" },
+          staffC
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          "/admin/terms",
+          { name: "No", startsOn: "2050-01-01", endsOn: "2050-02-01" },
+          managerC
+        )
+      ).status,
+      403
+    ) // a branch manager is not all-branches
+    const made = await post(
+      "/admin/terms",
+      {
+        name: " Route term ",
+        startsOn: "2050-01-01",
+        endsOn: "2050-03-31",
+        isCurrent: true,
+      },
+      rootC
+    )
+    eq(
+      [
+        made.status,
+        made.json.term.name,
+        made.json.term.isCurrent,
+        made.json.term.datesLocked,
+      ],
+      [201, "Route term", true, false]
+    )
+    const tid = made.json.term.id as string
+    eq(
+      (
+        await post(
+          "/admin/terms",
+          {
+            name: "Extra",
+            startsOn: "2050-01-01",
+            endsOn: "2050-03-31",
+            phase: "ended",
+          },
+          rootC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/terms",
+          { name: "Backwards", startsOn: "2050-03-01", endsOn: "2050-01-01" },
+          rootC
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (await get("/admin/terms", staffC)).json.terms.some(
+        (t: { id: string }) => t.id === tid
+      ),
+      true
+    )
+    const swapped = await call("PATCH", `/admin/terms/${tid}`, {
+      body: { name: "Renamed term", isCurrent: false },
+      cookie: rootC,
+    })
+    eq(
+      [swapped.status, swapped.json.term.name, swapped.json.term.isCurrent],
+      [200, "Renamed term", false]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/terms/${tid}`, {
+          body: { name: "No" },
+          cookie: managerC,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/terms/${tid}`, {
+          body: { courseCount: 3 },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call("PATCH", "/admin/terms/not-a-uuid", {
+          body: { name: "x" },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call(
+          "PATCH",
+          "/admin/terms/00000000-0000-4000-8000-000000000000",
+          { body: { name: "x" }, cookie: rootC }
+        )
+      ).status,
+      404
+    )
 
-    eq((await post("/admin/intakes", { courseId: prog, name: "No", startsOn: "2050-02-01" }, staffC)).status, 403);
-    const intake = await post("/admin/intakes", { courseId: prog, name: " Route intake ", startsOn: "2050-02-01", capacity: 12 }, managerC);
-    eq([intake.status, intake.json.intake.name, intake.json.intake.status, intake.json.intake.capacity, intake.json.intake.enrolledCount], [201, "Route intake", "open", 12, 0]);
-    const iid = intake.json.intake.id as string;
-    eq((await post("/admin/intakes", { courseId: prog, name: "Extra", startsOn: "2050-02-01", enrolledCount: 5 }, managerC)).status, 400);
-    eq((await post("/admin/intakes", { courseId: "not-a-uuid", name: "x", startsOn: "2050-02-01" }, managerC)).status, 400);
-    eq((await post("/admin/intakes", { courseId: prog, name: "Bad", startsOn: "2050-02-30" }, managerC)).json.error.code, "invalid_input");
-    eq((await get("/admin/intakes", staffC)).json.intakes.some((i: { id: string }) => i.id === iid), true);
-    const edited = await call("PATCH", `/admin/intakes/${iid}`, { body: { status: "closed", endsOn: "2050-04-01", capacity: null }, cookie: managerC });
-    eq([edited.status, edited.json.intake.status, edited.json.intake.endsOn, edited.json.intake.capacity], [200, "closed", "2050-04-01", null]);
-    eq((await call("PATCH", `/admin/intakes/${iid}`, { body: { courseId: prog }, cookie: managerC })).status, 400); // the program never changes
-    eq((await call("PATCH", `/admin/intakes/${iid}`, { body: { name: "No" }, cookie: staffC })).status, 403);
-    eq((await call("PATCH", "/admin/intakes/00000000-0000-4000-8000-000000000000", { body: { name: "x" }, cookie: managerC })).status, 404);
-  });
+    eq(
+      (
+        await post(
+          "/admin/intakes",
+          { courseId: prog, name: "No", startsOn: "2050-02-01" },
+          staffC
+        )
+      ).status,
+      403
+    )
+    const intake = await post(
+      "/admin/intakes",
+      {
+        courseId: prog,
+        name: " Route intake ",
+        startsOn: "2050-02-01",
+        capacity: 12,
+      },
+      managerC
+    )
+    eq(
+      [
+        intake.status,
+        intake.json.intake.name,
+        intake.json.intake.status,
+        intake.json.intake.capacity,
+        intake.json.intake.enrolledCount,
+      ],
+      [201, "Route intake", "open", 12, 0]
+    )
+    const iid = intake.json.intake.id as string
+    eq(
+      (
+        await post(
+          "/admin/intakes",
+          {
+            courseId: prog,
+            name: "Extra",
+            startsOn: "2050-02-01",
+            enrolledCount: 5,
+          },
+          managerC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/intakes",
+          { courseId: "not-a-uuid", name: "x", startsOn: "2050-02-01" },
+          managerC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/intakes",
+          { courseId: prog, name: "Bad", startsOn: "2050-02-30" },
+          managerC
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (await get("/admin/intakes", staffC)).json.intakes.some(
+        (i: { id: string }) => i.id === iid
+      ),
+      true
+    )
+    const edited = await call("PATCH", `/admin/intakes/${iid}`, {
+      body: { status: "closed", endsOn: "2050-04-01", capacity: null },
+      cookie: managerC,
+    })
+    eq(
+      [
+        edited.status,
+        edited.json.intake.status,
+        edited.json.intake.endsOn,
+        edited.json.intake.capacity,
+      ],
+      [200, "closed", "2050-04-01", null]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/intakes/${iid}`, {
+          body: { courseId: prog },
+          cookie: managerC,
+        })
+      ).status,
+      400
+    ) // the program never changes
+    eq(
+      (
+        await call("PATCH", `/admin/intakes/${iid}`, {
+          body: { name: "No" },
+          cookie: staffC,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call(
+          "PATCH",
+          "/admin/intakes/00000000-0000-4000-8000-000000000000",
+          { body: { name: "x" }, cookie: managerC }
+        )
+      ).status,
+      404
+    )
+  })
 
   test("fee structure routes: staff read, fees.manage changes, strict bodies, dated rates, the billing type lock and installment plans", async () => {
-    const subjId = await id(`INSERT INTO subject (name) VALUES ('Fee Route Subject')`);
-    const cls = await id(`INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, 'Fee route class', 'class', 'active')`, [subjId, b1]);
-    await q(`INSERT INTO role (name, description) VALUES ('fee_route_manager', 'custom')`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'fee_route_manager' AND p.code = 'fees.manage'`);
-    const manager = await newUser();
-    await acl.assignRole({ userId: manager, roleName: "fee_route_manager", branchId: b1, actor: root });
-    const managerC = await staffCookie(manager);
-    const staff = await newUser();
-    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
-    const staffC = await staffCookie(staff);
-    const body = { courseId: cls, name: " Route fee ", billingType: "recurring", frequency: "monthly", isDefault: true, rate: { amount: "1500", effectiveFrom: "2050-01-01" } };
+    const subjId = await id(
+      `INSERT INTO subject (name) VALUES ('Fee Route Subject')`
+    )
+    const cls = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, 'Fee route class', 'class', 'active')`,
+      [subjId, b1]
+    )
+    await q(
+      `INSERT INTO role (name, description) VALUES ('fee_route_manager', 'custom')`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'fee_route_manager' AND p.code = 'fees.manage'`
+    )
+    const manager = await newUser()
+    await acl.assignRole({
+      userId: manager,
+      roleName: "fee_route_manager",
+      branchId: b1,
+      actor: root,
+    })
+    const managerC = await staffCookie(manager)
+    const staff = await newUser()
+    await acl.assignRole({
+      userId: staff,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    const staffC = await staffCookie(staff)
+    const body = {
+      courseId: cls,
+      name: " Route fee ",
+      billingType: "recurring",
+      frequency: "monthly",
+      isDefault: true,
+      rate: { amount: "1500", effectiveFrom: "2050-01-01" },
+    }
 
-    eq((await get("/admin/fee-structures", "sms_session=bogus")).status, 401);
-    eq((await post("/admin/fee-structures", body, staffC)).status, 403);
-    const made = await post("/admin/fee-structures", body, managerC);
-    eq([made.status, made.json.feeStructure.name, made.json.feeStructure.isDefault, made.json.feeStructure.rates[0].amount], [201, "Route fee", true, "1500.00"]);
-    const fid = made.json.feeStructure.id as string;
-    eq((await post("/admin/fee-structures", { ...body, activeEnrollments: 3 }, managerC)).status, 400);
-    eq((await post("/admin/fee-structures", { ...body, rate: { amount: "1", extra: 1 } }, managerC)).status, 400);
-    eq((await post("/admin/fee-structures", { ...body, courseId: "not-a-uuid" }, managerC)).status, 400);
-    eq((await post("/admin/fee-structures", { ...body, isDefault: false, rate: { amount: "0" } }, managerC)).json.error.code, "invalid_input");
-    eq((await get("/admin/fee-structures", staffC)).json.feeStructures.some((f: { id: string }) => f.id === fid), true);
+    eq((await get("/admin/fee-structures", "sms_session=bogus")).status, 401)
+    eq((await post("/admin/fee-structures", body, staffC)).status, 403)
+    const made = await post("/admin/fee-structures", body, managerC)
+    eq(
+      [
+        made.status,
+        made.json.feeStructure.name,
+        made.json.feeStructure.isDefault,
+        made.json.feeStructure.rates[0].amount,
+      ],
+      [201, "Route fee", true, "1500.00"]
+    )
+    const fid = made.json.feeStructure.id as string
+    eq(
+      (
+        await post(
+          "/admin/fee-structures",
+          { ...body, activeEnrollments: 3 },
+          managerC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/fee-structures",
+          { ...body, rate: { amount: "1", extra: 1 } },
+          managerC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/fee-structures",
+          { ...body, courseId: "not-a-uuid" },
+          managerC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/fee-structures",
+          { ...body, isDefault: false, rate: { amount: "0" } },
+          managerC
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (await get("/admin/fee-structures", staffC)).json.feeStructures.some(
+        (f: { id: string }) => f.id === fid
+      ),
+      true
+    )
 
-    const edited = await call("PATCH", `/admin/fee-structures/${fid}`, { body: { name: "Renamed fee", overdueGraceDays: 5, overdueAction: "notify" }, cookie: managerC });
-    eq([edited.status, edited.json.feeStructure.name, edited.json.feeStructure.overdueGraceDays], [200, "Renamed fee", 5]);
-    eq((await call("PATCH", `/admin/fee-structures/${fid}`, { body: { name: "No" }, cookie: staffC })).status, 403);
-    eq((await call("PATCH", `/admin/fee-structures/${fid}`, { body: { courseId: cls }, cookie: managerC })).status, 400);
-    eq((await call("PATCH", "/admin/fee-structures/00000000-0000-4000-8000-000000000000", { body: { name: "x" }, cookie: managerC })).status, 404);
+    const edited = await call("PATCH", `/admin/fee-structures/${fid}`, {
+      body: {
+        name: "Renamed fee",
+        overdueGraceDays: 5,
+        overdueAction: "notify",
+      },
+      cookie: managerC,
+    })
+    eq(
+      [
+        edited.status,
+        edited.json.feeStructure.name,
+        edited.json.feeStructure.overdueGraceDays,
+      ],
+      [200, "Renamed fee", 5]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/fee-structures/${fid}`, {
+          body: { name: "No" },
+          cookie: staffC,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/fee-structures/${fid}`, {
+          body: { courseId: cls },
+          cookie: managerC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call(
+          "PATCH",
+          "/admin/fee-structures/00000000-0000-4000-8000-000000000000",
+          { body: { name: "x" }, cookie: managerC }
+        )
+      ).status,
+      404
+    )
 
-    const rated = await post(`/admin/fee-structures/${fid}/rates`, { amount: "1800.50", effectiveFrom: "2050-06-01" }, managerC);
-    eq([rated.status, rated.json.feeStructure.rates.map((r: { amount: string; effectiveTo: string | null }) => [r.amount, r.effectiveTo])], [201, [["1500.00", "2050-06-01"], ["1800.50", null]]]);
-    eq((await post(`/admin/fee-structures/${fid}/rates`, { amount: "1", effectiveFrom: "2050-05-01" }, managerC)).json.error.code, "invalid_input");
-    eq((await post(`/admin/fee-structures/${fid}/rates`, { amount: "1", effectiveFrom: "2050-07-01", amountOff: 1 }, managerC)).status, 400);
-    const scheduled = rated.json.feeStructure.rates[1].id as string;
-    const removed = await call("PATCH", `/admin/fee-rates/${scheduled}`, { body: {}, cookie: managerC });
-    eq([removed.status, removed.json.feeStructure.rates.map((r: { effectiveTo: string | null }) => r.effectiveTo)], [200, [null]]);
-    eq((await call("PATCH", `/admin/fee-rates/${fid}`, { body: { effectiveTo: "2050-09-01" }, cookie: managerC })).status, 404); // a structure id is not a rate id
-    eq((await call("PATCH", "/admin/fee-rates/not-a-uuid", { body: {}, cookie: managerC })).status, 400);
+    const rated = await post(
+      `/admin/fee-structures/${fid}/rates`,
+      { amount: "1800.50", effectiveFrom: "2050-06-01" },
+      managerC
+    )
+    eq(
+      [
+        rated.status,
+        rated.json.feeStructure.rates.map(
+          (r: { amount: string; effectiveTo: string | null }) => [
+            r.amount,
+            r.effectiveTo,
+          ]
+        ),
+      ],
+      [
+        201,
+        [
+          ["1500.00", "2050-06-01"],
+          ["1800.50", null],
+        ],
+      ]
+    )
+    eq(
+      (
+        await post(
+          `/admin/fee-structures/${fid}/rates`,
+          { amount: "1", effectiveFrom: "2050-05-01" },
+          managerC
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (
+        await post(
+          `/admin/fee-structures/${fid}/rates`,
+          { amount: "1", effectiveFrom: "2050-07-01", amountOff: 1 },
+          managerC
+        )
+      ).status,
+      400
+    )
+    const scheduled = rated.json.feeStructure.rates[1].id as string
+    const removed = await call("PATCH", `/admin/fee-rates/${scheduled}`, {
+      body: {},
+      cookie: managerC,
+    })
+    eq(
+      [
+        removed.status,
+        removed.json.feeStructure.rates.map(
+          (r: { effectiveTo: string | null }) => r.effectiveTo
+        ),
+      ],
+      [200, [null]]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/fee-rates/${fid}`, {
+          body: { effectiveTo: "2050-09-01" },
+          cookie: managerC,
+        })
+      ).status,
+      404
+    ) // a structure id is not a rate id
+    eq(
+      (
+        await call("PATCH", "/admin/fee-rates/not-a-uuid", {
+          body: {},
+          cookie: managerC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/fee-rates/${scheduled}`, {
+          body: { effectiveTo: "" },
+          cookie: managerC,
+        })
+      ).status,
+      400
+    ) // empty text is not a date, and not a removal either
 
-    const studentId = await id(`INSERT INTO student (student_no, full_name, date_of_birth, status) VALUES ('FSR-1', 'S', '2010-01-01', 'active')`);
-    await q(`INSERT INTO enrollment (course_id, student_id, fee_structure_id, status) VALUES ($1, $2, $3, 'active')`, [cls, studentId, fid]);
-    eq((await call("PATCH", `/admin/fee-structures/${fid}`, { body: { billingType: "one_time_package" }, cookie: managerC })).json.error.code, "invalid_input");
+    const studentId = await id(
+      `INSERT INTO student (student_no, full_name, date_of_birth, status) VALUES ('FSR-1', 'S', '2010-01-01', 'active')`
+    )
+    await q(
+      `INSERT INTO enrollment (course_id, student_id, fee_structure_id, status) VALUES ($1, $2, $3, 'active')`,
+      [cls, studentId, fid]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/fee-structures/${fid}`, {
+          body: { billingType: "one_time_package" },
+          cookie: managerC,
+        })
+      ).json.error.code,
+      "invalid_input"
+    )
 
-    const pkg = await post("/admin/fee-structures", { courseId: cls, name: "Route package", billingType: "one_time_package", accessDurationMonths: 6, rate: { amount: "45000" } }, managerC);
-    const pid = pkg.json.feeStructure.id as string;
-    const plan = await post(`/admin/fee-structures/${pid}/installment-options`, { name: "Two", installmentCount: 2, downPaymentPercent: "50", intervalDays: 30, surchargePercent: "2.5" }, managerC);
-    eq([plan.status, plan.json.feeStructure.installmentOptions[0].downPaymentPercent], [201, "50.00"]);
-    eq((await post(`/admin/fee-structures/${pid}/installment-options`, { name: "Two", installmentCount: 2, intervalDays: 30 }, managerC)).json.error.code, "invalid_input");
-    eq((await post(`/admin/fee-structures/${fid}/installment-options`, { name: "Rec", installmentCount: 2, intervalDays: 30 }, managerC)).json.error.code, "invalid_input");
-    const oid = plan.json.feeStructure.installmentOptions[0].id as string;
-    const off = await call("PATCH", `/admin/installment-options/${oid}`, { body: { isActive: false }, cookie: managerC });
-    eq([off.status, off.json.feeStructure.installmentOptions[0].isActive], [200, false]);
-    eq((await call("PATCH", `/admin/installment-options/${oid}`, { body: { isActive: true }, cookie: staffC })).status, 403);
-    eq((await call("PATCH", `/admin/installment-options/${oid}`, { body: { feeStructureId: fid }, cookie: managerC })).status, 400);
-  });
+    const pkg = await post(
+      "/admin/fee-structures",
+      {
+        courseId: cls,
+        name: "Route package",
+        billingType: "one_time_package",
+        accessDurationMonths: 6,
+        rate: { amount: "45000" },
+      },
+      managerC
+    )
+    const pid = pkg.json.feeStructure.id as string
+    const plan = await post(
+      `/admin/fee-structures/${pid}/installment-options`,
+      {
+        name: "Two",
+        installmentCount: 2,
+        downPaymentPercent: "50",
+        intervalDays: 30,
+        surchargePercent: "2.5",
+      },
+      managerC
+    )
+    eq(
+      [
+        plan.status,
+        plan.json.feeStructure.installmentOptions[0].downPaymentPercent,
+      ],
+      [201, "50.00"]
+    )
+    eq(
+      (
+        await post(
+          `/admin/fee-structures/${pid}/installment-options`,
+          { name: "Two", installmentCount: 2, intervalDays: 30 },
+          managerC
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (
+        await post(
+          `/admin/fee-structures/${fid}/installment-options`,
+          { name: "Rec", installmentCount: 2, intervalDays: 30 },
+          managerC
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    const oid = plan.json.feeStructure.installmentOptions[0].id as string
+    const off = await call("PATCH", `/admin/installment-options/${oid}`, {
+      body: { isActive: false },
+      cookie: managerC,
+    })
+    eq(
+      [off.status, off.json.feeStructure.installmentOptions[0].isActive],
+      [200, false]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/installment-options/${oid}`, {
+          body: { isActive: true },
+          cookie: staffC,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/installment-options/${oid}`, {
+          body: { feeStructureId: fid },
+          cookie: managerC,
+        })
+      ).status,
+      400
+    )
+  })
 
   test("timetable routes: staff read, courses.manage changes, strict bodies, clashes are 409, deleting keeps sessions", async () => {
-    const subjId = await id(`INSERT INTO subject (name) VALUES ('Slot Route Subject')`);
-    const mkClass = (name: string) => id(`INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, $3, 'class', 'active')`, [subjId, b1, name]);
-    const c1 = await mkClass("Slot route one");
-    const c2 = await mkClass("Slot route two");
-    await q(`INSERT INTO role (name, description) VALUES ('slot_route_manager', 'custom')`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'slot_route_manager' AND p.code = 'courses.manage'`);
-    const manager = await newUser();
-    await acl.assignRole({ userId: manager, roleName: "slot_route_manager", branchId: b1, actor: root });
-    const managerC = await staffCookie(manager);
-    const staff = await newUser();
-    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
-    const staffC = await staffCookie(staff);
-    const body = { courseId: c1, weekday: 2, startsAt: "09:00", endsAt: "10:30", room: " Route  room " };
+    const subjId = await id(
+      `INSERT INTO subject (name) VALUES ('Slot Route Subject')`
+    )
+    const mkClass = (name: string) =>
+      id(
+        `INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, $3, 'class', 'active')`,
+        [subjId, b1, name]
+      )
+    const c1 = await mkClass("Slot route one")
+    const c2 = await mkClass("Slot route two")
+    await q(
+      `INSERT INTO role (name, description) VALUES ('slot_route_manager', 'custom')`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'slot_route_manager' AND p.code = 'courses.manage'`
+    )
+    const manager = await newUser()
+    await acl.assignRole({
+      userId: manager,
+      roleName: "slot_route_manager",
+      branchId: b1,
+      actor: root,
+    })
+    const managerC = await staffCookie(manager)
+    const staff = await newUser()
+    await acl.assignRole({
+      userId: staff,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    const staffC = await staffCookie(staff)
+    const body = {
+      courseId: c1,
+      weekday: 2,
+      startsAt: "09:00",
+      endsAt: "10:30",
+      room: " Route  room ",
+    }
 
-    eq((await get("/admin/schedule-slots", "sms_session=bogus")).status, 401);
-    eq((await post("/admin/schedule-slots", body, staffC)).status, 403);
-    const made = await post("/admin/schedule-slots", body, managerC);
-    eq([made.status, made.json.slot.room, made.json.slot.startsAt, made.json.slot.course.id], [201, "Route room", "09:00", c1]);
-    const sid = made.json.slot.id as string;
-    eq((await post("/admin/schedule-slots", { ...body, extra: 1 }, managerC)).status, 400);
-    eq((await post("/admin/schedule-slots", { ...body, courseId: "nope" }, managerC)).status, 400);
-    eq((await post("/admin/schedule-slots", { ...body, weekday: 9 }, managerC)).json.error.code, "invalid_input");
-    eq((await get("/admin/schedule-slots", staffC)).json.slots.some((s: { id: string }) => s.id === sid), true);
+    eq((await get("/admin/schedule-slots", "sms_session=bogus")).status, 401)
+    eq((await post("/admin/schedule-slots", body, staffC)).status, 403)
+    const made = await post("/admin/schedule-slots", body, managerC)
+    eq(
+      [
+        made.status,
+        made.json.slot.room,
+        made.json.slot.startsAt,
+        made.json.slot.course.id,
+      ],
+      [201, "Route room", "09:00", c1]
+    )
+    const sid = made.json.slot.id as string
+    eq(
+      (await post("/admin/schedule-slots", { ...body, extra: 1 }, managerC))
+        .status,
+      400
+    )
+    eq(
+      (
+        await post(
+          "/admin/schedule-slots",
+          { ...body, courseId: "nope" },
+          managerC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (await post("/admin/schedule-slots", { ...body, weekday: 9 }, managerC))
+        .json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (await get("/admin/schedule-slots", staffC)).json.slots.some(
+        (s: { id: string }) => s.id === sid
+      ),
+      true
+    )
 
-    const clash = await post("/admin/schedule-slots", { courseId: c2, weekday: 2, startsAt: "10:00", endsAt: "11:00", room: "route ROOM" }, managerC);
-    eq([clash.status, clash.json.error.code], [409, "slot_clash"]);
-    const moved = await call("PATCH", `/admin/schedule-slots/${sid}`, { body: { weekday: 3, room: null }, cookie: managerC });
-    eq([moved.status, moved.json.slot.weekday, moved.json.slot.room], [200, 3, null]);
-    eq((await call("PATCH", `/admin/schedule-slots/${sid}`, { body: { weekday: 4 }, cookie: staffC })).status, 403);
-    eq((await call("PATCH", `/admin/schedule-slots/${sid}`, { body: { courseId: c2 }, cookie: managerC })).status, 400);
-    eq((await call("PATCH", "/admin/schedule-slots/00000000-0000-4000-8000-000000000000", { body: { weekday: 4 }, cookie: managerC })).status, 404);
+    const clash = await post(
+      "/admin/schedule-slots",
+      {
+        courseId: c2,
+        weekday: 2,
+        startsAt: "10:00",
+        endsAt: "11:00",
+        room: "route ROOM",
+      },
+      managerC
+    )
+    eq([clash.status, clash.json.error.code], [409, "slot_clash"])
+    const moved = await call("PATCH", `/admin/schedule-slots/${sid}`, {
+      body: { weekday: 3, room: null },
+      cookie: managerC,
+    })
+    eq(
+      [moved.status, moved.json.slot.weekday, moved.json.slot.room],
+      [200, 3, null]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/schedule-slots/${sid}`, {
+          body: { weekday: 4 },
+          cookie: staffC,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/schedule-slots/${sid}`, {
+          body: { courseId: c2 },
+          cookie: managerC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call(
+          "PATCH",
+          "/admin/schedule-slots/00000000-0000-4000-8000-000000000000",
+          { body: { weekday: 4 }, cookie: managerC }
+        )
+      ).status,
+      404
+    )
 
-    await id(`INSERT INTO class_session (course_id, session_date, starts_at, ends_at) VALUES ($1, '2999-01-01', '09:00', '10:00')`, [c1]);
-    const up = await get("/admin/schedule-slots/sessions?scope=upcoming", staffC);
-    eq([up.status, up.json.sessions.some((s: { courseId: string }) => s.courseId === c1)], [200, true]);
-    eq((await get("/admin/schedule-slots/sessions?scope=past", staffC)).json.sessions.some((s: { courseId: string }) => s.courseId === c1), false);
-    eq((await get("/admin/schedule-slots/sessions?scope=bogus", staffC)).status, 400);
+    await id(
+      `INSERT INTO class_session (course_id, session_date, starts_at, ends_at) VALUES ($1, '2999-01-01', '09:00', '10:00')`,
+      [c1]
+    )
+    const up = await get(
+      "/admin/schedule-slots/sessions?scope=upcoming",
+      staffC
+    )
+    eq(
+      [
+        up.status,
+        up.json.sessions.some((s: { courseId: string }) => s.courseId === c1),
+      ],
+      [200, true]
+    )
+    eq(
+      (
+        await get("/admin/schedule-slots/sessions?scope=past", staffC)
+      ).json.sessions.some((s: { courseId: string }) => s.courseId === c1),
+      false
+    )
+    eq(
+      (await get("/admin/schedule-slots/sessions?scope=bogus", staffC)).status,
+      400
+    )
+    // The page marker is all or nothing: a part alone, or an empty part, is an error and never a silent first page.
+    const uid = "11111111-1111-4111-8111-111111111111"
+    eq(
+      (
+        await get(
+          "/admin/schedule-slots/sessions?scope=upcoming&afterDate=2027-01-01",
+          staffC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await get(
+          `/admin/schedule-slots/sessions?scope=upcoming&afterDate=&afterTime=&afterId=`,
+          staffC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await get(
+          `/admin/schedule-slots/sessions?scope=upcoming&afterDate=2027-01-01&afterTime=09:00:00&afterId=`,
+          staffC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (
+        await get(
+          `/admin/schedule-slots/sessions?scope=upcoming&afterDate=2027-01-01&afterTime=09:00:00.5&afterId=${uid}&afterDay=2027-01-01`,
+          staffC
+        )
+      ).status,
+      200
+    )
+    eq(
+      (
+        await get(
+          `/admin/schedule-slots/sessions?scope=upcoming&afterDate=2027-01-01&afterTime=09:00:00&afterId=${uid}&afterDay=soon`,
+          staffC
+        )
+      ).status,
+      400
+    )
 
-    eq((await call("DELETE", `/admin/schedule-slots/${sid}`, { cookie: staffC })).status, 403);
-    const gone = await call("DELETE", `/admin/schedule-slots/${sid}`, { cookie: managerC });
-    eq([gone.status, gone.json.id], [200, sid]);
-    eq((await call("DELETE", `/admin/schedule-slots/${sid}`, { cookie: managerC })).status, 404);
-    eq((await call("DELETE", "/admin/schedule-slots/not-a-uuid", { cookie: managerC })).status, 400);
-    eq(Number((await q(`SELECT count(*)::int AS c FROM class_session WHERE course_id = $1`, [c1]))[0]!.c), 1);
-  });
+    eq(
+      (await call("DELETE", `/admin/schedule-slots/${sid}`, { cookie: staffC }))
+        .status,
+      403
+    )
+    const gone = await call("DELETE", `/admin/schedule-slots/${sid}`, {
+      cookie: managerC,
+    })
+    eq([gone.status, gone.json.id], [200, sid])
+    eq(
+      (
+        await call("DELETE", `/admin/schedule-slots/${sid}`, {
+          cookie: managerC,
+        })
+      ).status,
+      404
+    )
+    eq(
+      (
+        await call("DELETE", "/admin/schedule-slots/not-a-uuid", {
+          cookie: managerC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      Number(
+        (
+          await q(
+            `SELECT count(*)::int AS c FROM class_session WHERE course_id = $1`,
+            [c1]
+          )
+        )[0]!.c
+      ),
+      1
+    )
+  })
 
   test("course routes: staff see their branches' courses, courses.manage in the course's branch changes them, fixed fields are not accepted", async () => {
-    const rootC = await staffCookie(root);
-    const subjId = await id(`INSERT INTO subject (name) VALUES ('Course Route Subject')`);
-    const mk = (branch: string, name: string) => id(`INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, $3, 'class', 'active')`, [subjId, branch, name]);
-    const own = await mk(b1, "Mine class");
-    const other = await mk(b2, "Theirs class");
-    await q(`INSERT INTO role (name, description) VALUES ('course_manager_api', 'custom')`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'course_manager_api' AND p.code = 'courses.manage'`);
-    const manager = await newUser();
-    await acl.assignRole({ userId: manager, roleName: "course_manager_api", branchId: b1, actor: root });
-    const managerC = await staffCookie(manager);
-    const staff = await newUser();
-    await acl.assignRole({ userId: staff, roleName: "student_counselor", branchId: b1, actor: root });
-    const staffC = await staffCookie(staff);
+    const rootC = await staffCookie(root)
+    const subjId = await id(
+      `INSERT INTO subject (name) VALUES ('Course Route Subject')`
+    )
+    const mk = (branch: string, name: string) =>
+      id(
+        `INSERT INTO course (subject_id, branch_id, name, kind, status) VALUES ($1, $2, $3, 'class', 'active')`,
+        [subjId, branch, name]
+      )
+    const own = await mk(b1, "Mine class")
+    const other = await mk(b2, "Theirs class")
+    await q(
+      `INSERT INTO role (name, description) VALUES ('course_manager_api', 'custom')`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'course_manager_api' AND p.code = 'courses.manage'`
+    )
+    const manager = await newUser()
+    await acl.assignRole({
+      userId: manager,
+      roleName: "course_manager_api",
+      branchId: b1,
+      actor: root,
+    })
+    const managerC = await staffCookie(manager)
+    const staff = await newUser()
+    await acl.assignRole({
+      userId: staff,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    const staffC = await staffCookie(staff)
 
-    eq((await get("/admin/courses", "sms_session=bogus")).status, 401);
-    const mine = (await get("/admin/courses", staffC)).json.courses.map((c: { name: string }) => c.name);
-    eq([mine.includes("Mine class"), mine.includes("Theirs class")], [true, false]);
-    eq((await get(`/admin/courses/${own}`, staffC)).json.course.subject.name, "Course Route Subject");
-    eq((await get(`/admin/courses/${other}`, staffC)).status, 404);
-    eq((await get("/admin/courses/not-a-uuid", staffC)).status, 400);
+    eq((await get("/admin/courses", "sms_session=bogus")).status, 401)
+    const mine = (await get("/admin/courses", staffC)).json.courses.map(
+      (c: { name: string }) => c.name
+    )
+    eq(
+      [mine.includes("Mine class"), mine.includes("Theirs class")],
+      [true, false]
+    )
+    eq(
+      (await get(`/admin/courses/${own}`, staffC)).json.course.subject.name,
+      "Course Route Subject"
+    )
+    eq((await get(`/admin/courses/${other}`, staffC)).status, 404)
+    eq((await get("/admin/courses/not-a-uuid", staffC)).status, 400)
 
-    eq((await call("PATCH", `/admin/courses/${own}`, { body: { name: "Nope" }, cookie: staffC })).status, 403);
-    eq((await call("PATCH", `/admin/courses/${other}`, { body: { name: "Nope" }, cookie: managerC })).status, 403);
-    const edited = await call("PATCH", `/admin/courses/${own}`, { body: { name: "Renamed class", capacity: 25, deliveryMode: "online", status: "closed" }, cookie: managerC });
-    eq([edited.status, edited.json.course.name, edited.json.course.capacity, edited.json.course.deliveryMode, edited.json.course.status], [200, "Renamed class", 25, "online", "closed"]);
-    eq((await call("PATCH", `/admin/courses/${own}`, { body: { status: "draft" }, cookie: managerC })).json.error.code, "invalid_input");
-    eq((await call("PATCH", `/admin/courses/${own}`, { body: { kind: "program" }, cookie: rootC })).status, 400);
-    eq((await call("PATCH", `/admin/courses/${own}`, { body: { branchId: b2 }, cookie: rootC })).status, 400);
-    eq((await call("PATCH", `/admin/courses/${own}`, { body: { capacity: 1.5 }, cookie: rootC })).status, 400);
-    eq((await call("PATCH", `/admin/courses/00000000-0000-4000-8000-000000000000`, { body: { name: "x" }, cookie: rootC })).status, 404);
-  });
+    eq(
+      (
+        await call("PATCH", `/admin/courses/${own}`, {
+          body: { name: "Nope" },
+          cookie: staffC,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/courses/${other}`, {
+          body: { name: "Nope" },
+          cookie: managerC,
+        })
+      ).status,
+      403
+    )
+    const edited = await call("PATCH", `/admin/courses/${own}`, {
+      body: {
+        name: "Renamed class",
+        capacity: 25,
+        deliveryMode: "online",
+        status: "closed",
+      },
+      cookie: managerC,
+    })
+    eq(
+      [
+        edited.status,
+        edited.json.course.name,
+        edited.json.course.capacity,
+        edited.json.course.deliveryMode,
+        edited.json.course.status,
+      ],
+      [200, "Renamed class", 25, "online", "closed"]
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/courses/${own}`, {
+          body: { status: "draft" },
+          cookie: managerC,
+        })
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/courses/${own}`, {
+          body: { kind: "program" },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/courses/${own}`, {
+          body: { branchId: b2 },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call("PATCH", `/admin/courses/${own}`, {
+          body: { capacity: 1.5 },
+          cookie: rootC,
+        })
+      ).status,
+      400
+    )
+    eq(
+      (
+        await call(
+          "PATCH",
+          `/admin/courses/00000000-0000-4000-8000-000000000000`,
+          { body: { name: "x" }, cookie: rootC }
+        )
+      ).status,
+      404
+    )
+  })
 
   test("program routes: courses.manage and fees.manage in the branch create a program with intake, fee and teacher; unknown or fixed fields are refused", async () => {
-    const rootC = await staffCookie(root);
-    const subjId = await id(`INSERT INTO subject (name) VALUES ('Program Route Subject')`);
+    const rootC = await staffCookie(root)
+    const subjId = await id(
+      `INSERT INTO subject (name) VALUES ('Program Route Subject')`
+    )
     const mkRole = async (name: string, codes: string[]) => {
-      await q(`INSERT INTO role (name, description) VALUES ($1, 'custom')`, [name]);
-      await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = $1 AND p.code = ANY($2)`, [name, codes]);
-    };
-    await mkRole("program_both_api", ["courses.manage", "fees.manage"]);
-    await mkRole("program_courses_only_api", ["courses.manage"]);
-    await mkRole("program_fees_only_api", ["fees.manage"]);
+      await q(`INSERT INTO role (name, description) VALUES ($1, 'custom')`, [
+        name,
+      ])
+      await q(
+        `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = $1 AND p.code = ANY($2)`,
+        [name, codes]
+      )
+    }
+    await mkRole("program_both_api", ["courses.manage", "fees.manage"])
+    await mkRole("program_courses_only_api", ["courses.manage"])
+    await mkRole("program_fees_only_api", ["fees.manage"])
     const cookieFor = async (roleName: string, branch: string) => {
-      const u = await newUser();
-      await acl.assignRole({ userId: u, roleName, branchId: branch, actor: root });
-      return staffCookie(u);
-    };
-    const both = await cookieFor("program_both_api", b1);
-    const coursesOnly = await cookieFor("program_courses_only_api", b1);
-    const feesOnly = await cookieFor("program_fees_only_api", b1);
-    const counselor = await cookieFor("student_counselor", b1);
-    const teacher = await id(`INSERT INTO lecturer (full_name) VALUES ('Program Route Teacher')`);
-    await q(`INSERT INTO lecturer_branch (lecturer_id, branch_id) VALUES ($1, $2)`, [teacher, b1]);
+      const u = await newUser()
+      await acl.assignRole({
+        userId: u,
+        roleName,
+        branchId: branch,
+        actor: root,
+      })
+      return staffCookie(u)
+    }
+    const both = await cookieFor("program_both_api", b1)
+    const coursesOnly = await cookieFor("program_courses_only_api", b1)
+    const feesOnly = await cookieFor("program_fees_only_api", b1)
+    const counselor = await cookieFor("student_counselor", b1)
+    const teacher = await id(
+      `INSERT INTO lecturer (full_name) VALUES ('Program Route Teacher')`
+    )
+    await q(
+      `INSERT INTO lecturer_branch (lecturer_id, branch_id) VALUES ($1, $2)`,
+      [teacher, b1]
+    )
     const body = (name: string, extra: Record<string, unknown> = {}) => ({
       name,
       branchId: b1,
@@ -1613,38 +5591,198 @@ describe("guardians and commission rules", () => {
       learningMode: "scheduled",
       deliveryMode: "hybrid",
       capacity: 30,
-      intake: { name: "June intake", startsOn: "2027-06-01", endsOn: "2027-11-30", capacity: 15 },
-      fee: { name: "Route package", amount: "52000.00", accessDurationMonths: 12 },
+      intake: {
+        name: "June intake",
+        startsOn: "2027-06-01",
+        endsOn: "2027-11-30",
+        capacity: 15,
+      },
+      fee: {
+        name: "Route package",
+        amount: "52000.00",
+        accessDurationMonths: 12,
+      },
       lecturerId: teacher,
       ...extra,
-    });
-    const none = async (name: string) => eq(Number((await q(`SELECT count(*)::int AS c FROM course WHERE name = $1`, [name]))[0]!.c), 0, `no course ${name}`);
+    })
+    const none = async (name: string) =>
+      eq(
+        Number(
+          (
+            await q(`SELECT count(*)::int AS c FROM course WHERE name = $1`, [
+              name,
+            ])
+          )[0]!.c
+        ),
+        0,
+        `no course ${name}`
+      )
 
-    eq((await post("/admin/courses/programs", body("Unauth program"), "sms_session=bogus")).status, 401);
-    eq((await post("/admin/courses/programs", body("Counselor program"), counselor)).status, 403);
-    eq((await post("/admin/courses/programs", body("Courses only program"), coursesOnly)).status, 403);
-    eq((await post("/admin/courses/programs", body("Fees only program"), feesOnly)).status, 403);
-    eq((await post("/admin/courses/programs", body("Other branch program", { branchId: b2, lecturerId: null }), both)).status, 403);
-    for (const n of ["Unauth program", "Counselor program", "Courses only program", "Fees only program", "Other branch program"]) await none(n);
+    eq(
+      (
+        await post(
+          "/admin/courses/programs",
+          body("Unauth program"),
+          "sms_session=bogus"
+        )
+      ).status,
+      401
+    )
+    eq(
+      (
+        await post(
+          "/admin/courses/programs",
+          body("Counselor program"),
+          counselor
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          "/admin/courses/programs",
+          body("Courses only program"),
+          coursesOnly
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          "/admin/courses/programs",
+          body("Fees only program"),
+          feesOnly
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          "/admin/courses/programs",
+          body("Other branch program", { branchId: b2, lecturerId: null }),
+          both
+        )
+      ).status,
+      403
+    )
+    for (const n of [
+      "Unauth program",
+      "Counselor program",
+      "Courses only program",
+      "Fees only program",
+      "Other branch program",
+    ])
+      await none(n)
 
-    const made = await post("/admin/courses/programs", body("Route Program"), both);
-    eq(made.status, 201);
-    const p = made.json.program;
-    eq([p.course.name, p.course.kind, p.course.status, p.course.learningMode, p.course.attendanceEnabled, p.course.capacity], ["Route Program", "program", "draft", "scheduled", true, 30]);
-    eq(p.course.lecturers.map((l: { fullName: string; sharePercent: string }) => [l.fullName, l.sharePercent]), [["Program Route Teacher", "100.00"]]);
-    eq([p.intake.name, p.intake.startsOn, p.intake.endsOn, p.intake.capacity], ["June intake", "2027-06-01", "2027-11-30", 15]);
-    eq([p.fee.name, p.fee.amount, p.fee.accessDurationMonths], ["Route package", "52000.00", 12]);
-    eq((await get(`/admin/courses/${p.course.id}`, rootC)).json.course.kind, "program");
+    const made = await post(
+      "/admin/courses/programs",
+      body("Route Program"),
+      both
+    )
+    eq(made.status, 201)
+    const p = made.json.program
+    eq(
+      [
+        p.course.name,
+        p.course.kind,
+        p.course.status,
+        p.course.learningMode,
+        p.course.attendanceEnabled,
+        p.course.capacity,
+      ],
+      ["Route Program", "program", "draft", "scheduled", true, 30]
+    )
+    eq(
+      p.course.lecturers.map(
+        (l: { fullName: string; sharePercent: string }) => [
+          l.fullName,
+          l.sharePercent,
+        ]
+      ),
+      [["Program Route Teacher", "100.00"]]
+    )
+    eq(
+      [p.intake.name, p.intake.startsOn, p.intake.endsOn, p.intake.capacity],
+      ["June intake", "2027-06-01", "2027-11-30", 15]
+    )
+    eq(
+      [p.fee.name, p.fee.amount, p.fee.accessDurationMonths],
+      ["Route package", "52000.00", 12]
+    )
+    eq(
+      (await get(`/admin/courses/${p.course.id}`, rootC)).json.course.kind,
+      "program"
+    )
 
     // a self-paced program, with nulls where the client has nothing to say
-    const sp = await post("/admin/courses/programs", body("Route Self Paced", { learningMode: "self_paced", intake: null, lecturerId: null, capacity: null, status: "active", fee: { amount: "9000" } }), both);
-    eq([sp.status, sp.json.program.course.attendanceEnabled, sp.json.program.course.status, sp.json.program.intake, sp.json.program.fee.accessDurationMonths], [201, false, "active", null, null]);
+    const sp = await post(
+      "/admin/courses/programs",
+      body("Route Self Paced", {
+        learningMode: "self_paced",
+        intake: null,
+        lecturerId: null,
+        capacity: null,
+        status: "active",
+        fee: { amount: "9000" },
+      }),
+      both
+    )
+    eq(
+      [
+        sp.status,
+        sp.json.program.course.attendanceEnabled,
+        sp.json.program.course.status,
+        sp.json.program.intake,
+        sp.json.program.fee.accessDurationMonths,
+      ],
+      [201, false, "active", null, null]
+    )
 
     // the domain's refusals come back as 400 invalid_input; nothing is written
-    eq((await post("/admin/courses/programs", body("Route Wrong Teacher", { branchId: b1, lecturerId: await id(`INSERT INTO lecturer (full_name) VALUES ('Route Elsewhere')`) }), both)).json.error.code, "invalid_input");
-    eq((await post("/admin/courses/programs", body("Route Zero Fee", { fee: { amount: "0" } }), both)).json.error.code, "invalid_input");
-    eq((await post("/admin/courses/programs", body("Route No Intake", { intake: undefined }), both)).json.error.code, "invalid_input");
-    for (const n of ["Route Wrong Teacher", "Route Zero Fee", "Route No Intake"]) await none(n);
+    eq(
+      (
+        await post(
+          "/admin/courses/programs",
+          body("Route Wrong Teacher", {
+            branchId: b1,
+            lecturerId: await id(
+              `INSERT INTO lecturer (full_name) VALUES ('Route Elsewhere')`
+            ),
+          }),
+          both
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (
+        await post(
+          "/admin/courses/programs",
+          body("Route Zero Fee", { fee: { amount: "0" } }),
+          both
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (
+        await post(
+          "/admin/courses/programs",
+          body("Route No Intake", { intake: undefined }),
+          both
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    for (const n of [
+      "Route Wrong Teacher",
+      "Route Zero Fee",
+      "Route No Intake",
+    ])
+      await none(n)
 
     // shape: unknown or fixed fields, wrong types and bad ids are 400 before the service runs
     for (const [label, extra] of [
@@ -1652,490 +5790,1269 @@ describe("guardians and commission rules", () => {
       ["term", { termId: b1 }],
       ["batch", { batchLabel: "x" }],
       ["fee extra key", { fee: { amount: "10", isDefault: false } }],
-      ["intake extra key", { intake: { name: "I", startsOn: "2027-06-01", status: "closed" } }],
+      [
+        "intake extra key",
+        { intake: { name: "I", startsOn: "2027-06-01", status: "closed" } },
+      ],
       ["amount as number", { fee: { amount: 5000 } }],
       ["fee missing", { fee: undefined }],
       ["bad branch id", { branchId: "not-a-uuid" }],
       ["bad subject id", { subjectId: "not-a-uuid" }],
       ["bad lecturer id", { lecturerId: "not-a-uuid" }],
       ["fractional capacity", { capacity: 1.5 }],
-      ["fractional months", { fee: { amount: "10", accessDurationMonths: 1.5 } }],
+      [
+        "fractional months",
+        { fee: { amount: "10", accessDurationMonths: 1.5 } },
+      ],
     ] as const) {
-      eq((await post("/admin/courses/programs", body(`Route Bad ${label}`, extra), both)).status, 400, label);
-      await none(`Route Bad ${label}`);
+      eq(
+        (
+          await post(
+            "/admin/courses/programs",
+            body(`Route Bad ${label}`, extra),
+            both
+          )
+        ).status,
+        400,
+        label
+      )
+      await none(`Route Bad ${label}`)
     }
-    eq((await post("/admin/courses/programs", "not json", both)).status, 400);
-  });
+    eq((await post("/admin/courses/programs", "not json", both)).status, 400)
+  })
 
   test("commission rule routes need an all-branches commissions.manage", async () => {
-    await q(`INSERT INTO role (name, description) VALUES ('rules_b1', 'custom') ON CONFLICT DO NOTHING`);
-    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'rules_b1' AND p.code = 'commissions.manage' ON CONFLICT DO NOTHING`);
-    const bu = await newUser();
-    await acl.assignRole({ userId: bu, roleName: "rules_b1", branchId: b1, actor: root });
-    const branchOnly = await staffCookie(bu);
-    const rootC = await staffCookie(root);
-    const lec = await id(`INSERT INTO lecturer (full_name) VALUES ('API Rule Teacher')`);
-    const body = { lecturerId: lec, calcType: "percent", rate: "15", effectiveFrom: "2027-01-01" };
+    await q(
+      `INSERT INTO role (name, description) VALUES ('rules_b1', 'custom') ON CONFLICT DO NOTHING`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'rules_b1' AND p.code = 'commissions.manage' ON CONFLICT DO NOTHING`
+    )
+    const bu = await newUser()
+    await acl.assignRole({
+      userId: bu,
+      roleName: "rules_b1",
+      branchId: b1,
+      actor: root,
+    })
+    const branchOnly = await staffCookie(bu)
+    const rootC = await staffCookie(root)
+    const lec = await id(
+      `INSERT INTO lecturer (full_name) VALUES ('API Rule Teacher')`
+    )
+    const body = {
+      lecturerId: lec,
+      calcType: "percent",
+      rate: "15",
+      effectiveFrom: "2027-01-01",
+    }
 
-    eq((await post("/admin/commission-rules", body, branchOnly)).status, 403);
-    eq((await get("/admin/commission-rules", branchOnly)).status, 403);
-    eq((await post("/admin/commission-rules", body, "sms_session=bogus")).status, 401);
-    const made = await post("/admin/commission-rules", body, rootC);
-    eq([made.status, made.json.rule.commissionRate, made.json.warnings], [201, "15.00", []]);
-    const rid = made.json.rule.id as string;
-    const overlap = await post("/admin/commission-rules", body, rootC);
-    eq([overlap.status, overlap.json.error.code], [409, "rule_overlap"]);
-    eq((await post("/admin/commission-rules", { ...body, rate: "150", effectiveFrom: "2031-01-01", effectiveTo: "2032-01-01" }, rootC)).json.error.code, "invalid_input");
-    eq((await post("/admin/commission-rules", { ...body, calcType: "flat" }, rootC)).status, 400);
-    eq((await post("/admin/commission-rules", { ...body, surprise: 1 }, rootC)).status, 400);
-    eq((await get(`/admin/commission-rules?lecturerId=${lec}&activeOn=2027-06-01`, rootC)).json.rules.length, 1);
-    eq((await get(`/admin/commission-rules?lecturerId=${lec}&activeOn=2026-06-01`, rootC)).json.rules.length, 0);
-    eq((await post(`/admin/commission-rules/${rid}/end`, { effectiveTo: "2027-12-01" }, branchOnly)).status, 403);
-    eq((await post(`/admin/commission-rules/${rid}/end`, { effectiveTo: "2027-12-01" }, rootC)).json.rule.effectiveTo, "2027-12-01");
-    eq((await post(`/admin/commission-rules/${rid}/end`, { effectiveTo: "2028-12-01" }, rootC)).json.error.code, "invalid_input");
-    eq((await call("DELETE", `/admin/commission-rules/${rid}`, { cookie: branchOnly })).status, 403);
-    eq((await call("DELETE", `/admin/commission-rules/${rid}`, { cookie: rootC })).status, 200);
+    eq((await post("/admin/commission-rules", body, branchOnly)).status, 403)
+    eq((await get("/admin/commission-rules", branchOnly)).status, 403)
+    eq(
+      (await post("/admin/commission-rules", body, "sms_session=bogus")).status,
+      401
+    )
+    const made = await post("/admin/commission-rules", body, rootC)
+    eq(
+      [made.status, made.json.rule.commissionRate, made.json.warnings],
+      [201, "15.00", []]
+    )
+    const rid = made.json.rule.id as string
+    const overlap = await post("/admin/commission-rules", body, rootC)
+    eq([overlap.status, overlap.json.error.code], [409, "rule_overlap"])
+    eq(
+      (
+        await post(
+          "/admin/commission-rules",
+          {
+            ...body,
+            rate: "150",
+            effectiveFrom: "2031-01-01",
+            effectiveTo: "2032-01-01",
+          },
+          rootC
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (
+        await post(
+          "/admin/commission-rules",
+          { ...body, calcType: "flat" },
+          rootC
+        )
+      ).status,
+      400
+    )
+    eq(
+      (await post("/admin/commission-rules", { ...body, surprise: 1 }, rootC))
+        .status,
+      400
+    )
+    eq(
+      (
+        await get(
+          `/admin/commission-rules?lecturerId=${lec}&activeOn=2027-06-01`,
+          rootC
+        )
+      ).json.rules.length,
+      1
+    )
+    eq(
+      (
+        await get(
+          `/admin/commission-rules?lecturerId=${lec}&activeOn=2026-06-01`,
+          rootC
+        )
+      ).json.rules.length,
+      0
+    )
+    eq(
+      (
+        await post(
+          `/admin/commission-rules/${rid}/end`,
+          { effectiveTo: "2027-12-01" },
+          branchOnly
+        )
+      ).status,
+      403
+    )
+    eq(
+      (
+        await post(
+          `/admin/commission-rules/${rid}/end`,
+          { effectiveTo: "2027-12-01" },
+          rootC
+        )
+      ).json.rule.effectiveTo,
+      "2027-12-01"
+    )
+    eq(
+      (
+        await post(
+          `/admin/commission-rules/${rid}/end`,
+          { effectiveTo: "2028-12-01" },
+          rootC
+        )
+      ).json.error.code,
+      "invalid_input"
+    )
+    eq(
+      (
+        await call("DELETE", `/admin/commission-rules/${rid}`, {
+          cookie: branchOnly,
+        })
+      ).status,
+      403
+    )
+    eq(
+      (
+        await call("DELETE", `/admin/commission-rules/${rid}`, {
+          cookie: rootC,
+        })
+      ).status,
+      200
+    )
 
     // K: with the commissions switch off every rule route answers module_disabled and nothing is written
-    const count0 = (await q(`SELECT count(*)::int AS c FROM commission_rule`))[0]!.c;
-    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"commissions": false}'::jsonb`);
+    const count0 = (
+      await q(`SELECT count(*)::int AS c FROM commission_rule`)
+    )[0]!.c
+    await q(
+      `UPDATE organization SET enabled_modules = enabled_modules || '{"commissions": false}'::jsonb`
+    )
     try {
       const off = [
-        await post("/admin/commission-rules", { ...body, effectiveFrom: "2040-01-01" }, rootC),
+        await post(
+          "/admin/commission-rules",
+          { ...body, effectiveFrom: "2040-01-01" },
+          rootC
+        ),
         await get("/admin/commission-rules", rootC),
-        await post(`/admin/commission-rules/${rid}/end`, { effectiveTo: "2027-12-01" }, rootC),
-        await call("DELETE", `/admin/commission-rules/${rid}`, { cookie: rootC }),
-      ];
-      for (const r of off) eq([r.status, r.json.error.code], [403, "module_disabled"]);
-      eq((await q(`SELECT count(*)::int AS c FROM commission_rule`))[0]!.c, count0);
+        await post(
+          `/admin/commission-rules/${rid}/end`,
+          { effectiveTo: "2027-12-01" },
+          rootC
+        ),
+        await call("DELETE", `/admin/commission-rules/${rid}`, {
+          cookie: rootC,
+        }),
+      ]
+      for (const r of off)
+        eq([r.status, r.json.error.code], [403, "module_disabled"])
+      eq(
+        (await q(`SELECT count(*)::int AS c FROM commission_rule`))[0]!.c,
+        count0
+      )
     } finally {
-      await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"commissions": true}'::jsonb`);
+      await q(
+        `UPDATE organization SET enabled_modules = enabled_modules || '{"commissions": true}'::jsonb`
+      )
     }
-    eq((await call("DELETE", `/admin/commission-rules/${rid}`, { cookie: rootC })).status, 404);
-  });
-});
+    eq(
+      (
+        await call("DELETE", `/admin/commission-rules/${rid}`, {
+          cookie: rootC,
+        })
+      ).status,
+      404
+    )
+  })
+})
 
 // ---- review hardening
 
-const deps = { db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts };
-const appWith = (config: Record<string, unknown>, over: Record<string, unknown> = {}) => createApi({ ...deps, ...over, config: { trustedOrigins: [ORIGIN], secureCookie: true, ...config } } as Parameters<typeof createApi>[0]);
-const signInWrong = (a: ReturnType<typeof appWith>, headers: Record<string, string> = {}, env?: unknown) =>
-  a.request("/auth/sign-in", { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", ...headers }, body: JSON.stringify({ identifier: "nobody@example.com", password: "wrong password!!" }) }, env);
+const deps = {
+  db,
+  auth,
+  acl,
+  payments,
+  content,
+  notices,
+  reports,
+  guardians,
+  commissionRules,
+  branches,
+  gradeLevels,
+  subjects,
+  lecturers,
+  courses,
+  terms,
+  intakes,
+  feeStructures,
+  scheduleSlots,
+  students,
+  enrollment,
+  attendance,
+  exams,
+  feeExceptions,
+  promotion,
+  payouts,
+}
+const appWith = (
+  config: Record<string, unknown>,
+  over: Record<string, unknown> = {}
+) =>
+  createApi({
+    ...deps,
+    ...over,
+    config: { trustedOrigins: [ORIGIN], secureCookie: true, ...config },
+  } as Parameters<typeof createApi>[0])
+const signInWrong = (
+  a: ReturnType<typeof appWith>,
+  headers: Record<string, string> = {},
+  env?: unknown
+) =>
+  a.request(
+    "/auth/sign-in",
+    {
+      method: "POST",
+      headers: {
+        origin: ORIGIN,
+        "content-type": "application/json",
+        ...headers,
+      },
+      body: JSON.stringify({
+        identifier: "nobody@example.com",
+        password: "wrong password!!",
+      }),
+    },
+    env
+  )
 describe("scheduled job routes", () => {
-  const jobSecret = "j".repeat(40);
-  const jobs = { ...createAccessService(db, { now }), ...createNotificationService(db, { now }) };
-  const jobApp = () => appWith({ jobSecret }, { jobs });
-  const hit = (a: ReturnType<typeof appWith>, path: string, headers: Record<string, string> = {}) =>
-    a.request(`/internal/jobs${path}`, { method: "POST", headers });
+  const jobSecret = "j".repeat(40)
+  const jobs = {
+    ...createAccessService(db, { now }),
+    ...createNotificationService(db, { now }),
+  }
+  const jobApp = () => appWith({ jobSecret }, { jobs })
+  const hit = (
+    a: ReturnType<typeof appWith>,
+    path: string,
+    headers: Record<string, string> = {}
+  ) => a.request(`/internal/jobs${path}`, { method: "POST", headers })
 
   test("the routes do not exist unless jobs and a secret are both configured", async () => {
-    eq((await hit(app, "/dispatch", { authorization: `Bearer ${jobSecret}` })).status, 404);
-    let err: unknown;
+    eq(
+      (await hit(app, "/dispatch", { authorization: `Bearer ${jobSecret}` }))
+        .status,
+      404
+    )
+    let err: unknown
     try {
-      appWith({}, { jobs });
+      appWith({}, { jobs })
     } catch (e) {
-      err = e;
+      err = e
     }
-    eq(String(err).includes("both"), true, "jobs without a secret");
-    err = undefined;
+    eq(String(err).includes("both"), true, "jobs without a secret")
+    err = undefined
     try {
-      appWith({ jobSecret });
+      appWith({ jobSecret })
     } catch (e) {
-      err = e;
+      err = e
     }
-    eq(String(err).includes("both"), true, "a secret without jobs");
-  });
+    eq(String(err).includes("both"), true, "a secret without jobs")
+  })
 
   test("with the secret the real services run: dispatch reports counts and the daily run answers with today's date", async () => {
-    const a = jobApp();
-    const none = await hit(a, "/dispatch");
-    eq(none.status, 401);
-    eq(((await none.json()) as any).error.code, "unauthenticated");
-    const d = await hit(a, "/dispatch", { authorization: `Bearer ${jobSecret}` });
-    eq(d.status, 200);
-    const dj = (await d.json()) as any;
-    eq(dj.ok, true);
-    eq(Object.keys(dj.dispatch).sort(), ["attempted", "expired", "failed", "lost", "sent", "unconfirmed"], "dispatch counts");
-    const day = await hit(a, "/daily", { authorization: `Bearer ${jobSecret}` });
-    const dayJson = (await day.json()) as any;
-    eq([day.status, dayJson.ok, dayJson.overdue.ok, dayJson.dueSoon.ok, dayJson.overdue.date], [200, true, true, true, "2027-03-10"]);
-  });
+    const a = jobApp()
+    const none = await hit(a, "/dispatch")
+    eq(none.status, 401)
+    eq(((await none.json()) as any).error.code, "unauthenticated")
+    const d = await hit(a, "/dispatch", {
+      authorization: `Bearer ${jobSecret}`,
+    })
+    eq(d.status, 200)
+    const dj = (await d.json()) as any
+    eq(dj.ok, true)
+    eq(
+      Object.keys(dj.dispatch).sort(),
+      ["attempted", "expired", "failed", "lost", "sent", "unconfirmed"],
+      "dispatch counts"
+    )
+    const day = await hit(a, "/daily", { authorization: `Bearer ${jobSecret}` })
+    const dayJson = (await day.json()) as any
+    eq(
+      [
+        day.status,
+        dayJson.ok,
+        dayJson.overdue.ok,
+        dayJson.dueSoon.ok,
+        dayJson.overdue.date,
+      ],
+      [200, true, true, true, "2027-03-10"]
+    )
+  })
 
   test("a session cookie does not open the routes, and a browser origin that is not ours is still refused", async () => {
-    const a = jobApp();
-    eq((await hit(a, "/daily", { cookie: "sms_session=anything", origin: ORIGIN })).status, 401, "a cookie is not the secret");
-    const wrong = await hit(a, "/daily", { authorization: `Bearer ${jobSecret}`, origin: "https://evil.example" });
-    eq(wrong.status, 403, "the CSRF guard still runs first");
-  });
-});
+    const a = jobApp()
+    eq(
+      (
+        await hit(a, "/daily", {
+          cookie: "sms_session=anything",
+          origin: ORIGIN,
+        })
+      ).status,
+      401,
+      "a cookie is not the secret"
+    )
+    const wrong = await hit(a, "/daily", {
+      authorization: `Bearer ${jobSecret}`,
+      origin: "https://evil.example",
+    })
+    eq(wrong.status, 403, "the CSRF guard still runs first")
+  })
+})
 
-const ipKeys = async () => (await q(`SELECT key FROM auth_rate_limit WHERE key LIKE 'signin:ip:%' ORDER BY key`)).map((r) => String(r.key));
+const ipKeys = async () =>
+  (
+    await q(
+      `SELECT key FROM auth_rate_limit WHERE key LIKE 'signin:ip:%' ORDER BY key`
+    )
+  ).map((r) => String(r.key))
 
 describe("unmatched routes", () => {
   test("answer the JSON envelope, whatever the method, mount or sign-in state", async () => {
-    for (const r of [await get("/nope"), await call("POST", "/nope", { body: {} }), await get("/auth/nope"), await get("/lecturer/nope")]) {
-      eq([r.status, r.json?.error?.code], [404, "not_found"]);
+    for (const r of [
+      await get("/nope"),
+      await call("POST", "/nope", { body: {} }),
+      await get("/auth/nope"),
+      await get("/lecturer/nope"),
+    ]) {
+      eq([r.status, r.json?.error?.code], [404, "not_found"])
     }
-    const k = await staffCookie(root);
-    const inside = await get("/admin/nope", k);
-    eq([inside.status, inside.json?.error?.code], [404, "not_found"]);
-    const res = await app.request("/nope");
-    eq(res.headers.get("content-type")?.includes("application/json"), true);
-  });
-});
+    const k = await staffCookie(root)
+    const inside = await get("/admin/nope", k)
+    eq([inside.status, inside.json?.error?.code], [404, "not_found"])
+    const res = await app.request("/nope")
+    eq(res.headers.get("content-type")?.includes("application/json"), true)
+  })
+})
 
 describe("one lecturer guard per request", () => {
   test("payouts, exam and content routes authenticate the session once", async () => {
-    await q(`UPDATE organization SET enabled_modules = '{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true}'::jsonb`);
-    const lu = await newUser();
-    const lec = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Guard Once', $1)`, [lu]);
-    await acl.setLecturerPortal({ lecturerId: lec, enabled: true, actor: root });
-    const cookie = await plainCookie(lu);
-    let calls = 0;
+    await q(
+      `UPDATE organization SET enabled_modules = '{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true}'::jsonb`
+    )
+    const lu = await newUser()
+    const lec = await id(
+      `INSERT INTO lecturer (full_name, user_id) VALUES ('Guard Once', $1)`,
+      [lu]
+    )
+    await acl.setLecturerPortal({ lecturerId: lec, enabled: true, actor: root })
+    const cookie = await plainCookie(lu)
+    let calls = 0
     const counting = new Proxy(auth, {
       get(t, prop) {
-        const v = Reflect.get(t, prop, t);
-        if (prop === "authenticate") return (...a: unknown[]) => (calls++, (v as (...x: unknown[]) => unknown).apply(t, a));
-        return typeof v === "function" ? v.bind(t) : v;
+        const v = Reflect.get(t, prop, t)
+        if (prop === "authenticate")
+          return (...a: unknown[]) => (
+            calls++,
+            (v as (...x: unknown[]) => unknown).apply(t, a)
+          )
+        return typeof v === "function" ? v.bind(t) : v
       },
-    });
-    const counted = appWith({}, { auth: counting });
+    })
+    const counted = appWith({}, { auth: counting })
     const hit = async (method: string, path: string, body?: unknown) => {
-      calls = 0;
-      const res = await counted.request(path, { method, headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-      return { status: res.status, calls };
-    };
-    eq((await hit("GET", "/lecturer/payouts")).calls, 1, "payout list");
-    eq((await hit("GET", "/lecturer/payouts/00000000-0000-4000-8000-000000000000")).calls, 1, "payout statement");
-    eq((await hit("POST", "/lecturer/content/items", {})).calls, 1, "content");
-    const exam = await hit("GET", "/lecturer/exams/00000000-0000-4000-8000-000000000000/results");
-    eq(exam.calls, 1, "exam results");
-    eq((await hit("POST", "/lecturer/questions", {})).calls, 1, "questions");
+      calls = 0
+      const res = await counted.request(path, {
+        method,
+        headers: { cookie, origin: ORIGIN, "content-type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { status: res.status, calls }
+    }
+    eq((await hit("GET", "/lecturer/payouts")).calls, 1, "payout list")
+    eq(
+      (
+        await hit(
+          "GET",
+          "/lecturer/payouts/00000000-0000-4000-8000-000000000000"
+        )
+      ).calls,
+      1,
+      "payout statement"
+    )
+    eq((await hit("POST", "/lecturer/content/items", {})).calls, 1, "content")
+    const exam = await hit(
+      "GET",
+      "/lecturer/exams/00000000-0000-4000-8000-000000000000/results"
+    )
+    eq(exam.calls, 1, "exam results")
+    eq((await hit("POST", "/lecturer/questions", {})).calls, 1, "questions")
     // the guard is still there on every one of them
-    const anon = await counted.request("/lecturer/exams/00000000-0000-4000-8000-000000000000/results");
-    eq(anon.status, 401);
-    eq((await counted.request("/lecturer/questions", { method: "POST", headers: { origin: ORIGIN } })).status, 401);
-    eq((await counted.request("/lecturer/payouts")).status, 401);
-  });
-});
+    const anon = await counted.request(
+      "/lecturer/exams/00000000-0000-4000-8000-000000000000/results"
+    )
+    eq(anon.status, 401)
+    eq(
+      (
+        await counted.request("/lecturer/questions", {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      ).status,
+      401
+    )
+    eq((await counted.request("/lecturer/payouts")).status, 401)
+  })
+})
 
 describe("address limit behind and without a proxy", () => {
   test("the peer address from the adapter is counted; forwarded headers are ignored unless the proxy is trusted", async () => {
-    await q(`DELETE FROM auth_rate_limit WHERE key LIKE 'signin:ip:%'`);
-    const direct = appWith({});
-    await signInWrong(direct, { "x-forwarded-for": "6.6.6.6" }, { peerAddress: "10.9.8.7" });
-    eq(await ipKeys(), ["signin:ip:10.9.8.7"], "peer counted, forged header ignored");
-    await signInWrong(direct, {});
-    eq(await ipKeys(), ["signin:ip:10.9.8.7"], "no address at all: no address counter, no crash");
+    await q(`DELETE FROM auth_rate_limit WHERE key LIKE 'signin:ip:%'`)
+    const direct = appWith({})
+    await signInWrong(
+      direct,
+      { "x-forwarded-for": "6.6.6.6" },
+      { peerAddress: "10.9.8.7" }
+    )
+    eq(
+      await ipKeys(),
+      ["signin:ip:10.9.8.7"],
+      "peer counted, forged header ignored"
+    )
+    await signInWrong(direct, {})
+    eq(
+      await ipKeys(),
+      ["signin:ip:10.9.8.7"],
+      "no address at all: no address counter, no crash"
+    )
 
-    await q(`DELETE FROM auth_rate_limit WHERE key LIKE 'signin:ip:%'`);
-    const proxied = appWith({ trustProxy: true });
-    await signInWrong(proxied, { "x-forwarded-for": "1.2.3.4, 10.0.0.1" }, { peerAddress: "10.0.0.1" });
-    await signInWrong(proxied, {}, { peerAddress: "10.0.0.2" });
-    eq(await ipKeys(), ["signin:ip:1.2.3.4", "signin:ip:10.0.0.2"], "trusted proxy header first, else the peer");
-  });
+    await q(`DELETE FROM auth_rate_limit WHERE key LIKE 'signin:ip:%'`)
+    const proxied = appWith({ trustProxy: true })
+    await signInWrong(
+      proxied,
+      { "x-forwarded-for": "1.2.3.4, 10.0.0.1" },
+      { peerAddress: "10.0.0.1" }
+    )
+    await signInWrong(proxied, {}, { peerAddress: "10.0.0.2" })
+    eq(
+      await ipKeys(),
+      ["signin:ip:1.2.3.4", "signin:ip:10.0.0.2"],
+      "trusted proxy header first, else the peer"
+    )
+  })
 
   test("withPeerAddress hands the socket's address to the app, not a header", async () => {
-    await q(`DELETE FROM auth_rate_limit WHERE key LIKE 'signin:ip:%'`);
-    const handler = withPeerAddress(appWith({}));
-    const req = new Request("http://api.test/auth/sign-in", { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", "x-forwarded-for": "6.6.6.6" }, body: JSON.stringify({ identifier: "nobody@example.com", password: "wrong password!!" }) });
-    await handler(req, { requestIP: () => ({ address: "192.0.2.44" }) });
-    eq(await ipKeys(), ["signin:ip:192.0.2.44"]);
-  });
-});
+    await q(`DELETE FROM auth_rate_limit WHERE key LIKE 'signin:ip:%'`)
+    const handler = withPeerAddress(appWith({}))
+    const req = new Request("http://api.test/auth/sign-in", {
+      method: "POST",
+      headers: {
+        origin: ORIGIN,
+        "content-type": "application/json",
+        "x-forwarded-for": "6.6.6.6",
+      },
+      body: JSON.stringify({
+        identifier: "nobody@example.com",
+        password: "wrong password!!",
+      }),
+    })
+    await handler(req, { requestIP: () => ({ address: "192.0.2.44" }) })
+    eq(await ipKeys(), ["signin:ip:192.0.2.44"])
+  })
+})
 
 describe("CORS for trusted origins", () => {
   const preflight = (origin: string, extra: Record<string, string> = {}) =>
-    app.request("/auth/sign-in", { method: "OPTIONS", headers: { origin, "access-control-request-method": "POST", "access-control-request-headers": "content-type", ...extra } });
+    app.request("/auth/sign-in", {
+      method: "OPTIONS",
+      headers: {
+        origin,
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type",
+        ...extra,
+      },
+    })
 
   test("a trusted origin's preflight is answered with credentials; others get no CORS headers", async () => {
-    const ok = await preflight(ORIGIN);
-    eq(ok.status, 204);
-    eq([ok.headers.get("access-control-allow-origin"), ok.headers.get("access-control-allow-credentials")], [ORIGIN, "true"]);
-    eq(ok.headers.get("access-control-allow-methods")?.includes("DELETE"), true);
-    eq(ok.headers.get("access-control-allow-headers"), "content-type");
-    eq(ok.headers.get("vary")?.includes("Origin"), true);
+    const ok = await preflight(ORIGIN)
+    eq(ok.status, 204)
+    eq(
+      [
+        ok.headers.get("access-control-allow-origin"),
+        ok.headers.get("access-control-allow-credentials"),
+      ],
+      [ORIGIN, "true"]
+    )
+    eq(ok.headers.get("access-control-allow-methods")?.includes("DELETE"), true)
+    eq(ok.headers.get("access-control-allow-headers"), "content-type")
+    eq(ok.headers.get("vary")?.includes("Origin"), true)
     // the same normalization as the CSRF guard: case and a trailing slash do not matter
-    eq((await preflight("HTTPS://Admin.Example.Test/")).headers.get("access-control-allow-origin"), "HTTPS://Admin.Example.Test/");
-    const evil = await preflight("https://evil.test");
-    eq([evil.status, evil.headers.get("access-control-allow-origin"), evil.headers.get("access-control-allow-credentials")], [204, null, null]);
-  });
+    eq(
+      (await preflight("HTTPS://Admin.Example.Test/")).headers.get(
+        "access-control-allow-origin"
+      ),
+      "HTTPS://Admin.Example.Test/"
+    )
+    const evil = await preflight("https://evil.test")
+    eq(
+      [
+        evil.status,
+        evil.headers.get("access-control-allow-origin"),
+        evil.headers.get("access-control-allow-credentials"),
+      ],
+      [204, null, null]
+    )
+  })
 
   test("real responses carry the headers for a trusted origin, errors included, and never for a foreign one", async () => {
-    const ok = await app.request("/auth/sign-in", { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ identifier: "nobody@example.com", password: "wrong password!!" }) });
-    eq(ok.status, 401);
-    eq([ok.headers.get("access-control-allow-origin"), ok.headers.get("access-control-allow-credentials")], [ORIGIN, "true"]);
-    const read = await app.request("/admin/payments", { headers: { origin: ORIGIN } });
-    eq([read.status, read.headers.get("access-control-allow-origin")], [401, ORIGIN]);
-    const missing = await app.request("/nope", { headers: { origin: ORIGIN } });
-    eq([missing.status, missing.headers.get("access-control-allow-origin")], [404, ORIGIN]);
-    const evil = await app.request("/auth/sign-in", { method: "POST", headers: { origin: "https://evil.test", "content-type": "application/json" }, body: "{}" });
-    eq([evil.status, evil.headers.get("access-control-allow-origin")], [403, null]);
-  });
-});
+    const ok = await app.request("/auth/sign-in", {
+      method: "POST",
+      headers: { origin: ORIGIN, "content-type": "application/json" },
+      body: JSON.stringify({
+        identifier: "nobody@example.com",
+        password: "wrong password!!",
+      }),
+    })
+    eq(ok.status, 401)
+    eq(
+      [
+        ok.headers.get("access-control-allow-origin"),
+        ok.headers.get("access-control-allow-credentials"),
+      ],
+      [ORIGIN, "true"]
+    )
+    const read = await app.request("/admin/payments", {
+      headers: { origin: ORIGIN },
+    })
+    eq(
+      [read.status, read.headers.get("access-control-allow-origin")],
+      [401, ORIGIN]
+    )
+    const missing = await app.request("/nope", { headers: { origin: ORIGIN } })
+    eq(
+      [missing.status, missing.headers.get("access-control-allow-origin")],
+      [404, ORIGIN]
+    )
+    const evil = await app.request("/auth/sign-in", {
+      method: "POST",
+      headers: {
+        origin: "https://evil.test",
+        "content-type": "application/json",
+      },
+      body: "{}",
+    })
+    eq(
+      [evil.status, evil.headers.get("access-control-allow-origin")],
+      [403, null]
+    )
+  })
+})
 
 describe("attendance request hardening", () => {
   test("times, upper-case ids, branch-scoped summaries and the QR module gate over HTTP", async () => {
-    const subjA = await id(`INSERT INTO subject (name) VALUES ('Hardening Maths')`);
-    const mk = (branch: string, name: string) => id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled, delivery_mode) VALUES ($1,$2,$3,'class','scheduled',true,'physical')`, [subjA, branch, name]);
-    const [ca, cb] = [await mk(b1, "Hard A"), await mk(b2, "Hard B")];
-    const pu = await newUser();
-    const stu = await id(`INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,'HARD1','Hard Pupil','2012-01-01')`, [pu]);
-    for (const b of [b1, b2]) await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,$3)`, [stu, b, b === b1]);
-    for (const c of [ca, cb]) await q(`INSERT INTO enrollment (course_id, student_id, access_starts_on) VALUES ($1,$2,'2027-01-01')`, [c, stu]);
-    const rootC = await staffCookie(root);
+    const subjA = await id(
+      `INSERT INTO subject (name) VALUES ('Hardening Maths')`
+    )
+    const mk = (branch: string, name: string) =>
+      id(
+        `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled, delivery_mode) VALUES ($1,$2,$3,'class','scheduled',true,'physical')`,
+        [subjA, branch, name]
+      )
+    const [ca, cb] = [await mk(b1, "Hard A"), await mk(b2, "Hard B")]
+    const pu = await newUser()
+    const stu = await id(
+      `INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,'HARD1','Hard Pupil','2012-01-01')`,
+      [pu]
+    )
+    for (const b of [b1, b2])
+      await q(
+        `INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,$3)`,
+        [stu, b, b === b1]
+      )
+    for (const c of [ca, cb])
+      await q(
+        `INSERT INTO enrollment (course_id, student_id, access_starts_on) VALUES ($1,$2,'2027-01-01')`,
+        [c, stu]
+      )
+    const rootC = await staffCookie(root)
 
     // times
-    const sess = (courseId: string, over: Record<string, unknown>) => post("/admin/attendance/sessions", { courseId, sessionDate: "2027-03-10", startsAt: "09:00", endsAt: "10:00", ...over }, rootC);
-    eq((await sess(ca, { startsAt: "09:60" })).status, 400);
-    eq((await sess(ca, { endsAt: "25:00" })).status, 400);
-    const same = await sess(ca, { startsAt: "09:00", endsAt: "09:00:00" });
-    eq([same.status, same.json.error.code], [422, "session_invalid"]);
-    const a1 = await sess(ca, {});
-    eq([a1.status, a1.json.session.startsAt], [201, "09:00:00"]);
-    const b1s = await sess(cb, { startsAt: "09:00:00", endsAt: "10:00" });
-    eq(b1s.status, 201);
+    const sess = (courseId: string, over: Record<string, unknown>) =>
+      post(
+        "/admin/attendance/sessions",
+        {
+          courseId,
+          sessionDate: "2027-03-10",
+          startsAt: "09:00",
+          endsAt: "10:00",
+          ...over,
+        },
+        rootC
+      )
+    eq((await sess(ca, { startsAt: "09:60" })).status, 400)
+    eq((await sess(ca, { endsAt: "25:00" })).status, 400)
+    const same = await sess(ca, { startsAt: "09:00", endsAt: "09:00:00" })
+    eq([same.status, same.json.error.code], [422, "session_invalid"])
+    const a1 = await sess(ca, {})
+    eq([a1.status, a1.json.session.startsAt], [201, "09:00:00"])
+    const b1s = await sess(cb, { startsAt: "09:00:00", endsAt: "10:00" })
+    eq(b1s.status, 201)
 
     // upper-case student id
-    const marked = await post(`/admin/attendance/sessions/${a1.json.session.id}/mark`, { entries: [{ studentId: stu.toUpperCase(), status: "present" }] }, rootC);
-    eq([marked.status, marked.json.marked], [200, 1]);
-    eq((await post(`/admin/attendance/sessions/${b1s.json.session.id}/mark`, { entries: [{ studentId: stu, status: "absent" }] }, rootC)).status, 200);
+    const marked = await post(
+      `/admin/attendance/sessions/${a1.json.session.id}/mark`,
+      { entries: [{ studentId: stu.toUpperCase(), status: "present" }] },
+      rootC
+    )
+    eq([marked.status, marked.json.marked], [200, 1])
+    eq(
+      (
+        await post(
+          `/admin/attendance/sessions/${b1s.json.session.id}/mark`,
+          { entries: [{ studentId: stu, status: "absent" }] },
+          rootC
+        )
+      ).status,
+      200
+    )
 
     // summary only for the caller's branches
-    const reader = await newUser();
-    await acl.assignRole({ userId: reader, roleName: "attendance_marker", branchId: b1, actor: root });
-    const rc = await staffCookie(reader);
-    eq((await get(`/admin/students/${stu}/attendance`, rootC)).json.sessions, 2);
-    const mine = await get(`/admin/students/${stu}/attendance`, rc);
-    eq([mine.status, mine.json.sessions, mine.json.present, mine.json.absent], [200, 1, 1, 0]);
-    eq((await get(`/admin/students/${stu}/attendance?courseId=${cb}`, rc)).status, 403);
-    eq((await get(`/admin/students/${stu}/attendance?courseId=${ca}`, rc)).json.sessions, 1);
+    const reader = await newUser()
+    await acl.assignRole({
+      userId: reader,
+      roleName: "attendance_marker",
+      branchId: b1,
+      actor: root,
+    })
+    const rc = await staffCookie(reader)
+    eq((await get(`/admin/students/${stu}/attendance`, rootC)).json.sessions, 2)
+    const mine = await get(`/admin/students/${stu}/attendance`, rc)
+    eq(
+      [mine.status, mine.json.sessions, mine.json.present, mine.json.absent],
+      [200, 1, 1, 0]
+    )
+    eq(
+      (await get(`/admin/students/${stu}/attendance?courseId=${cb}`, rc))
+        .status,
+      403
+    )
+    eq(
+      (await get(`/admin/students/${stu}/attendance?courseId=${ca}`, rc)).json
+        .sessions,
+      1
+    )
 
     // QR rotation is gated by the module
-    const tok = async () => String((await q(`SELECT qr_token FROM student WHERE id = $1`, [stu]))[0]!.qr_token);
-    const before = await tok();
-    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"qr_attendance": false}'::jsonb`);
+    const tok = async () =>
+      String(
+        (await q(`SELECT qr_token FROM student WHERE id = $1`, [stu]))[0]!
+          .qr_token
+      )
+    const before = await tok()
+    await q(
+      `UPDATE organization SET enabled_modules = enabled_modules || '{"qr_attendance": false}'::jsonb`
+    )
     try {
-      const off = await post(`/admin/students/${stu}/rotate-qr`, {}, rootC);
-      eq([off.status, off.json.error.code], [403, "module_disabled"]);
-      eq(await tok(), before, "token untouched");
+      const off = await post(`/admin/students/${stu}/rotate-qr`, {}, rootC)
+      eq([off.status, off.json.error.code], [403, "module_disabled"])
+      eq(await tok(), before, "token untouched")
     } finally {
-      await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"qr_attendance": true}'::jsonb`);
+      await q(
+        `UPDATE organization SET enabled_modules = enabled_modules || '{"qr_attendance": true}'::jsonb`
+      )
     }
-    eq((await post(`/admin/students/${stu}/rotate-qr`, {}, rootC)).status, 200);
-    eq((await tok()) !== before, true);
-  });
-});
+    eq((await post(`/admin/students/${stu}/rotate-qr`, {}, rootC)).status, 200)
+    eq((await tok()) !== before, true)
+  })
+})
 
 describe("origin guard configuration and headerless writes", () => {
-  const mk = (trustedOrigins: string[]) => appWith({ trustedOrigins });
-  const write = (a: ReturnType<typeof appWith>, headers: Record<string, string>) =>
-    a.request("/auth/sign-in", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ identifier: "nobody@example.com", password: "wrong password!!" }) });
+  const mk = (trustedOrigins: string[]) => appWith({ trustedOrigins })
+  const write = (
+    a: ReturnType<typeof appWith>,
+    headers: Record<string, string>
+  ) =>
+    a.request("/auth/sign-in", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({
+        identifier: "nobody@example.com",
+        password: "wrong password!!",
+      }),
+    })
 
   test("entries are canonical origins: default ports are dropped, other ports stay distinct", async () => {
-    const a = mk(["https://admin.example.test:443", "http://plain.example.test:80", "https://Other.Example.Test:8443/"]);
-    eq((await write(a, { origin: "https://admin.example.test" })).status, 401);
-    eq((await write(a, { origin: "https://admin.example.test:443" })).status, 401);
-    eq((await write(a, { origin: "http://plain.example.test" })).status, 401);
-    eq((await write(a, { origin: "https://other.example.test:8443" })).status, 401);
-    eq((await write(a, { origin: "https://other.example.test" })).status, 403);
-    eq((await write(a, { origin: "http://admin.example.test" })).status, 403);
-    eq((await write(a, { origin: "https://admin.example.test:8443" })).status, 403);
-    eq((await write(a, { origin: "null" })).status, 403);
-    const pre = await a.request("/auth/sign-in", { method: "OPTIONS", headers: { origin: "https://admin.example.test", "access-control-request-method": "POST" } });
-    eq(pre.headers.get("access-control-allow-origin"), "https://admin.example.test");
-  });
+    const a = mk([
+      "https://admin.example.test:443",
+      "http://plain.example.test:80",
+      "https://Other.Example.Test:8443/",
+    ])
+    eq((await write(a, { origin: "https://admin.example.test" })).status, 401)
+    eq(
+      (await write(a, { origin: "https://admin.example.test:443" })).status,
+      401
+    )
+    eq((await write(a, { origin: "http://plain.example.test" })).status, 401)
+    eq(
+      (await write(a, { origin: "https://other.example.test:8443" })).status,
+      401
+    )
+    eq((await write(a, { origin: "https://other.example.test" })).status, 403)
+    eq((await write(a, { origin: "http://admin.example.test" })).status, 403)
+    eq(
+      (await write(a, { origin: "https://admin.example.test:8443" })).status,
+      403
+    )
+    eq((await write(a, { origin: "null" })).status, 403)
+    const pre = await a.request("/auth/sign-in", {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://admin.example.test",
+        "access-control-request-method": "POST",
+      },
+    })
+    eq(
+      pre.headers.get("access-control-allow-origin"),
+      "https://admin.example.test"
+    )
+  })
 
   test("an allowlist with an invalid entry is refused at start-up and names the entry", () => {
     const err = (list: string[]) => {
       try {
-        mk(list);
+        mk(list)
       } catch (e) {
-        return (e as Error).message;
+        return (e as Error).message
       }
-      return null;
-    };
-    for (const bad of [[" "], [""], ["admin.example.com"], ["ftp://admin.example.com"], ["https://admin.example.com/app"], ["https://admin.example.com?x=1"], ["https://user:pw@admin.example.com"]]) {
-      eq(typeof err(bad), "string", JSON.stringify(bad));
+      return null
     }
-    eq(err([ORIGIN, "nope"])!.includes("trustedOrigins[1]"), true);
-    eq(err([ORIGIN, " https://ok.example.test/ "]), null);
-  });
+    for (const bad of [
+      [" "],
+      [""],
+      ["admin.example.com"],
+      ["ftp://admin.example.com"],
+      ["https://admin.example.com/app"],
+      ["https://admin.example.com?x=1"],
+      ["https://user:pw@admin.example.com"],
+    ]) {
+      eq(typeof err(bad), "string", JSON.stringify(bad))
+    }
+    eq(err([ORIGIN, "nope"])!.includes("trustedOrigins[1]"), true)
+    eq(err([ORIGIN, " https://ok.example.test/ "]), null)
+  })
 
   test("a write without Origin passes only when the browser says it is the same origin or there is no session cookie", async () => {
-    const cookie = await staffCookie(root);
-    const out = (headers: Record<string, string>) => app.request("/auth/sign-out", { method: "POST", headers });
+    const cookie = await staffCookie(root)
+    const out = (headers: Record<string, string>) =>
+      app.request("/auth/sign-out", { method: "POST", headers })
     for (const site of ["same-site", "cross-site", "weird"]) {
-      const r = await out({ cookie, "sec-fetch-site": site });
-      eq([r.status, (await r.json()).error.code], [403, "bad_origin"], site);
+      const r = await out({ cookie, "sec-fetch-site": site })
+      eq([r.status, (await r.json()).error.code], [403, "bad_origin"], site)
     }
-    const bare = await out({ cookie });
-    eq([bare.status, (await bare.json()).error.code], [403, "bad_origin"], "cookie, no headers");
-    eq((await get("/auth/me", cookie)).status, 200); // none of the refused sign-outs touched the session
-    eq((await out({ "sec-fetch-site": "same-site" })).status, 403);
-    eq((await out({})).status !== 403, true, "no cookie, no headers: server to server");
-    eq((await out({ cookie: "other=1" })).status !== 403, true, "an unrelated cookie is not a session");
-    eq((await out({ cookie, "sec-fetch-site": "same-origin" })).status !== 403, true);
-    eq((await get("/auth/me", cookie)).status, 401, "a same-origin sign-out works");
-  });
-});
+    const bare = await out({ cookie })
+    eq(
+      [bare.status, (await bare.json()).error.code],
+      [403, "bad_origin"],
+      "cookie, no headers"
+    )
+    eq((await get("/auth/me", cookie)).status, 200) // none of the refused sign-outs touched the session
+    eq((await out({ "sec-fetch-site": "same-site" })).status, 403)
+    eq(
+      (await out({})).status !== 403,
+      true,
+      "no cookie, no headers: server to server"
+    )
+    eq(
+      (await out({ cookie: "other=1" })).status !== 403,
+      true,
+      "an unrelated cookie is not a session"
+    )
+    eq(
+      (await out({ cookie, "sec-fetch-site": "same-origin" })).status !== 403,
+      true
+    )
+    eq(
+      (await get("/auth/me", cookie)).status,
+      401,
+      "a same-origin sign-out works"
+    )
+  })
+})
 
 describe("unexpected errors are logged without personal data", () => {
   test("a failed student insert reaches the log as name, SQLSTATE, constraint and path only", async () => {
-    const { sql } = await import("drizzle-orm");
-    const { Hono } = await import("hono");
-    const { onError } = await import("../src");
+    const { sql } = await import("drizzle-orm")
+    const { Hono } = await import("hono")
+    const { onError } = await import("../src")
     // a real driver failure carrying personal values, as a failed student registration would
     const failing = () =>
-      db.execute(sql`INSERT INTO student (student_no, full_name, date_of_birth, nic, phone, email) VALUES ('LOGSECRET1', 'Secret Pupil Name', ${"not-a-date"}, 'NIC-SECRET-123', '+94770001111', 'secret.parent@example.com')`);
-    const thrown = await failing().then(() => null, (e: unknown) => e as Error);
-    if (!thrown) throw new Error("the insert should have failed");
-    eq(/Secret Pupil Name|NIC-SECRET-123|secret\.parent/.test(`${thrown.message} ${JSON.stringify((thrown as { cause?: unknown }).cause ?? "")}`), true, "the raw error does carry the data");
+      db.execute(
+        sql`INSERT INTO student (student_no, full_name, date_of_birth, nic, phone, email) VALUES ('LOGSECRET1', 'Secret Pupil Name', ${"not-a-date"}, 'NIC-SECRET-123', '+94770001111', 'secret.parent@example.com')`
+      )
+    const thrown = await failing().then(
+      () => null,
+      (e: unknown) => e as Error
+    )
+    if (!thrown) throw new Error("the insert should have failed")
+    eq(
+      /Secret Pupil Name|NIC-SECRET-123|secret\.parent/.test(
+        `${thrown.message} ${JSON.stringify((thrown as { cause?: unknown }).cause ?? "")}`
+      ),
+      true,
+      "the raw error does carry the data"
+    )
 
-    const probe = new Hono();
-    probe.onError(onError);
+    const probe = new Hono()
+    probe.onError(onError)
     probe.post("/students/:id", async () => {
-      await failing();
-      return new Response("unreachable");
-    });
+      await failing()
+      return new Response("unreachable")
+    })
     probe.post("/plain", () => {
-      throw new Error("programmer error");
-    });
-    const logged: unknown[][] = [];
-    const original = console.error;
-    console.error = (...args: unknown[]) => void logged.push(args);
+      throw new Error("programmer error")
+    })
+    const logged: unknown[][] = []
+    const original = console.error
+    console.error = (...args: unknown[]) => void logged.push(args)
     try {
-      const res = await probe.request("/students/abc", { method: "POST" });
-      eq([res.status, (await res.json()).error.code], [500, "internal_error"]);
-      const plain = await probe.request("/plain", { method: "POST" });
-      eq(plain.status, 500);
+      const res = await probe.request("/students/abc", { method: "POST" })
+      eq([res.status, (await res.json()).error.code], [500, "internal_error"])
+      const plain = await probe.request("/plain", { method: "POST" })
+      eq(plain.status, 500)
     } finally {
-      console.error = original;
+      console.error = original
     }
-    eq(logged.length, 2);
-    const first = logged[0]!;
-    const text = first.map((a) => (typeof a === "string" ? a : JSON.stringify(a, Object.getOwnPropertyNames(Object(a))))).join(" ");
-    for (const secret of ["Secret Pupil Name", "NIC-SECRET-123", "secret.parent@example.com", "+94770001111", "LOGSECRET1", "not-a-date", "INSERT INTO student"]) {
-      eq(text.includes(secret), false, `the log must not contain ${secret}`);
+    eq(logged.length, 2)
+    const first = logged[0]!
+    const text = first
+      .map((a) =>
+        typeof a === "string"
+          ? a
+          : JSON.stringify(a, Object.getOwnPropertyNames(Object(a)))
+      )
+      .join(" ")
+    for (const secret of [
+      "Secret Pupil Name",
+      "NIC-SECRET-123",
+      "secret.parent@example.com",
+      "+94770001111",
+      "LOGSECRET1",
+      "not-a-date",
+      "INSERT INTO student",
+    ]) {
+      eq(text.includes(secret), false, `the log must not contain ${secret}`)
     }
-    const entry = first[1] as Record<string, unknown>;
-    eq([entry.kind, entry.path, entry.method, typeof entry.code], ["database_error", "/students/abc", "POST", "string"]);
-    eq(Object.keys(entry).sort(), ["code", "constraint", "kind", "method", "name", "path"].filter((k) => k in entry).sort());
+    const entry = first[1] as Record<string, unknown>
+    eq(
+      [entry.kind, entry.path, entry.method, typeof entry.code],
+      ["database_error", "/students/abc", "POST", "string"]
+    )
+    eq(
+      Object.keys(entry).sort(),
+      ["code", "constraint", "kind", "method", "name", "path"]
+        .filter((k) => k in entry)
+        .sort()
+    )
     // an unexpected error that is not a query failure is still logged whole
-    eq((logged[1]![1] as Error).message, "programmer error");
-  });
-});
+    eq((logged[1]![1] as Error).message, "programmer error")
+  })
+})
 
 describe("exam routes: shared exams and timestamps", () => {
-  async function roleCookie(name: string, codes: string[], branchId: string | null) {
-    await q(`INSERT INTO role (name, description) VALUES ($1, 'custom') ON CONFLICT DO NOTHING`, [name]);
-    for (const code of codes) await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = $1 AND p.code = $2 ON CONFLICT DO NOTHING`, [name, code]);
-    const u = await newUser();
-    await acl.assignRole({ userId: u, roleName: name, branchId, actor: root });
-    return staffCookie(u);
+  async function roleCookie(
+    name: string,
+    codes: string[],
+    branchId: string | null
+  ) {
+    await q(
+      `INSERT INTO role (name, description) VALUES ($1, 'custom') ON CONFLICT DO NOTHING`,
+      [name]
+    )
+    for (const code of codes)
+      await q(
+        `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = $1 AND p.code = $2 ON CONFLICT DO NOTHING`,
+        [name, code]
+      )
+    const u = await newUser()
+    await acl.assignRole({ userId: u, roleName: name, branchId, actor: root })
+    return staffCookie(u)
   }
   async function pupil(courseId: string, branch: string) {
-    const userId = await newUser();
-    const studentId = await id(`INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,$2,$3,'2012-01-01')`, [userId, `SX${++n}`, `Shared ${n}`]);
-    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [studentId, branch]);
-    await q(`INSERT INTO enrollment (course_id, student_id, access_starts_on) VALUES ($1,$2,'2027-01-01')`, [courseId, studentId]);
-    return studentId;
+    const userId = await newUser()
+    const studentId = await id(
+      `INSERT INTO student (user_id, student_no, full_name, date_of_birth) VALUES ($1,$2,$3,'2012-01-01')`,
+      [userId, `SX${++n}`, `Shared ${n}`]
+    )
+    await q(
+      `INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`,
+      [studentId, branch]
+    )
+    await q(
+      `INSERT INTO enrollment (course_id, student_id, access_starts_on) VALUES ($1,$2,'2027-01-01')`,
+      [courseId, studentId]
+    )
+    return studentId
   }
 
   test("a manager of one branch sees and marks only that branch's results of a shared exam; root and the all-branches manager see all", async () => {
-    await q(`UPDATE organization SET enabled_modules = '{"parent_portal": true, "online_exams": true, "lecturer_portal": true}'::jsonb`);
-    const subj = await id(`INSERT INTO subject (name) VALUES ('Shared Subject')`);
-    const mkCourse = (branch: string, name: string) => id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,$3,'class','scheduled',false)`, [subj, branch, name]);
-    const [cA, cB] = [await mkCourse(b1, "Shared A"), await mkCourse(b2, "Shared B")];
-    const lecId = await id(`INSERT INTO lecturer (full_name) VALUES ('Shared Lecturer')`);
-    const rootCookie = await staffCookie(root);
-    const made = await post("/admin/exams/exams", { lecturerId: lecId, title: "Shared paper", mode: "paper", courseIds: [cA, cB], examDate: "2027-03-20", maxMarks: 100 }, rootCookie);
-    eq(made.status, 201);
-    const examId = made.json.exam.id as string;
-    eq((await post(`/admin/exams/exams/${examId}/publish`, {}, rootCookie)).status, 200);
-    const [sA, sB] = [await pupil(cA, b1), await pupil(cB, b2)];
-    const managerA = await roleCookie("exam_mgr_a", ["exams.manage"], b1);
-    const managerAll = await roleCookie("exam_mgr_all", ["exams.manage"], null);
+    await q(
+      `UPDATE organization SET enabled_modules = '{"parent_portal": true, "online_exams": true, "lecturer_portal": true}'::jsonb`
+    )
+    const subj = await id(
+      `INSERT INTO subject (name) VALUES ('Shared Subject')`
+    )
+    const mkCourse = (branch: string, name: string) =>
+      id(
+        `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,$3,'class','scheduled',false)`,
+        [subj, branch, name]
+      )
+    const [cA, cB] = [
+      await mkCourse(b1, "Shared A"),
+      await mkCourse(b2, "Shared B"),
+    ]
+    const lecId = await id(
+      `INSERT INTO lecturer (full_name) VALUES ('Shared Lecturer')`
+    )
+    const rootCookie = await staffCookie(root)
+    const made = await post(
+      "/admin/exams/exams",
+      {
+        lecturerId: lecId,
+        title: "Shared paper",
+        mode: "paper",
+        courseIds: [cA, cB],
+        examDate: "2027-03-20",
+        maxMarks: 100,
+      },
+      rootCookie
+    )
+    eq(made.status, 201)
+    const examId = made.json.exam.id as string
+    eq(
+      (await post(`/admin/exams/exams/${examId}/publish`, {}, rootCookie))
+        .status,
+      200
+    )
+    const [sA, sB] = [await pupil(cA, b1), await pupil(cB, b2)]
+    const managerA = await roleCookie("exam_mgr_a", ["exams.manage"], b1)
+    const managerAll = await roleCookie("exam_mgr_all", ["exams.manage"], null)
 
     // B's student is out of A's reach; the batch is refused as a whole, even with an A entry in it
-    const mixed = await post(`/admin/exams/exams/${examId}/marks`, { entries: [{ studentId: sA, marks: 70 }, { studentId: sB, marks: 60 }] }, managerA);
-    eq([mixed.status, mixed.json.error.code], [403, "forbidden"]);
-    eq(Number((await q(`SELECT count(*)::int AS c FROM exam_result WHERE exam_id = $1`, [examId]))[0]!.c), 0, "nothing written");
-    eq((await post(`/admin/exams/exams/${examId}/marks`, { entries: [{ studentId: sA, marks: 70 }] }, managerA)).status, 200);
-    eq((await post(`/admin/exams/exams/${examId}/marks`, { entries: [{ studentId: sB, marks: 30 }] }, managerAll)).status, 200);
+    const mixed = await post(
+      `/admin/exams/exams/${examId}/marks`,
+      {
+        entries: [
+          { studentId: sA, marks: 70 },
+          { studentId: sB, marks: 60 },
+        ],
+      },
+      managerA
+    )
+    eq([mixed.status, mixed.json.error.code], [403, "forbidden"])
+    eq(
+      Number(
+        (
+          await q(
+            `SELECT count(*)::int AS c FROM exam_result WHERE exam_id = $1`,
+            [examId]
+          )
+        )[0]!.c
+      ),
+      0,
+      "nothing written"
+    )
+    eq(
+      (
+        await post(
+          `/admin/exams/exams/${examId}/marks`,
+          { entries: [{ studentId: sA, marks: 70 }] },
+          managerA
+        )
+      ).status,
+      200
+    )
+    eq(
+      (
+        await post(
+          `/admin/exams/exams/${examId}/marks`,
+          { entries: [{ studentId: sB, marks: 30 }] },
+          managerAll
+        )
+      ).status,
+      200
+    )
 
-    const seen = async (cookie: string) => (await get(`/admin/exams/exams/${examId}/results`, cookie)).json;
-    const a = await seen(managerA);
-    eq([a.results.map((r: { studentId: string }) => r.studentId), a.count, a.average, a.highest], [[sA], 1, "70.00", "70.00"], "A only, aggregates too");
+    const seen = async (cookie: string) =>
+      (await get(`/admin/exams/exams/${examId}/results`, cookie)).json
+    const a = await seen(managerA)
+    eq(
+      [
+        a.results.map((r: { studentId: string }) => r.studentId),
+        a.count,
+        a.average,
+        a.highest,
+      ],
+      [[sA], 1, "70.00", "70.00"],
+      "A only, aggregates too"
+    )
     for (const cookie of [managerAll, rootCookie]) {
-      const all = await seen(cookie);
-      eq([all.results.map((r: { studentId: string }) => r.studentId).sort(), all.count, all.average, all.highest], [[sA, sB].sort(), 2, "50.00", "70.00"], "everything");
+      const all = await seen(cookie)
+      eq(
+        [
+          all.results.map((r: { studentId: string }) => r.studentId).sort(),
+          all.count,
+          all.average,
+          all.highest,
+        ],
+        [[sA, sB].sort(), 2, "50.00", "70.00"],
+        "everything"
+      )
     }
-  });
+  })
 
   test("paper exam date and weight are validated as input errors, not database errors", async () => {
-    await q(`UPDATE organization SET enabled_modules = '{"parent_portal": true, "online_exams": true, "lecturer_portal": true}'::jsonb`);
-    const lecId = await id(`INSERT INTO lecturer (full_name) VALUES ('Input Lecturer')`);
-    const subj = await id(`INSERT INTO subject (name) VALUES ('Input Subject')`);
-    const c = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Input Class','class','scheduled',false)`, [subj, b1]);
-    const rootCookie = await staffCookie(root);
-    const paper = { lecturerId: lecId, title: "Paper", mode: "paper", courseIds: [c], examDate: "2027-03-20", maxMarks: 100 };
-    eq((await post("/admin/exams/exams", { ...paper, examDate: "2027-02-30" }, rootCookie)).status, 400, "impossible date");
-    eq((await post("/admin/exams/exams", { ...paper, weight: "0" }, rootCookie)).status, 400, "zero weight");
-    eq((await post("/admin/exams/exams", { ...paper, weight: 0 }, rootCookie)).status, 400, "numeric zero weight");
-    eq((await post("/admin/exams/exams", { ...paper, maxMarks: "0.00" }, rootCookie)).status, 400, "zero total marks");
-    const ok = await post("/admin/exams/exams", { ...paper, weight: "0.5" }, rootCookie);
-    eq([ok.status, ok.json.exam.examDate, ok.json.exam.weight], [201, "2027-03-20", "0.50"], "valid values unchanged");
+    await q(
+      `UPDATE organization SET enabled_modules = '{"parent_portal": true, "online_exams": true, "lecturer_portal": true}'::jsonb`
+    )
+    const lecId = await id(
+      `INSERT INTO lecturer (full_name) VALUES ('Input Lecturer')`
+    )
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Input Subject')`)
+    const c = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Input Class','class','scheduled',false)`,
+      [subj, b1]
+    )
+    const rootCookie = await staffCookie(root)
+    const paper = {
+      lecturerId: lecId,
+      title: "Paper",
+      mode: "paper",
+      courseIds: [c],
+      examDate: "2027-03-20",
+      maxMarks: 100,
+    }
+    eq(
+      (
+        await post(
+          "/admin/exams/exams",
+          { ...paper, examDate: "2027-02-30" },
+          rootCookie
+        )
+      ).status,
+      400,
+      "impossible date"
+    )
+    eq(
+      (await post("/admin/exams/exams", { ...paper, weight: "0" }, rootCookie))
+        .status,
+      400,
+      "zero weight"
+    )
+    eq(
+      (await post("/admin/exams/exams", { ...paper, weight: 0 }, rootCookie))
+        .status,
+      400,
+      "numeric zero weight"
+    )
+    eq(
+      (
+        await post(
+          "/admin/exams/exams",
+          { ...paper, maxMarks: "0.00" },
+          rootCookie
+        )
+      ).status,
+      400,
+      "zero total marks"
+    )
+    const ok = await post(
+      "/admin/exams/exams",
+      { ...paper, weight: "0.5" },
+      rootCookie
+    )
+    eq(
+      [ok.status, ok.json.exam.examDate, ok.json.exam.weight],
+      [201, "2027-03-20", "0.50"],
+      "valid values unchanged"
+    )
     // zero stays valid for marks earned
-    eq((await post(`/admin/exams/exams/${ok.json.exam.id}/publish`, {}, rootCookie)).status, 200);
-    const stu = await pupil(c, b1);
-    eq((await post(`/admin/exams/exams/${ok.json.exam.id}/marks`, { entries: [{ studentId: stu, marks: 0 }] }, rootCookie)).status, 200, "zero marks earned");
-  });
+    eq(
+      (
+        await post(
+          `/admin/exams/exams/${ok.json.exam.id}/publish`,
+          {},
+          rootCookie
+        )
+      ).status,
+      200
+    )
+    const stu = await pupil(c, b1)
+    eq(
+      (
+        await post(
+          `/admin/exams/exams/${ok.json.exam.id}/marks`,
+          { entries: [{ studentId: stu, marks: 0 }] },
+          rootCookie
+        )
+      ).status,
+      200,
+      "zero marks earned"
+    )
+  })
 
   test("with online_exams off every exam route answers module_disabled before it looks anything up", async () => {
-    const rootCookie = await staffCookie(root);
-    const none = "00000000-0000-4000-8000-000000000000";
-    await q(`UPDATE organization SET enabled_modules = '{"parent_portal": true, "lecturer_portal": true}'::jsonb`);
+    const rootCookie = await staffCookie(root)
+    const none = "00000000-0000-4000-8000-000000000000"
+    await q(
+      `UPDATE organization SET enabled_modules = '{"parent_portal": true, "lecturer_portal": true}'::jsonb`
+    )
     try {
-      for (const [m, path] of [["GET", `/admin/exams/exams/${none}/results`], ["POST", `/admin/exams/exams/${none}/publish`], ["POST", `/admin/exams/exams/${none}/marks`], ["PUT", `/admin/exams/questions/${none}`]] as const) {
-        const r = await call(m, path, { body: m === "GET" ? undefined : {}, cookie: rootCookie });
-        eq([path, r.status, r.json.error.code], [path, 403, "module_disabled"]);
+      for (const [m, path] of [
+        ["GET", `/admin/exams/exams/${none}/results`],
+        ["POST", `/admin/exams/exams/${none}/publish`],
+        ["POST", `/admin/exams/exams/${none}/marks`],
+        ["PUT", `/admin/exams/questions/${none}`],
+      ] as const) {
+        const r = await call(m, path, {
+          body: m === "GET" ? undefined : {},
+          cookie: rootCookie,
+        })
+        eq([path, r.status, r.json.error.code], [path, 403, "module_disabled"])
       }
-      eq((await get(`/admin/exams/exams/${none}/results`)).status, 401, "sign-in is still checked first");
+      eq(
+        (await get(`/admin/exams/exams/${none}/results`)).status,
+        401,
+        "sign-in is still checked first"
+      )
     } finally {
-      await q(`UPDATE organization SET enabled_modules = '{"parent_portal": true, "online_exams": true, "lecturer_portal": true}'::jsonb`);
+      await q(
+        `UPDATE organization SET enabled_modules = '{"parent_portal": true, "online_exams": true, "lecturer_portal": true}'::jsonb`
+      )
     }
-    eq((await get(`/admin/exams/exams/${none}/results`, rootCookie)).status, 404, "module on: a missing exam is a 404");
-  });
+    eq(
+      (await get(`/admin/exams/exams/${none}/results`, rootCookie)).status,
+      404,
+      "module on: a missing exam is a 404"
+    )
+  })
 
   test("exam times must be timestamps with an explicit zone; null, numbers and zone-less strings are refused, and omitted fields stay unset", async () => {
-    const lecId = await id(`INSERT INTO lecturer (full_name) VALUES ('Time Lecturer')`);
-    const subj = await id(`INSERT INTO subject (name) VALUES ('Time Subject')`);
-    const c = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Time Class','class','scheduled',false)`, [subj, b1]);
-    const rootCookie = await staffCookie(root);
-    const base = { lecturerId: lecId, title: "Timed", mode: "online_mcq", courseIds: [c], maxAttempts: 1 };
-    const closes = "2099-01-01T12:00:00Z";
-    for (const bad of [null, 0, "2099-01-01T08:00:00", "2099-01-01", "soon"]) {
-      eq((await post("/admin/exams/exams", { ...base, opensAt: bad, closesAt: closes }, rootCookie)).status, 400, `opensAt ${JSON.stringify(bad)}`);
+    const lecId = await id(
+      `INSERT INTO lecturer (full_name) VALUES ('Time Lecturer')`
+    )
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Time Subject')`)
+    const c = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Time Class','class','scheduled',false)`,
+      [subj, b1]
+    )
+    const rootCookie = await staffCookie(root)
+    const base = {
+      lecturerId: lecId,
+      title: "Timed",
+      mode: "online_mcq",
+      courseIds: [c],
+      maxAttempts: 1,
     }
-    eq((await post("/admin/exams/exams", { ...base, opensAt: "2099-01-01T08:00:00Z", closesAt: null }, rootCookie)).status, 400, "closesAt null");
-    const ok = await post("/admin/exams/exams", { ...base, opensAt: "2099-01-01T13:30:00+05:30", closesAt: closes }, rootCookie);
-    eq([ok.status, new Date(ok.json.exam.opensAt).toISOString()], [201, "2099-01-01T08:00:00.000Z"], "an offset is honoured");
-    const missing = await post("/admin/exams/exams", { ...base, closesAt: closes }, rootCookie);
-    eq([missing.status, missing.json.error.code], [422, "exam_invalid"]);
-  });
-});
+    const closes = "2099-01-01T12:00:00Z"
+    for (const bad of [null, 0, "2099-01-01T08:00:00", "2099-01-01", "soon"]) {
+      eq(
+        (
+          await post(
+            "/admin/exams/exams",
+            { ...base, opensAt: bad, closesAt: closes },
+            rootCookie
+          )
+        ).status,
+        400,
+        `opensAt ${JSON.stringify(bad)}`
+      )
+    }
+    eq(
+      (
+        await post(
+          "/admin/exams/exams",
+          { ...base, opensAt: "2099-01-01T08:00:00Z", closesAt: null },
+          rootCookie
+        )
+      ).status,
+      400,
+      "closesAt null"
+    )
+    const ok = await post(
+      "/admin/exams/exams",
+      { ...base, opensAt: "2099-01-01T13:30:00+05:30", closesAt: closes },
+      rootCookie
+    )
+    eq(
+      [ok.status, new Date(ok.json.exam.opensAt).toISOString()],
+      [201, "2099-01-01T08:00:00.000Z"],
+      "an offset is honoured"
+    )
+    const missing = await post(
+      "/admin/exams/exams",
+      { ...base, closesAt: closes },
+      rootCookie
+    )
+    eq([missing.status, missing.json.error.code], [422, "exam_invalid"])
+  })
+})
 
 describe("fixtures leave constraint enforcement on", () => {
   // Runs last: a fixture that skipped foreign keys and failed before restoring them would show here instead of silently weakening every later check.
   test("the connection is back in normal replication mode and foreign keys reject a dangling reference", async () => {
-    eq((await q(`SHOW session_replication_role`))[0]!.session_replication_role, "origin", "role");
-    let message = "";
+    eq(
+      (await q(`SHOW session_replication_role`))[0]!.session_replication_role,
+      "origin",
+      "role"
+    )
+    let message = ""
     try {
-      await q(`INSERT INTO enrollment (course_id, student_id) VALUES (gen_random_uuid(), gen_random_uuid())`);
+      await q(
+        `INSERT INTO enrollment (course_id, student_id) VALUES (gen_random_uuid(), gen_random_uuid())`
+      )
     } catch (e) {
-      message = String((e as Error).message);
+      message = String((e as Error).message)
     }
-    eq(/foreign key|violates/i.test(message), true, "a dangling reference is refused");
-  });
-});
+    eq(
+      /foreign key|violates/i.test(message),
+      true,
+      "a dangling reference is refused"
+    )
+  })
+})

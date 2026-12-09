@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto"
 import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm"
 import { fromCents, toCents } from "@workspace/db/money"
 import {
+  academicTerm,
   auditLog,
   branch,
   course,
   courseGradeLevel,
   COURSE_STATUSES,
   enrollment,
+  feeException,
   FEE_BILLING_TYPES,
   FEE_FREQUENCIES,
   feeRate,
@@ -15,6 +17,7 @@ import {
   gradeLevel,
   installmentOption,
   intake,
+  invoiceItem,
   OVERDUE_ACTIONS,
   subject,
 } from "@workspace/db/schema"
@@ -216,6 +219,28 @@ function actionOf(
 }
 
 /** A percent with at most two decimals, as stored text ("2.50"). */
+/** The most an invoice amount can hold: numeric(12,2), in cents. */
+const INVOICE_MAX_CENTS = 999_999_999_999
+
+/**
+ * A package price with an installment plan's surcharge added must still fit an invoice, or the enrolment that picks that plan would fail at billing.
+ * A price that fits when paid in full is fine; only the plans that push it over are refused.
+ */
+function assertFitsInvoice(
+  amount: string,
+  plans: { name?: string; surchargePercent: string }[]
+) {
+  const cents = toCents(amount)
+  for (const p of plans) {
+    const total = cents + Math.round((cents * Number(p.surchargePercent)) / 100)
+    if (total > INVOICE_MAX_CENTS)
+      throw new ServiceError(
+        "invalid_input",
+        `With the ${p.surchargePercent}% surcharge${p.name ? ` of "${p.name}"` : ""}, ${amount} is more than an invoice can hold. Lower the amount or the surcharge.`
+      )
+  }
+}
+
 function percentOf(
   raw: unknown,
   what: string,
@@ -412,6 +437,20 @@ export function createFeeStructureService(
         .orderBy(asc(gradeLevel.ordinal)),
     ])
     const n = new Map(counts.map((r) => [r.id, r.n]))
+    // Grouped once, in the order the queries returned them, instead of scanning every row for each structure.
+    const groupBy = <T>(list: T[], key: (x: T) => string) => {
+      const m = new Map<string, T[]>()
+      for (const x of list) {
+        const k = key(x)
+        const g = m.get(k)
+        if (g) g.push(x)
+        else m.set(k, [x])
+      }
+      return m
+    }
+    const gradesOf = groupBy(grades, (g) => g.courseId)
+    const ratesOf = groupBy(rates, (x) => x.feeStructureId)
+    const plansOf = groupBy(plans, (x) => x.feeStructureId)
     return rows.map((r) => ({
       id: r.id,
       name: r.name,
@@ -421,9 +460,10 @@ export function createFeeStructureService(
         name: r.courseName,
         status: r.courseStatus as FeeCourseStatus,
         subjectName: r.subjectName,
-        grades: grades
-          .filter((g) => g.courseId === r.courseId)
-          .map((g) => ({ id: g.id, name: g.name })),
+        grades: (gradesOf.get(r.courseId) ?? []).map((g) => ({
+          id: g.id,
+          name: g.name,
+        })),
       },
       intake: r.intakeId ? { id: r.intakeId, name: r.intakeName! } : null,
       isDefault: r.isDefault,
@@ -434,27 +474,23 @@ export function createFeeStructureService(
       overdueAction: r.overdueAction as OverdueAction | null,
       isActive: r.isActive,
       createdAt: r.createdAt,
-      rates: rates
-        .filter((x) => x.feeStructureId === r.id)
-        .map((x) => ({
-          id: x.id,
-          gradeLevelId: x.gradeLevelId,
-          gradeName: x.gradeName,
-          amount: x.amount,
-          effectiveFrom: x.effectiveFrom,
-          effectiveTo: x.effectiveTo,
-        })),
-      installmentOptions: plans
-        .filter((x) => x.feeStructureId === r.id)
-        .map((x) => ({
-          id: x.id,
-          name: x.name,
-          installmentCount: x.installmentCount,
-          downPaymentPercent: x.downPaymentPercent,
-          intervalDays: x.intervalDays,
-          surchargePercent: x.surchargePercent,
-          isActive: x.isActive,
-        })),
+      rates: (ratesOf.get(r.id) ?? []).map((x) => ({
+        id: x.id,
+        gradeLevelId: x.gradeLevelId,
+        gradeName: x.gradeName,
+        amount: x.amount,
+        effectiveFrom: x.effectiveFrom,
+        effectiveTo: x.effectiveTo,
+      })),
+      installmentOptions: (plansOf.get(r.id) ?? []).map((x) => ({
+        id: x.id,
+        name: x.name,
+        installmentCount: x.installmentCount,
+        downPaymentPercent: x.downPaymentPercent,
+        intervalDays: x.intervalDays,
+        surchargePercent: x.surchargePercent,
+        isActive: x.isActive,
+      })),
       activeEnrollments: n.get(r.id) ?? 0,
     }))
   }
@@ -481,6 +517,25 @@ export function createFeeStructureService(
       throw new ServiceError("not_found", "Fee structure not found.")
     await requirePermission(tx, actor, "fees.manage", { branchId: c.branchId })
     return { c, s }
+  }
+
+  /** A plan must fit every rate of the option that is still running or scheduled (see assertFitsInvoice). */
+  async function assertPlanFitsRates(
+    tx: Tx,
+    feeStructureId: string,
+    plan: { name: string; surchargePercent: string }
+  ) {
+    const today = await todayFor(tx, now())
+    const live = await tx
+      .select({ amount: feeRate.amount })
+      .from(feeRate)
+      .where(
+        and(
+          eq(feeRate.feeStructureId, feeStructureId),
+          sql`(${feeRate.effectiveTo} IS NULL OR ${feeRate.effectiveTo} > ${today})`
+        )
+      )
+    for (const r of live) assertFitsInvoice(r.amount, [plan])
   }
 
   /** Makes `keep` the only default of its course and writes an audit row for every structure whose default flag changed. */
@@ -585,7 +640,8 @@ export function createFeeStructureService(
           "invalid_input",
           "Installment plans are only for a one-time package."
         )
-      if (new Set(plans.map((p) => p.name.toLowerCase())).size !== plans.length)
+      // Names are compared exactly, the way the database's unique key on (fee option, name) does for every create, add and edit.
+      if (new Set(plans.map((p) => p.name)).size !== plans.length)
         throw new ServiceError(
           "invalid_input",
           "Installment option names must differ."
@@ -593,6 +649,7 @@ export function createFeeStructureService(
       const grace = graceOf(input.overdueGraceDays) ?? null
       const action = actionOf(input.overdueAction) ?? null
       const amount = amountOf(input.rate?.amount)
+      assertFitsInvoice(amount, plans)
       const isDefault = input.isDefault ?? false
       const rateFromInput = input.rate.effectiveFrom
         ? dayOf(input.rate.effectiveFrom, "The rate's start date")
@@ -613,6 +670,12 @@ export function createFeeStructureService(
             "invalid_input",
             "Only a draft or active course can get a new fee option."
           )
+        // Checked under the course lock: a per-term fee is billed by the course's term, so a course with no term cannot have one.
+        if (frequency === "per_term" && !c.termId)
+          throw new ServiceError(
+            "invalid_input",
+            "A per-term fee needs a course that belongs to a term. Choose monthly, or put the course in a term first."
+          )
         if (intakeId) {
           const [it] = await tx
             .select({ id: intake.id })
@@ -630,12 +693,24 @@ export function createFeeStructureService(
           input.rate.gradeLevelId
         )
         const today = await todayFor(tx, now())
-        const effectiveFrom = rateFromInput ?? today
+        let effectiveFrom = rateFromInput ?? today
         if (effectiveFrom < today)
           throw new ServiceError(
             "invalid_input",
             "A rate cannot start in the past."
           )
+        // A rate that takes effect now must already cover the billing period that is running, or that period could never be billed: a monthly one starts on
+        // the first of this month, a per-term one on the term's first day (once the term has begun). A rate dated in the future is left as the staff chose it.
+        if (recurring && effectiveFrom === today) {
+          if (frequency === "monthly") effectiveFrom = `${today.slice(0, 7)}-01`
+          else if (c.termId) {
+            const [t] = await tx
+              .select({ startsOn: academicTerm.startsOn })
+              .from(academicTerm)
+              .where(eq(academicTerm.id, c.termId))
+            if (t && t.startsOn < today) effectiveFrom = t.startsOn
+          }
+        }
 
         if (isDefault) await guardDefault(tx, courseId, intakeId)
         const [fs] = await tx
@@ -758,7 +833,7 @@ export function createFeeStructureService(
       const grace = graceOf(input.overdueGraceDays)
       const action = actionOf(input.overdueAction)
       return db.transaction(async (tx) => {
-        const { s } = await lockStructure(tx, input.actor, id)
+        const { c, s } = await lockStructure(tx, input.actor, id)
         const nextType = billingType ?? (s.billingType as FeeBillingType)
         const recurring = nextType === "recurring"
         let nextFrequency: FeeStructureFrequency | null
@@ -791,13 +866,20 @@ export function createFeeStructureService(
         const typeChanged =
           nextType !== s.billingType || nextFrequency !== s.frequency
         if (typeChanged) {
+          if (nextFrequency === "per_term" && !c.termId)
+            throw new ServiceError(
+              "invalid_input",
+              "A per-term fee needs a course that belongs to a term. Choose monthly, or put the course in a term first."
+            )
+          const today = await todayFor(tx, now())
+          // Enrolments billed through this option, and those billed through it as an alternate (a fee exception that has not ended).
           const [r] = await tx
             .select({ n: sql<number>`count(*)::int` })
             .from(enrollment)
             .where(
               and(
-                eq(enrollment.feeStructureId, id),
-                eq(enrollment.status, "active")
+                eq(enrollment.status, "active"),
+                sql`(${enrollment.feeStructureId} = ${id} OR EXISTS (SELECT 1 FROM ${feeException} WHERE ${feeException.enrollmentId} = ${enrollment.id} AND ${feeException.kind} = 'alternate_option' AND ${feeException.alternateFeeStructureId} = ${id} AND (${feeException.effectiveTo} IS NULL OR ${feeException.effectiveTo} > ${today})))`
               )
             )
           if (r!.n > 0)
@@ -899,7 +981,7 @@ export function createFeeStructureService(
       const amount = amountOf(input.amount)
       const from = dayOf(input.effectiveFrom, "The rate's start date")
       return db.transaction(async (tx) => {
-        const { s } = await lockStructure(tx, input.actor, id)
+        const { c, s } = await lockStructure(tx, input.actor, id)
         const grade = await eligibleGrade(tx, s.courseId!, input.gradeLevelId)
         const today = await todayFor(tx, now())
         if (from < today)
@@ -907,6 +989,21 @@ export function createFeeStructureService(
             "invalid_input",
             "A rate cannot start in the past."
           )
+        if (s.billingType === "one_time_package") {
+          const live = await tx
+            .select({
+              name: installmentOption.name,
+              surchargePercent: installmentOption.surchargePercent,
+            })
+            .from(installmentOption)
+            .where(
+              and(
+                eq(installmentOption.feeStructureId, id),
+                eq(installmentOption.isActive, true)
+              )
+            )
+          assertFitsInvoice(amount, live)
+        }
         const same = await tx
           .select()
           .from(feeRate)
@@ -923,6 +1020,22 @@ export function createFeeStructureService(
             "invalid_input",
             "A rate for this grade already starts on or after that date. End or remove it first, or choose a later date."
           )
+        // The first rate for a grade that takes effect now must reach back to the start of the running billing period, as a new option's first rate does.
+        let start = from
+        if (
+          same.length === 0 &&
+          s.billingType === "recurring" &&
+          from === today
+        ) {
+          if (s.frequency === "monthly") start = `${today.slice(0, 7)}-01`
+          else if (c.termId) {
+            const [t] = await tx
+              .select({ startsOn: academicTerm.startsOn })
+              .from(academicTerm)
+              .where(eq(academicTerm.id, c.termId))
+            if (t && t.startsOn < today) start = t.startsOn
+          }
+        }
         const newRateId = randomUUID()
         const covering = same.find(
           (r) =>
@@ -950,7 +1063,7 @@ export function createFeeStructureService(
             feeStructureId: id,
             gradeLevelId: grade,
             amount,
-            effectiveFrom: from,
+            effectiveFrom: start,
             effectiveTo: null,
           })
           .returning()
@@ -963,7 +1076,7 @@ export function createFeeStructureService(
             feeStructureId: id,
             gradeLevelId: grade,
             amount,
-            effectiveFrom: from,
+            effectiveFrom: start,
             effectiveTo: null,
           },
         })
@@ -1004,6 +1117,27 @@ export function createFeeStructureService(
             throw new ServiceError(
               "invalid_input",
               "This rate has not started yet, so it cannot be given an end date. Remove it instead."
+            )
+          // A billing run may bill periods ahead of today (its lead days), so a rate that starts later can already have priced an invoice. Such a
+          // rate stays: the issued invoice would otherwise point at a price that no longer exists.
+          const [used] = await tx
+            .select({ n: sql<number>`count(*)::int` })
+            .from(invoiceItem)
+            .where(
+              and(
+                eq(invoiceItem.feeStructureId, s.id),
+                eq(invoiceItem.kind, "recurring_fee"),
+                sql`${invoiceItem.cancelledAt} IS NULL`,
+                sql`${invoiceItem.periodStart} >= ${r.effectiveFrom}`,
+                r.effectiveTo
+                  ? sql`${invoiceItem.periodStart} < ${r.effectiveTo}`
+                  : undefined
+              )
+            )
+          if (used!.n > 0)
+            throw new ServiceError(
+              "invalid_input",
+              "An invoice has already been issued for a period this rate covers, so it cannot be removed."
             )
           await tx.delete(feeRate).where(eq(feeRate.id, rateId))
           await writeAudit(tx, {
@@ -1050,17 +1184,40 @@ export function createFeeStructureService(
               const was = ((
                 cut.before as { effectiveTo?: string | null } | null
               )?.effectiveTo ?? null) as string | null
+              // Reopened no later than the start of the next rate scheduled for the same grade, so removing a rate from the middle cannot make two
+              // rates overlap. The audit row then names that next rate and keeps the original end, so removing it in turn restores the original.
+              const [next] = await tx
+                .select({ id: feeRate.id, from: feeRate.effectiveFrom })
+                .from(feeRate)
+                .where(
+                  and(
+                    eq(feeRate.feeStructureId, s.id),
+                    r.gradeLevelId
+                      ? eq(feeRate.gradeLevelId, r.gradeLevelId)
+                      : sql`${feeRate.gradeLevelId} IS NULL`,
+                    sql`${feeRate.effectiveFrom} > ${r.effectiveFrom}`
+                  )
+                )
+                .orderBy(asc(feeRate.effectiveFrom))
+                .limit(1)
+              const reopenTo =
+                next && (was === null || was > next.from) ? next.from : was
               await tx
                 .update(feeRate)
-                .set({ effectiveTo: was })
+                .set({ effectiveTo: reopenTo })
                 .where(eq(feeRate.id, prev.id))
               await writeAudit(tx, {
                 actor: input.actor,
                 action: "fee_rate.end",
                 entityType: "fee_rate",
                 entityId: prev.id,
-                before: { effectiveTo: prev.effectiveTo },
-                after: { effectiveTo: was },
+                before: {
+                  effectiveTo: reopenTo !== was ? was : prev.effectiveTo,
+                },
+                after: {
+                  effectiveTo: reopenTo,
+                  ...(reopenTo !== was ? { cutBy: next!.id } : {}),
+                },
               })
             }
           }
@@ -1115,6 +1272,7 @@ export function createFeeStructureService(
             "invalid_input",
             "Installment plans are only for a one-time package."
           )
+        await assertPlanFitsRates(tx, id, plan)
         const [p] = await tx
           .insert(installmentOption)
           .values({ ...plan, feeStructureId: id })
@@ -1174,6 +1332,7 @@ export function createFeeStructureService(
           surchargePercent: input.surchargePercent ?? before.surchargePercent,
         })
         const isActive = input.isActive ?? before.isActive
+        if (isActive) await assertPlanFitsRates(tx, s.id, next)
         const same =
           next.name === before.name &&
           next.installmentCount === before.installmentCount &&

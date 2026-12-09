@@ -205,6 +205,7 @@ export function SelectField<T extends string>({
   disabled,
   placeholder,
   invalid,
+  required,
   onChange,
 }: {
   id: string
@@ -213,6 +214,7 @@ export function SelectField<T extends string>({
   disabled?: boolean
   placeholder?: string
   invalid?: boolean
+  required?: boolean
   onChange: (value: T) => void
 }) {
   return (
@@ -226,6 +228,8 @@ export function SelectField<T extends string>({
         id={id}
         className="w-full"
         aria-invalid={invalid ? true : undefined}
+        aria-required={required ? true : undefined}
+        aria-describedby={invalid ? `${id}-error` : undefined}
       >
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>

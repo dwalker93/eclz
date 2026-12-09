@@ -28,7 +28,7 @@ export function useScheduleSessions(scope: "upcoming" | "past") {
     initialPageParam: null as SessionRow | null,
     queryFn: ({ signal, pageParam }) => {
       const after = pageParam
-        ? `&afterDate=${pageParam.sessionDate}&afterTime=${encodeURIComponent(pageParam.startsAt)}&afterId=${pageParam.id}`
+        ? `&afterDate=${pageParam.sessionDate}&afterTime=${encodeURIComponent(pageParam.startsAtExact)}&afterId=${pageParam.id}&afterDay=${pageParam.asOf}`
         : ""
       return api<{ sessions: SessionRow[] }>(
         `/admin/schedule-slots/sessions?scope=${scope}${after}`,

@@ -70,6 +70,8 @@ const session = (
   sessionDate: "2027-01-01",
   startsAt: "09:00",
   endsAt: "10:00",
+  startsAtExact: "09:00:00",
+  asOf: "2027-01-01",
   topic,
   deliveryMode: "physical",
   status: "scheduled",
@@ -149,8 +151,21 @@ describe("filterSessions", () => {
         (s) => s.id
       )
     ).toEqual(["a"])
+  })
+  test("branch and course are read from the session, so a course without a weekly slot is still found", () => {
+    const branchName = slots.find((x) => x.branch.id === "b2")!.branch.name
+    const mixed = [
+      { ...session("a", "c-1"), branchName: "Elsewhere" },
+      { ...session("b", "c-no-slot"), branchName },
+      { ...session("c", "c-2"), branchName },
+    ]
     expect(
-      filterSessions(sessions, slots, { ...NO_FILTERS, branch: "b2" }).map(
+      filterSessions(mixed, slots, { ...NO_FILTERS, branch: "b2" }).map(
+        (s) => s.id
+      )
+    ).toEqual(["b", "c"])
+    expect(
+      filterSessions(mixed, slots, { ...NO_FILTERS, course: "c-no-slot" }).map(
         (s) => s.id
       )
     ).toEqual(["b"])
@@ -209,15 +224,15 @@ describe("sessionLinkLabel", () => {
     ).toBe("Online · link withdrawn")
     expect(
       sessionLinkLabel({ ...base, meetingProvider: "zoom" }, "Online")
-    ).toBe("Online · Zoom link ready")
+    ).toBe("Online · Zoom meeting")
     expect(
       sessionLinkLabel({ ...base, meetingProvider: "teams" }, "Online")
-    ).toBe("Online · Teams link ready")
+    ).toBe("Online · Teams meeting")
     expect(
       sessionLinkLabel({ ...base, meetingProvider: "other" }, "Online")
-    ).toBe("Online · meeting link ready")
+    ).toBe("Online · online meeting")
     expect(sessionLinkLabel(base, "Physical")).toBe(
-      "Physical · no meeting link"
+      "Physical · no meeting provider"
     )
   })
 })
