@@ -60,8 +60,11 @@ export type ScheduleSlotRecord = {
 /** Where the next page of sessions starts: the last row of the previous page. */
 export type SessionCursor = {
   sessionDate: string
+  /** The start time exactly as stored ("09:00:00", with any fraction). Two sessions that differ only below the minute still sort apart. */
   startsAt: string
   id: string
+  /** The organization day the first page was cut at. Later pages keep it, so a day change mid-paging cannot move rows across the split. */
+  asOf?: string
 }
 
 export type ScheduleSessionRecord = {
@@ -72,6 +75,10 @@ export type ScheduleSessionRecord = {
   sessionDate: string
   startsAt: string
   endsAt: string
+  /** The stored start time, for the page marker; `startsAt` is the display time. */
+  startsAtExact: string
+  /** The organization day this page was cut at; the page marker carries it. */
+  asOf: string
   topic: string | null
   deliveryMode: string
   status: string
@@ -89,6 +96,9 @@ function minutesOf(raw: unknown): number | undefined {
     typeof raw === "string" ? /^([01]\d|2[0-3]):([0-5]\d)$/.exec(raw) : null
   return m ? Number(m[1]) * 60 + Number(m[2]) : undefined
 }
+
+/** A stored time as the page marker may carry it: "HH:MM", or "HH:MM:SS" with an optional fraction. */
+const EXACT_TIME = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,6})?)?$/
 
 /** A stored time ("09:00:00") as "09:00". */
 const hhmm = (t: string) => t.slice(0, 5)
@@ -142,17 +152,22 @@ export async function visibleIds(
 
 /**
  * Serializes slot writes that share a branch and room, or a teacher, so the clash checks that follow see every committed booking. The course row
- * lock alone cannot do this for two different courses. Keys are taken in one fixed order, so two writers cannot wait on each other.
+ * lock alone cannot do this for two different courses. All the rooms and teachers of one write are locked together, in one sorted order, so two
+ * writers cannot wait on each other: a class setup passes every room of its grades at once, before it checks any slot.
  */
 export async function lockSlotResources(
   tx: Tx,
   branchId: string,
-  room: string | null,
+  rooms: (string | null)[],
   lecturerIds: string[]
 ) {
   const keys = [
-    ...(room ? [`slot-room:${branchId}:${room.toLowerCase()}`] : []),
-    ...lecturerIds.map((id) => `slot-teacher:${id}`),
+    ...new Set([
+      ...rooms.flatMap((room) =>
+        room ? [`slot-room:${branchId}:${room.toLowerCase()}`] : []
+      ),
+      ...lecturerIds.map((id) => `slot-teacher:${id}`),
+    ]),
   ].sort()
   for (const key of keys)
     await tx.execute(
@@ -182,7 +197,7 @@ export async function assertSlotFree(
   await lockSlotResources(
     tx,
     c.branchId,
-    cand.room,
+    [cand.room],
     teachers.map((t) => t.id)
   )
   const others = [c.id, ...ignoreCourseIds]
@@ -485,20 +500,23 @@ export function createScheduleSlotService(
         throw new ServiceError("invalid_input", "Choose upcoming or past.")
       const scope = await visibleIds(db, input.actor)
       if (scope !== "all" && scope.length === 0) return []
-      const today = await todayFor(db, now())
       const upcoming = input.scope === "upcoming"
       // The next page continues after the last row of the previous one, in the same order (date, time, id; the id runs the same way as the date).
       const after = input.after ?? null
       if (
         after &&
         (!isCalendarDay(after.sessionDate) ||
-          minutesOf(after.startsAt) === undefined ||
-          !UUID.test(canonicalUuid(after.id)))
+          typeof after.startsAt !== "string" ||
+          !EXACT_TIME.test(after.startsAt) ||
+          !UUID.test(canonicalUuid(after.id)) ||
+          (after.asOf !== undefined && !isCalendarDay(after.asOf)))
       )
         throw new ServiceError(
           "invalid_input",
           "That page marker is not valid."
         )
+      // The day the first page was cut at stays the split for every later page.
+      const today = after?.asOf ?? (await todayFor(db, now()))
       const afterWhere = after
         ? upcoming
           ? sql`(${classSession.sessionDate}, ${classSession.startsAt}, ${classSession.id}) > (${after.sessionDate}, ${after.startsAt}, ${canonicalUuid(after.id)})`
@@ -546,6 +564,8 @@ export function createScheduleSlotService(
         .limit(SESSIONS_MAX)
       return rows.map((r) => ({
         ...r,
+        startsAtExact: r.startsAt,
+        asOf: today,
         startsAt: hhmm(r.startsAt),
         endsAt: hhmm(r.endsAt),
       }))
@@ -646,13 +666,24 @@ export function createScheduleSlotService(
         const after = snapshot(next)
         if (JSON.stringify(before) === JSON.stringify(after))
           return (await records(tx, "all", s.id))[0]!
-        await assertSlotFree(
-          tx,
-          input.actor,
-          c,
-          { weekday: next.weekday, from: t.from, to: t.to, room: next.room },
-          s.id
-        )
+        // Clashes are judged on when and where the class meets. An edit that leaves the day, the times and the room as they were (the intake, say) is not
+        // judged again, so classes that were set up to share a room and a teacher can still be edited. The same rule holds for a class setup, which allows
+        // its own grades to share them.
+        const room = (r: string | null) =>
+          (r ?? "").replace(/\s+/g, " ").trim().toLowerCase()
+        const sameTiming =
+          after.weekday === before.weekday &&
+          after.startsAt === before.startsAt &&
+          after.endsAt === before.endsAt &&
+          room(next.room) === room(s.room)
+        if (!sameTiming)
+          await assertSlotFree(
+            tx,
+            input.actor,
+            c,
+            { weekday: next.weekday, from: t.from, to: t.to, room: next.room },
+            s.id
+          )
         await tx.update(scheduleSlot).set(next).where(eq(scheduleSlot.id, s.id))
         await writeAudit(tx, {
           actor: input.actor,

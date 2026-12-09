@@ -298,6 +298,8 @@ function EditRow({
   onCancel: () => void
   onSave: (change: GuardianEditChange, phone: string | null) => Promise<void>
 }) {
+  // The guardian as it was when editing opened: a refresh of `g` meanwhile must not turn untouched fields into changes.
+  const [base] = useState(g)
   const [f, setF] = useState({
     fullName: g.fullName,
     address: g.address ?? "",
@@ -312,10 +314,10 @@ function EditRow({
         className="flex flex-col gap-3 rounded-lg border p-3"
         onSubmit={(e) => {
           e.preventDefault()
-          const r = parseGuardianEdit(f, g)
+          const r = parseGuardianEdit(f, base)
           const errs: Record<string, string> = r.ok ? {} : { ...r.errors }
           let phone: string | null = null
-          if (f.phone.trim() !== (g.phone ?? "")) {
+          if (f.phone.trim() !== (base.phone ?? "")) {
             const p = parsePhone(f.phone)
             if (p.ok) phone = p.phone
             else errs.phone = p.error

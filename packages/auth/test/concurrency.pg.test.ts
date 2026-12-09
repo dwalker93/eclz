@@ -305,6 +305,33 @@ describe.skipIf(!url)("user-row locks and login races (real PostgreSQL)", () => 
     }
   });
 
+  test("an identifier that lands on another user after the lookup (an email moved meanwhile): that user's session is ended and the first account does not count as signed in", async () => {
+    // The sign-in finds account A by its email, but before Better Auth looks the email up again, A's email moves away and user B takes it. B has the same
+    // password, so the password check passes and the session is B's. The credential of A is unchanged, so only the session's owner gives it away.
+    const a = await newUser();
+    const b = await newUser();
+    const find = ctx.internalAdapter.findUserByEmail.bind(ctx.internalAdapter);
+    let moved = false;
+    const spy = spyOn(ctx.internalAdapter, "findUserByEmail").mockImplementation(async (...args: Parameters<typeof find>) => {
+      if (!moved) {
+        moved = true;
+        await sql`UPDATE "user" SET email = ${`moved-${a.id}@example.com`} WHERE id = ${a.id}`;
+        await sql`UPDATE "user" SET email = ${a.email} WHERE id = ${b.id}`;
+      }
+      return find(...args);
+    });
+    try {
+      const running = track(auth.signIn({ identifier: a.email, password: GOOD }));
+      for (let i = 0; i < 100 && !running.done; i++) await sleep(50);
+      expect(moved).toBe(true);
+      failedWith(running, "invalid_credentials");
+      expect(await sessionsOf(b.id)).toBe(0);
+      expect(await sessionsOf(a.id)).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test("a temporary password issued while a sign-in is between the password check and the session: only the new password ends up with a session", async () => {
     for (let round = 0; round < 4; round++) {
       const u = await newUser();

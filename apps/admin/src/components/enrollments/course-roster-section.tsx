@@ -7,6 +7,9 @@ import { Skeleton } from "@workspace/ui/components/skeleton"
 import { statusLabel } from "@/hooks/enrollments/enrollment-view"
 import { useCourseEnrollments } from "@/hooks/enrollments/use-enrollments"
 
+/** The most rows the server returns for one course. */
+const ROSTER_LIMIT = 500
+
 /** Who is enrolled in a course, read only: enrolling and dropping happen on the student. At most 500 rows, active ones first. */
 export function CourseRosterSection({ courseId }: { courseId: string }) {
   const query = useCourseEnrollments(courseId)
@@ -19,7 +22,9 @@ export function CourseRosterSection({ courseId }: { courseId: string }) {
         <h3 className="text-sm font-semibold">Enrolled students</h3>
         {query.data ? (
           <span className="text-xs text-muted-foreground">
-            {active} active · {rows.length} in all
+            {rows.length >= ROSTER_LIMIT
+              ? `${active} active among the first ${ROSTER_LIMIT} shown`
+              : `${active} active · ${rows.length} in all`}
           </span>
         ) : null}
       </div>

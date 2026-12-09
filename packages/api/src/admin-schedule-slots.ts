@@ -26,19 +26,26 @@ export function addScheduleSlotRoutes(
     const scope = z
       .enum(["upcoming", "past"])
       .parse(c.req.query("scope") ?? "upcoming")
-    const after = z
-      .object({ sessionDate: z.string(), startsAt: z.string(), id: z.string() })
-      .strict()
-      .nullable()
-      .parse(
-        c.req.query("afterId")
-          ? {
-              sessionDate: c.req.query("afterDate"),
-              startsAt: c.req.query("afterTime"),
-              id: c.req.query("afterId"),
-            }
-          : null
-      )
+    // The page marker is absent only when none of its parts is sent. If any part is present (even an empty one) all three must be, and valid: a half
+    // marker is an error, never a silent fall back to the first page.
+    const parts = {
+      sessionDate: c.req.query("afterDate"),
+      startsAt: c.req.query("afterTime"),
+      id: c.req.query("afterId"),
+      asOf: c.req.query("afterDay"),
+    }
+    const sent = Object.values(parts).some((v) => v !== undefined)
+    const after = sent
+      ? z
+          .object({
+            sessionDate: z.string().min(1),
+            startsAt: z.string().min(1),
+            id: z.string().min(1),
+            asOf: z.string().min(1).optional(),
+          })
+          .strict()
+          .parse(parts)
+      : null
     return c.json({
       sessions: await scheduleSlots.sessions({ actor: actor(c), scope, after }),
     })

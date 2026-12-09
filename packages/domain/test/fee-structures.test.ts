@@ -317,7 +317,7 @@ describe("creating", () => {
     )
     await fails("invalid_input", () =>
       fees.create(
-        pkg(courseA, { installmentOptions: [plan, { ...plan, name: " p " }] })
+        pkg(courseA, { installmentOptions: [plan, { ...plan, name: " P " }] })
       )
     )
   })
@@ -574,11 +574,11 @@ describe("updating", () => {
       actor: root,
       feeStructureId: s.id,
       billingType: "recurring",
-      frequency: "per_term",
+      frequency: "monthly",
     })
     eq(
       [back.billingType, back.frequency, back.accessDurationMonths],
-      ["recurring", "per_term", null]
+      ["recurring", "monthly", null]
     )
   })
 
@@ -1158,5 +1158,180 @@ describe("scope and permission", () => {
       ),
       false
     )
+  })
+})
+
+describe("review findings (second round)", () => {
+  const mid = createFeeStructureService(db, {
+    now: () => new Date("2027-03-15T06:00:00Z"),
+  })
+  const rates = async (sid: string) =>
+    (await q(
+      `SELECT grade_level_id, effective_from::text AS f, effective_to::text AS t, id FROM fee_rate WHERE fee_structure_id = $1 ORDER BY effective_from`,
+      [sid]
+    )) as { f: string; t: string | null; id: string }[]
+  const termOf = (courseId: string, startsOn: string) =>
+    id(
+      `INSERT INTO academic_term (name, starts_on, ends_on) VALUES ($1, $2, '2027-06-30')`,
+      [`T${Math.random().toString(36).slice(2)}`, startsOn]
+    ).then(async (t) => {
+      await q(`UPDATE course SET term_id = $1 WHERE id = $2`, [t, courseId])
+      return t
+    })
+
+  test("a per-term fee needs a course with a term, when created and when switched to", async () => {
+    const c = await mk(bA)
+    await fails("invalid_input", () =>
+      fees.create(monthly(c, { frequency: "per_term" }))
+    )
+    const m = await fees.create(monthly(c))
+    await fails("invalid_input", () =>
+      fees.update({ actor: root, feeStructureId: m.id, frequency: "per_term" })
+    )
+    await termOf(c, "2027-02-01")
+    const t = await fees.create(
+      monthly(c, { frequency: "per_term", name: "T" })
+    )
+    eq(t.frequency, "per_term")
+  })
+
+  test("a rate that takes effect now reaches back to the start of the running period", async () => {
+    const c = await mk(bA)
+    const m = await mid.create(monthly(c))
+    eq((await rates(m.id))[0]!.f, "2027-03-01")
+    const later = await mid.create(
+      monthly(c, {
+        name: "Later",
+        rate: { amount: "1", effectiveFrom: "2027-04-01" },
+      })
+    )
+    eq((await rates(later.id))[0]!.f, "2027-04-01")
+    await termOf(c, "2027-02-01")
+    const t = await mid.create(
+      monthly(c, { name: "Term", frequency: "per_term" })
+    )
+    eq((await rates(t.id))[0]!.f, "2027-02-01")
+  })
+
+  test("removing a rate from the middle reopens the earlier one only up to the next scheduled rate", async () => {
+    const c = await mk(bA)
+    const s = await fees.create(monthly(c))
+    const b = await fees.addRate({
+      actor: root,
+      feeStructureId: s.id,
+      amount: "2000",
+      effectiveFrom: "2027-04-01",
+    })
+    const bId = b.rates.find((r) => r.effectiveFrom === "2027-04-01")!.id
+    const d = await fees.addRate({
+      actor: root,
+      feeStructureId: s.id,
+      amount: "2500",
+      effectiveFrom: "2027-05-01",
+    })
+    const dId = d.rates.find((r) => r.effectiveFrom === "2027-05-01")!.id
+    await fees.endRate({ actor: root, rateId: bId })
+    let r = await rates(s.id)
+    eq(
+      r.map((x) => [x.f, x.t]),
+      [
+        ["2027-03-01", "2027-05-01"],
+        ["2027-05-01", null],
+      ]
+    )
+    await fees.endRate({ actor: root, rateId: dId })
+    r = await rates(s.id)
+    eq(
+      r.map((x) => [x.f, x.t]),
+      [["2027-03-01", null]]
+    )
+  })
+
+  test("installment names are compared exactly, and a price with a surcharge must fit an invoice", async () => {
+    const c = await mk(bA)
+    const base = {
+      name: "Plan",
+      installmentCount: 2,
+      downPaymentPercent: "50",
+      intervalDays: 30,
+    }
+    // Same name apart from case: the database allows both, so the batch check does too.
+    const ok = await fees.create(
+      pkg(c, {
+        installmentOptions: [
+          { ...base, surchargePercent: "0" },
+          { ...base, name: "plan", surchargePercent: "0" },
+        ],
+      })
+    )
+    eq(ok.installmentOptions.length, 2)
+    const c2 = await mk(bA)
+    await fails("invalid_input", () =>
+      fees.create(
+        pkg(c2, {
+          rate: { amount: "9000000000" },
+          installmentOptions: [{ ...base, surchargePercent: "20" }],
+        })
+      )
+    )
+    const free = await fees.create(pkg(c2, { rate: { amount: "9000000000" } }))
+    await fails("invalid_input", () =>
+      fees.addInstallmentOption({
+        actor: root,
+        feeStructureId: free.id,
+        ...base,
+        surchargePercent: "20",
+      })
+    )
+    await fees.addInstallmentOption({
+      actor: root,
+      feeStructureId: free.id,
+      ...base,
+      surchargePercent: "5",
+    })
+  })
+
+  test("an enrolment billed through an alternate option blocks a billing change of that option", async () => {
+    const c = await mk(bA)
+    const main = await fees.create(monthly(c))
+    const alt = await fees.create(monthly(c, { name: "Alt", isDefault: false }))
+    const sid = await id(
+      `INSERT INTO student (student_no, full_name, date_of_birth, status) VALUES ($1, 'S', '2010-01-01', 'active')`,
+      [`FS-${Math.random().toString(36).slice(2)}`]
+    )
+    const enr = await id(
+      `INSERT INTO enrollment (course_id, student_id, fee_structure_id, status) VALUES ($1, $2, $3, 'active')`,
+      [c, sid, main.id]
+    )
+    await fees.update({
+      actor: root,
+      feeStructureId: alt.id,
+      billingType: "one_time_package",
+      accessDurationMonths: 3,
+    })
+    await fees.update({
+      actor: root,
+      feeStructureId: alt.id,
+      billingType: "recurring",
+      frequency: "monthly",
+    })
+    await q(
+      `INSERT INTO fee_exception (enrollment_id, course_id, kind, alternate_fee_structure_id, effective_from, reason, created_by) VALUES ($1, $2, 'alternate_option', $3, '2027-01-01', 'r', $4)`,
+      [enr, c, alt.id, root]
+    )
+    await fails("invalid_input", () =>
+      fees.update({
+        actor: root,
+        feeStructureId: alt.id,
+        billingType: "one_time_package",
+        accessDurationMonths: 3,
+      })
+    )
+    const renamed = await fees.update({
+      actor: root,
+      feeStructureId: alt.id,
+      name: "Alt renamed",
+    })
+    eq(renamed.name, "Alt renamed")
   })
 })

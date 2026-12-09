@@ -136,6 +136,9 @@ function Form({
     try {
       const r = await register.mutateAsync(parsed.input)
       const known = r.guardians.filter((g) => !g.created).length
+      // Free the dialog before handing over, so it is usable when it is opened again.
+      submitting.current = false
+      setSaving(false)
       onCreated(
         r.student.id,
         known > 0

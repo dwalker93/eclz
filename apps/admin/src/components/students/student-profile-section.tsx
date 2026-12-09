@@ -87,6 +87,8 @@ function EditForm({
 }) {
   const update = useUpdateStudent(student.id)
   const submitting = useRef(false)
+  // The record as it was when editing opened: a refresh of `student` meanwhile must not turn untouched fields into changes.
+  const [base] = useState(student)
   const [form, setForm] = useState<ProfileFormState>(() =>
     profileFormFrom(student)
   )
@@ -99,7 +101,7 @@ function EditForm({
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (submitting.current) return
-    const parsed = parseProfileEdit(form, student, todayColombo())
+    const parsed = parseProfileEdit(form, base, todayColombo())
     if (!parsed.ok) return setErrors(parsed.errors)
     setErrors({})
     if (Object.keys(parsed.input).length === 0) return onDone()

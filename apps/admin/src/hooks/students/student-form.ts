@@ -145,7 +145,7 @@ export function parseRegisterForm(
     else if (phone.length < 5 || phone.length > 30)
       e.phone = "Enter a valid phone number."
     else {
-      const digits = phone.replace(/\D/g, "")
+      const digits = phoneKey(phone)
       if (phones.has(digits))
         e.phone = "This number is already on another guardian."
       phones.add(digits)
@@ -359,6 +359,18 @@ export function parseGuardianEdit(
       : {}),
   }
   return { ok: true, change }
+}
+
+/**
+ * The number as the server compares it (Sri Lankan numbers: 0771234567, 771234567 and +94 77 123 4567 are one number). Anything the server's rules do not
+ * recognise falls back to its digits, and the server decides whether it is valid.
+ */
+export function phoneKey(raw: string): string {
+  const digits = raw.replace(/\D/g, "")
+  if (/^94\d{9}$/.test(digits)) return digits
+  if (/^0\d{9}$/.test(digits)) return `94${digits.slice(1)}`
+  if (/^\d{9}$/.test(digits)) return `94${digits}`
+  return digits
 }
 
 /** A guardian phone number change: five to 30 characters; the server checks that it is a Sri Lankan number. */

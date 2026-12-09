@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { courseKeys } from "@/hooks/courses/keys"
 import { feeStructureKeys } from "@/hooks/fee-structures/keys"
 import { intakeKeys } from "@/hooks/intakes/keys"
+import { studentKeys } from "@/hooks/students/keys"
 import { api } from "@/lib/api-client"
 import { enrollmentKeys } from "./keys"
 import type { EnrollInput, EnrollResult } from "./types"
@@ -21,11 +22,18 @@ function useRefreshAfterChange() {
 
 /** `POST /admin/enrollments`: enrols a student. A one-time package also makes its invoice in the same step; a missing rate refuses the whole enrolment. */
 export function useEnroll() {
+  const queryClient = useQueryClient()
   const refresh = useRefreshAfterChange()
   return useMutation({
     mutationFn: (input: EnrollInput) =>
       api<EnrollResult>("/admin/enrollments", { method: "POST", body: input }),
-    onSuccess: refresh,
+    onSuccess: (_result, input) =>
+      Promise.all([
+        refresh(),
+        queryClient.invalidateQueries({
+          queryKey: studentKeys.detail(input.studentId),
+        }),
+      ]),
   })
 }
 

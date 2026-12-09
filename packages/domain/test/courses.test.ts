@@ -1044,7 +1044,7 @@ describe("class setup", () => {
           r.effective_from,
           r.effective_to,
         ]),
-        [[null, c.fee.amount, "2027-01-01", null]]
+        [[null, c.fee.amount, "2027-03-01", null]]
       )
       const slots = await q(
         `SELECT weekday, starts_at, ends_at, room, intake_id FROM schedule_slot WHERE course_id = $1`,
@@ -1551,6 +1551,62 @@ describe("class setup", () => {
       ).map((r) => r.amount),
       ["3000.00"]
     )
+  })
+
+  test("a monthly class set up mid-month is billed for that whole month: its rate starts on the first of the month", async () => {
+    const midClock = new Date("2027-03-15T06:00:00Z")
+    const mid = createCourseService(db, { now: () => midClock })
+    const made = await mid.createClasses(
+      setup({
+        status: "active",
+        frequency: "monthly",
+        grades: [{ gradeLevelId: g1.id, amount: "1200" }],
+      })
+    )
+    const c = made.classes[0]!
+    eq(c.fee.effectiveFrom, "2027-03-01")
+    const sid = await id(
+      `INSERT INTO student (student_no, full_name, date_of_birth, status) VALUES ($1, 'Mid Month', '2015-01-01', 'active')`,
+      [`MM-${Math.random().toString(36).slice(2)}`]
+    )
+    await q(
+      `INSERT INTO student_level (student_id, grade_level_id, from_date) VALUES ($1, $2, '2027-01-01')`,
+      [sid, g1.id]
+    )
+    const e = await createEnrollmentService(db, {
+      now: () => midClock,
+    }).enrollStudent({ courseId: c.course.id, studentId: sid })
+    const report = await createInvoicingService(db, {
+      now: () => midClock,
+    }).generateRecurringInvoices({ enrollmentIds: [e.enrollment.id] })
+    eq(report.failures, [])
+    eq(report.invoicesCreated.length, 1)
+    eq(
+      (
+        await q(
+          `SELECT amount, period_start::text AS p FROM invoice_item WHERE invoice_id = $1 AND kind = 'recurring_fee'`,
+          [report.invoicesCreated[0]!.invoiceId]
+        )
+      ).map((r) => [r.amount, r.p]),
+      [["1200.00", "2027-03-01"]]
+    )
+  })
+
+  test("generated names fit the limit even when the branch and term names are long", async () => {
+    const [{ id: tid }] = (await q(
+      `INSERT INTO academic_term (name, starts_on, ends_on) VALUES ($1, '2028-01-01', '2028-12-31') RETURNING id`,
+      ["T".repeat(120)]
+    )) as [{ id: string }]
+    const made = await programs.createClasses(
+      setup({
+        termId: tid,
+        frequency: "per_term",
+        grades: [{ gradeLevelId: g1.id, amount: "10" }],
+      })
+    )
+    eq(made.group.name.length <= 120, true)
+    eq(made.classes[0]!.course.name.length <= 120, true)
+    eq(made.classes[0]!.fee.name.length <= 120, true)
   })
 
   test("generated names fit the limit however long the subject name is", async () => {

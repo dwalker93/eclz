@@ -136,7 +136,10 @@ function DropForm({
               setError(undefined)
             }}
             disabled={saving}
+            required
+            aria-required="true"
             aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "drop-reason-error" : undefined}
           />
         </Field>
         <ServerError message={serverError} />

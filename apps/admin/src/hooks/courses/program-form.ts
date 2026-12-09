@@ -80,10 +80,12 @@ export function parseAmount(v: string): string | undefined {
   if (!/^(\d+|\d{1,3}([,\s]\d{3})+)(\.\d{1,2})?$/.test(v.trim()))
     return undefined
   const t = v.trim().replace(/[,\s]/g, "")
-  if (!/^\d{1,10}(\.\d{1,2})?$/.test(t)) return undefined
   if (!/[1-9]/.test(t)) return undefined
-  const [whole, frac = ""] = t.split(".")
-  return `${whole!.replace(/^0+(?=\d)/, "")}.${frac.padEnd(2, "0")}`
+  const [rawWhole = "", frac = ""] = t.split(".")
+  // The limit applies to the number itself, so leading zeros ("0000000001.50") do not count against it.
+  const whole = rawWhole.replace(/^0+(?=\d)/, "")
+  if (whole.length > 10) return undefined
+  return `${whole}.${frac.padEnd(2, "0")}`
 }
 
 /**

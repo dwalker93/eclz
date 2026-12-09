@@ -656,8 +656,9 @@ describe("deleting and sessions", () => {
       scope: "upcoming",
       after: {
         sessionDate: first.sessionDate,
-        startsAt: first.startsAt,
+        startsAt: first.startsAtExact,
         id: first.id,
+        asOf: first.asOf,
       },
     })
     eq(
@@ -668,24 +669,75 @@ describe("deleting and sessions", () => {
       rest.some((x) => x.id === first.id),
       false
     )
+    // Past sessions, newest first. Several are seeded, so the continuation has rows to return and a reversed or empty page would show.
+    const old = await mk(bA)
+    const olds: string[] = []
+    for (const d of ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"]) {
+      olds.push(
+        await id(
+          `INSERT INTO class_session (course_id, session_date, starts_at, ends_at, status) VALUES ($1, $2, '09:00', '10:00', 'held')`,
+          [old, d]
+        )
+      )
+    }
     const past = (await slots.sessions({ actor: root, scope: "past" })).filter(
-      (x) => x.sessionDate >= "2027-01-01"
+      (x) => olds.includes(x.id)
     )
-    if (past.length > 1) {
-      const nextPast = await slots.sessions({
+    eq(
+      past.map((x) => x.sessionDate),
+      ["2026-11-04", "2026-11-03", "2026-11-02", "2026-11-01"]
+    )
+    const nextPast = await slots.sessions({
+      actor: root,
+      scope: "past",
+      after: {
+        sessionDate: past[1]!.sessionDate,
+        startsAt: past[1]!.startsAtExact,
+        id: past[1]!.id,
+        asOf: past[1]!.asOf,
+      },
+    })
+    eq(
+      nextPast.filter((x) => olds.includes(x.id)).map((x) => x.id),
+      [past[2]!.id, past[3]!.id]
+    )
+    // The marker carries the day the first page was cut at. A later page splits past from upcoming at that day, not at whatever day it is by then:
+    // cut at 2026-11-02, the sessions of 2026-11-03 and 2026-11-04 are still upcoming, so the "upcoming" page after the marker has them.
+    const held = await slots.sessions({
+      actor: root,
+      scope: "upcoming",
+      after: {
+        sessionDate: "2026-11-02",
+        startsAt: "09:00:00",
+        id: past[2]!.id,
+        asOf: "2026-11-02",
+      },
+    })
+    eq(
+      held.filter((x) => olds.includes(x.id)).map((x) => x.sessionDate),
+      ["2026-11-03", "2026-11-04"]
+    )
+    // The marker keeps the day of the first page, and its time is the stored one (seconds included).
+    eq(past[0]!.startsAtExact, "09:00:00")
+    await fails("invalid_input", () =>
+      slots.sessions({
+        actor: root,
+        scope: "past",
+        after: { sessionDate: "2026-11-02", startsAt: "9am", id: past[1]!.id },
+      })
+    )
+    await fails("invalid_input", () =>
+      slots.sessions({
         actor: root,
         scope: "past",
         after: {
-          sessionDate: past[0]!.sessionDate,
-          startsAt: past[0]!.startsAt,
-          id: past[0]!.id,
+          sessionDate: "2026-11-02",
+          startsAt: "09:00:00",
+          id: past[1]!.id,
+          asOf: "soon",
         },
       })
-      eq(
-        nextPast.some((x) => x.id === past[0]!.id),
-        false
-      )
-    }
+    )
     await fails("invalid_input", () =>
       slots.sessions({
         actor: root,
@@ -701,6 +753,9 @@ describe("deleting and sessions", () => {
     const theirs = await mk(bB)
     await teach(mine, t)
     await teach(theirs, t)
+    await q(`UPDATE course SET name = 'Hidden Secret Class' WHERE id = $1`, [
+      theirs,
+    ])
     await add(theirs, {
       weekday: 4,
       startsAt: "14:00",
@@ -722,9 +777,36 @@ describe("deleting and sessions", () => {
       )
     eq(err instanceof ServiceError && err.code, "slot_clash")
     eq(
-      /Shared Teacher/.test(err!.message) && !/14:00|15:00/.test(err!.message),
+      /Shared Teacher/.test(err!.message) &&
+        !/14:00|15:00/.test(err!.message) &&
+        !/Hidden Secret Class/.test(err!.message),
       true,
       err!.message
+    )
+  })
+
+  test("an edit that leaves the day, times and room as they were is not judged again, so grades that were set up to share them stay editable", async () => {
+    const a = await mk(bA)
+    const b = await mk(bA)
+    await q(
+      `INSERT INTO schedule_slot (course_id, weekday, starts_at, ends_at, room) VALUES ($1, 6, '10:00', '11:00', 'Hall One')`,
+      [a]
+    )
+    const [{ id: sb }] = (await q(
+      `INSERT INTO schedule_slot (course_id, weekday, starts_at, ends_at, room) VALUES ($1, 6, '10:00', '11:00', 'Hall  One') RETURNING id`,
+      [b]
+    )) as [{ id: string }]
+    // Only the spelling of the room changes: same day, times and room as far as a clash is concerned.
+    const r = await slots.update({ actor: root, slotId: sb, room: "Hall One" })
+    eq(r.room, "Hall One")
+    // A real change of time into the sibling's time is still a clash.
+    await fails("slot_clash", () =>
+      slots.update({
+        actor: root,
+        slotId: sb,
+        startsAt: "10:30",
+        endsAt: "11:30",
+      })
     )
   })
 

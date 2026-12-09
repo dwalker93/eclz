@@ -10,6 +10,7 @@ import {
   parseRegisterForm,
   profileFormFrom,
   type RegisterFormState,
+  phoneKey,
 } from "./student-form"
 import type { StudentDetail } from "./types"
 
@@ -225,5 +226,14 @@ describe("guardian forms", () => {
       phone: "0771234567",
     })
     expect(parsePhone("12").ok).toBe(false)
+  })
+})
+
+describe("phoneKey", () => {
+  test("equivalent Sri Lankan formats are one number, different numbers stay different", () => {
+    const k = phoneKey("0771234567")
+    expect(phoneKey("+94 77 123 4567")).toBe(k)
+    expect(phoneKey("771234567")).toBe(k)
+    expect(phoneKey("0771234568")).not.toBe(k)
   })
 })

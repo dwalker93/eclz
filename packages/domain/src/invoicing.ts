@@ -41,6 +41,9 @@ export interface DraftItem {
   feeExceptionId?: string
   /** Content items point at the purchase they bill (D13). */
   contentPurchaseId?: string
+  /** Recurring fees: the billing cycle and term the period was planned from. The insert checks them against the rows as they are then. */
+  cycle?: "monthly" | "per_term"
+  termId?: string | null
 }
 
 /**
@@ -94,6 +97,7 @@ export async function insertInvoice(
         gradeLevelId: it.gradeLevelId ?? null,
         periodStart: it.periodStart ?? null,
         periodEnd: it.periodEnd ?? null,
+        billingCycle: it.kind === "recurring_fee" ? (it.cycle ?? null) : null,
         appliesToItemId:
           it.appliesToIndex === undefined ? null : ids[it.appliesToIndex]!,
         feeExceptionId: it.feeExceptionId ?? null,
@@ -103,16 +107,14 @@ export async function insertInvoice(
     ids.push(row!.id)
   }
   if (o.installments?.length) {
-    await tx
-      .insert(invoiceInstallment)
-      .values(
-        o.installments.map((i) => ({
-          invoiceId: inv!.id,
-          seq: i.seq,
-          dueDate: i.dueDate,
-          amount: fromCents(i.cents),
-        }))
-      )
+    await tx.insert(invoiceInstallment).values(
+      o.installments.map((i) => ({
+        invoiceId: inv!.id,
+        seq: i.seq,
+        dueDate: i.dueDate,
+        amount: fromCents(i.cents),
+      }))
+    )
   }
   return { invoice: inv!, itemIds: ids }
 }
@@ -195,7 +197,11 @@ type DraftGroup = {
 
 export function createInvoicingService(
   db: Db,
-  opts: { now?: () => Date } = {}
+  opts: {
+    now?: () => Date
+    /** A test seam: runs between planning and inserting, where a rival write can land in production. */
+    afterPlan?: () => Promise<void>
+  } = {}
 ) {
   const now = () => (opts.now ?? (() => new Date()))()
 
@@ -272,13 +278,13 @@ export function createInvoicingService(
               })
               continue
             }
-            // The term is read here to plan. Its dates can still change before the invoice is inserted (`terms.update` refuses date changes only once a per-term item
-            // exists), so the insert transaction locks the term FOR SHARE again and drops a period whose start no longer matches (see below).
+            // The term is read here to plan, without a lock: its dates can still change before the invoice is inserted, so the insert transaction locks
+            // the term FOR SHARE and drops a period whose bounds no longer match (see below). Not locking here also keeps this transaction out of the way of a
+            // current-term swap, which locks terms in id order.
             const [term] = await tx
               .select()
               .from(academicTerm)
               .where(eq(academicTerm.id, c.termId))
-              .for("share")
             periods = term
               ? [{ start: term.startsOn, end: addDays(term.endsOn, 1) }]
               : []
@@ -374,6 +380,9 @@ export function createInvoicingService(
               gradeLevelId: gradeId,
               periodStart: period.start,
               periodEnd: period.end,
+              cycle:
+                structure.frequency === "per_term" ? "per_term" : "monthly",
+              termId: c.termId,
             })
             // D19: a discount is its own negative line, linked to the fee line and the exception.
             const disc = await activeException(
@@ -406,6 +415,7 @@ export function createInvoicingService(
         return { today, groups }
       })
 
+      await opts.afterPlan?.()
       const invoicesCreated: GenerationReport["invoicesCreated"] = []
       for (const grp of groups.values()) {
         let items = grp.items
@@ -444,33 +454,34 @@ export function createInvoicingService(
                     fee.periodStart! >= e.accessEndsOn)
                 )
               })
-              // A per-term fee is billed for the term's first day. The term's dates may have changed since the plan was made (they can until a per-term
-              // item exists), so each term is locked FOR SHARE here, which holds `terms.update` off until this insert commits, and a planned period that
-              // no longer starts when the term does is left for the next run.
-              const perTerm = new Map(
+              // What each planned period was planned from (its billing cycle, term, term bounds and rate) is checked against the rows as they are now. The
+              // terms and the fee structures are locked FOR SHARE (in id order) until this insert commits, which holds off a term date change and a rate
+              // change; a planned period whose basis changed is left for the next run, with its discount.
+              const now2 = new Map(
                 (
                   await tx
-                    .select({ id: enrollment.id, termId: course.termId })
+                    .select({
+                      id: enrollment.id,
+                      termId: course.termId,
+                      frequency: feeStructure.frequency,
+                    })
                     .from(enrollment)
                     .innerJoin(course, eq(course.id, enrollment.courseId))
                     .innerJoin(
                       feeStructure,
                       eq(feeStructure.id, enrollment.feeStructureId)
                     )
-                    .where(
-                      and(
-                        inArray(enrollment.id, ids),
-                        eq(feeStructure.frequency, "per_term")
-                      )
-                    )
-                ).map((r) => [r.id, r.termId])
+                    .where(inArray(enrollment.id, ids))
+                ).map((r) => [r.id, r])
               )
-              const termStart = new Map<string, string>()
               const termIds = [
                 ...new Set(
-                  [...perTerm.values()].flatMap((t) => (t ? [t] : []))
+                  live.flatMap((i) =>
+                    i.kind === "recurring_fee" && i.termId ? [i.termId] : []
+                  )
                 ),
-              ]
+              ].sort()
+              const terms = new Map<string, { start: string; end: string }>()
               if (termIds.length > 0) {
                 for (const t of await tx
                   .select()
@@ -478,13 +489,56 @@ export function createInvoicingService(
                   .where(inArray(academicTerm.id, termIds))
                   .orderBy(asc(academicTerm.id))
                   .for("share"))
-                  termStart.set(t.id, t.startsOn)
+                  terms.set(t.id, {
+                    start: t.startsOn,
+                    end: addDays(t.endsOn, 1),
+                  })
               }
-              const live2 = pruneDraft(live, (fee) => {
-                if (!perTerm.has(fee.enrollmentId!)) return false
-                const tid = perTerm.get(fee.enrollmentId!)
-                return !tid || termStart.get(tid) !== fee.periodStart
-              })
+              const structureIds = [
+                ...new Set(
+                  live.flatMap((i) =>
+                    i.kind === "recurring_fee" ? [i.feeStructureId!] : []
+                  )
+                ),
+              ].sort()
+              if (structureIds.length > 0)
+                await tx
+                  .select({ id: feeStructure.id })
+                  .from(feeStructure)
+                  .where(inArray(feeStructure.id, structureIds))
+                  .orderBy(asc(feeStructure.id))
+                  .for("share")
+              const stale = new Set<DraftItem>()
+              for (const fee of live) {
+                if (fee.kind !== "recurring_fee") continue
+                const cur = now2.get(fee.enrollmentId!)
+                const cycle =
+                  cur?.frequency === "per_term" ? "per_term" : "monthly"
+                if (!cur || cycle !== fee.cycle) {
+                  stale.add(fee)
+                  continue
+                }
+                if (fee.cycle === "per_term") {
+                  const t = cur.termId ? terms.get(cur.termId) : undefined
+                  if (
+                    cur.termId !== fee.termId ||
+                    !t ||
+                    t.start !== fee.periodStart ||
+                    t.end !== fee.periodEnd
+                  ) {
+                    stale.add(fee)
+                    continue
+                  }
+                }
+                const rate = await rateFor(
+                  tx,
+                  fee.feeStructureId!,
+                  fee.gradeLevelId ?? null,
+                  fee.periodStart!
+                )
+                if (rate === null || toCents(rate) !== fee.cents) stale.add(fee)
+              }
+              const live2 = pruneDraft(live, (fee) => stale.has(fee))
               if (live2.length === 0) return null
               const created = await insertInvoice(tx, {
                 studentId: grp.studentId,
@@ -710,14 +764,12 @@ export function createInvoicingService(
             const last = installments[installments.length - 1]!
             const today = await todayFor(tx, now())
             const due = [last.dueDate, addDays(today, 7)].sort().reverse()[0]!
-            await tx
-              .insert(invoiceInstallment)
-              .values({
-                invoiceId: inv.id,
-                seq: last.seq + 1,
-                dueDate: due,
-                amount: fromCents(remaining),
-              })
+            await tx.insert(invoiceInstallment).values({
+              invoiceId: inv.id,
+              seq: last.seq + 1,
+              dueDate: due,
+              amount: fromCents(remaining),
+            })
           }
           if (open.length > 0) {
             if (remaining === 0) {
