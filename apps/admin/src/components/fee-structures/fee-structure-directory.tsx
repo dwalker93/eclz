@@ -1,6 +1,8 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
+
+import { OrganizationDayGate } from "@/components/organization/organization-day-gate"
 import type { ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
@@ -81,7 +83,6 @@ import {
   rateAppliesOn,
   statusLabels,
   structureStatus,
-  todayColombo,
   type FeeStructureStatus,
 } from "@/hooks/fee-structures/fee-view"
 import type {
@@ -122,7 +123,16 @@ const billingFilterOptions = [
   ...billingTypeOptions,
 ]
 
+/** The fee directory. Everything on it that depends on the date waits for the organization's day (its time zone), so no filter or badge is built on a guess. */
 export function FeeStructureDirectory() {
+  return (
+    <OrganizationDayGate>
+      {(today) => <FeeStructureDirectoryBody today={today} />}
+    </OrganizationDayGate>
+  )
+}
+
+function FeeStructureDirectoryBody({ today }: { today: string }) {
   const structures = useFeeStructures()
   const courses = useCourses()
   const intakes = useIntakes()
@@ -160,12 +170,7 @@ export function FeeStructureDirectory() {
   const pendingPlanRef = useRef(new Set<string>())
 
   const rows = structures.data ?? []
-  // One date for the filters, the counts and the views. It moves on at midnight even when nothing else changes.
-  const [today, setToday] = useState(() => todayColombo())
-  useEffect(() => {
-    const timer = window.setInterval(() => setToday(todayColombo()), 60_000)
-    return () => window.clearInterval(timer)
-  }, [])
+  // One date for the filters, the counts and the views: the organization's day, which moves on at its midnight even when nothing else changes.
   const selected = rows.find((row) => row.id === selectedId) ?? null
   const editing = rows.find((row) => row.id === editingId) ?? null
   const refreshing = structures.isFetching
@@ -706,6 +711,7 @@ export function FeeStructureDirectory() {
             <FeeStructureTable
               structures={filtered}
               rateAsOf={rateAsOf}
+              today={today}
               onView={openDetail}
               onEdit={openEdit}
               onCopy={copyName}
@@ -725,6 +731,7 @@ export function FeeStructureDirectory() {
 
       <FeeStructureDetailSheet
         structure={selected}
+        today={today}
         open={detailOpen}
         onOpenChange={setDetailOpen}
         onEdit={(structure) => {
@@ -747,6 +754,7 @@ export function FeeStructureDirectory() {
 
       <FeeStructureFormDialog
         open={formOpen}
+        today={today}
         onOpenChange={setFormOpen}
         structure={editing}
         courses={formCourses}
@@ -809,17 +817,18 @@ export function FeeStructureDirectory() {
 function FeeStructureTable({
   structures,
   rateAsOf,
+  today,
   onView,
   onEdit,
   onCopy,
 }: {
   structures: FeeStructureRow[]
   rateAsOf: string
+  today: string
   onView: (structure: FeeStructureRow) => void
   onEdit: (structure: FeeStructureRow) => void
   onCopy: (structure: FeeStructureRow) => void
 }) {
-  const today = todayColombo()
   return (
     <Table>
       <TableHeader>

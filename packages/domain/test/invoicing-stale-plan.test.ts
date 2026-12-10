@@ -8,10 +8,12 @@ import {
   createEnrollmentService,
   createInvoicingService,
   createFeeStructureService,
+  createFeeExceptionService,
   createTermService,
 } from "../src"
 import { createAccessControlService } from "../src"
 import { eq, fails } from "./helpers"
+import { insertInvoice } from "../src/invoicing"
 import { createScenarioDb } from "./setup"
 
 const { db, q, id, close } = await createScenarioDb({ dateOnly: true })
@@ -31,6 +33,10 @@ await createAccessControlService(db).assignRole({
 const terms = createTermService(db, { now: clock })
 const fees = createFeeStructureService(db, { now: clock })
 const enrol = createEnrollmentService(db, { now: clock })
+const exc = createFeeExceptionService(db, { now: clock })
+await q(
+  `UPDATE organization SET enabled_modules = jsonb_set(COALESCE(enabled_modules, '{}'::jsonb), '{fee_exceptions}', 'true')`
+)
 const grade = String(
   (await q(`SELECT id FROM grade_level ORDER BY ordinal OFFSET 5 LIMIT 1`))[0]!
     .id
@@ -68,6 +74,16 @@ const setup = async (
     [st, grade]
   )
   const e = await enrol.enrollStudent({ studentId: st, courseId: c })
+  if (withDiscount)
+    await exc.createFeeException({
+      enrollmentId: e.enrollment.id,
+      kind: "discount",
+      discountType: "percent",
+      discountValue: "10",
+      effectiveFrom: "2027-03-01",
+      reason: "Sibling",
+      createdBy: root,
+    })
   return { term, fee, enr: e.enrollment.id, st, c }
 }
 const billedItems = async (enr: string) =>
@@ -151,6 +167,190 @@ describe("a period planned from rows that change before the insert", () => {
       (await billedItems(s.enr)).map((i) => i.amount),
       ["6000.00"]
     )
+  })
+
+  test("the rate changes while a discount is planned: neither the fee nor its discount is stored, and the next run links the discount to the new fee", async () => {
+    const s = await setup("per_term", true)
+    const r = await runWith(async () => {
+      await q(`UPDATE fee_rate SET amount = 6000 WHERE fee_structure_id = $1`, [
+        s.fee,
+      ])
+    }, s.enr)
+    eq(r.invoicesCreated.length, 0)
+    eq(
+      (await q(`SELECT 1 FROM invoice_item WHERE enrollment_id = $1`, [s.enr]))
+        .length,
+      0
+    )
+    await plain(s.enr)
+    const lines = (await q(
+      `SELECT d.amount AS disc, f.amount AS fee, d.applies_to_item_id = f.id AS linked FROM invoice_item d JOIN invoice_item f ON f.enrollment_id = d.enrollment_id AND f.kind = 'recurring_fee' WHERE d.enrollment_id = $1 AND d.kind = 'discount'`,
+      [s.enr]
+    )) as { disc: string; fee: string; linked: boolean }[]
+    eq(
+      lines.map((l) => [l.fee, l.disc, l.linked]),
+      [["6000.00", "-600.00", true]]
+    )
+  })
+
+  test("a discount added after the plan, effective on the period start, is not lost: the period waits for the next run, which applies it", async () => {
+    const s = await setup("per_term")
+    const r = await runWith(async () => {
+      await exc.createFeeException({
+        enrollmentId: s.enr,
+        kind: "discount",
+        discountType: "percent",
+        discountValue: "10",
+        effectiveFrom: "2027-03-01",
+        reason: "Late",
+        createdBy: root,
+      })
+    }, s.enr)
+    eq(r.invoicesCreated.length, 0)
+    eq((await billedItems(s.enr)).length, 0)
+    await plain(s.enr)
+    eq(
+      (
+        await q(
+          `SELECT amount FROM invoice_item WHERE enrollment_id = $1 AND kind = 'discount'`,
+          [s.enr]
+        )
+      ).map((x) => x.amount),
+      ["-500.00"]
+    )
+    eq((await plain(s.enr)).invoicesCreated.length, 0)
+  })
+
+  test("an alternate option added after the plan, effective on the period start, is billed by the next run, not the enrolled option's price", async () => {
+    const s = await setup("per_term")
+    const alt = await id(
+      `INSERT INTO fee_structure (branch_id, course_id, name, billing_type, frequency) VALUES ($1,$2,$3,'recurring','per_term')`,
+      [branch, s.c, `Alt ${++n}`]
+    )
+    await q(
+      `INSERT INTO fee_rate (fee_structure_id, amount, effective_from) VALUES ($1, 7000, '2020-01-01')`,
+      [alt]
+    )
+    const r = await runWith(async () => {
+      await exc.createFeeException({
+        enrollmentId: s.enr,
+        kind: "alternate_option",
+        alternateFeeStructureId: alt,
+        effectiveFrom: "2027-03-01",
+        reason: "Late",
+        createdBy: root,
+      })
+    }, s.enr)
+    eq(r.invoicesCreated.length, 0)
+    await plain(s.enr)
+    eq(
+      (
+        await q(
+          `SELECT amount, fee_structure_id FROM invoice_item WHERE enrollment_id = $1 AND kind = 'recurring_fee'`,
+          [s.enr]
+        )
+      ).map((x) => [x.amount, x.fee_structure_id]),
+      [["7000.00", alt]]
+    )
+  })
+
+  test("the student's grade is corrected after the plan (no fixed billing grade): the old grade's price is not billed", async () => {
+    const s = await setup("per_term")
+    const g7 = String(
+      (
+        await q(`SELECT id FROM grade_level ORDER BY ordinal OFFSET 6 LIMIT 1`)
+      )[0]!.id
+    )
+    await q(
+      `UPDATE fee_rate SET grade_level_id = $2 WHERE fee_structure_id = $1`,
+      [s.fee, grade]
+    )
+    await q(
+      `INSERT INTO fee_rate (fee_structure_id, grade_level_id, amount, effective_from) VALUES ($1,$2,6000,'2020-01-01')`,
+      [s.fee, g7]
+    )
+    const r = await runWith(async () => {
+      await q(
+        `UPDATE student_level SET grade_level_id = $2 WHERE student_id = $1`,
+        [s.st, g7]
+      )
+    }, s.enr)
+    eq(r.invoicesCreated.length, 0)
+    eq((await billedItems(s.enr)).length, 0)
+    await plain(s.enr)
+    eq(
+      (await billedItems(s.enr)).map((i) => i.amount),
+      ["6000.00"]
+    )
+  })
+
+  test("the grade is corrected after the plan and both grades cost the same: the line still records the corrected grade", async () => {
+    const s = await setup("per_term")
+    const g7 = String(
+      (
+        await q(`SELECT id FROM grade_level ORDER BY ordinal OFFSET 6 LIMIT 1`)
+      )[0]!.id
+    )
+    await runWith(async () => {
+      await q(
+        `UPDATE student_level SET grade_level_id = $2 WHERE student_id = $1`,
+        [s.st, g7]
+      )
+    }, s.enr)
+    eq((await billedItems(s.enr)).length, 0)
+    await plain(s.enr)
+    eq(
+      (
+        await q(
+          `SELECT grade_level_id FROM invoice_item WHERE enrollment_id = $1 AND kind = 'recurring_fee'`,
+          [s.enr]
+        )
+      ).map((x) => x.grade_level_id),
+      [g7]
+    )
+  })
+
+  test("a recurring line without its billing cycle cannot be inserted", async () => {
+    const s = await setup("monthly")
+    const [stu] = await q(`SELECT student_id FROM enrollment WHERE id = $1`, [
+      s.enr,
+    ])
+    let message = ""
+    try {
+      await db.transaction((tx) =>
+        insertInvoice(tx, {
+          studentId: String(stu!.student_id),
+          branchId: branch,
+          issuedOn: "2027-03-10",
+          dueDate: "2027-03-17",
+          items: [
+            {
+              kind: "recurring_fee",
+              cents: 100,
+              enrollmentId: s.enr,
+              feeStructureId: s.fee,
+              periodStart: "2027-03-01",
+              periodEnd: "2027-04-01",
+            },
+          ],
+        })
+      )
+    } catch (e) {
+      message = (e as Error).message
+    }
+    eq(message.includes("billing cycle"), true)
+  })
+
+  test("a package is not read as monthly: a recurring option turned into a package after the plan is not billed", async () => {
+    const s = await setup("monthly")
+    const r = await runWith(async () => {
+      await q(
+        `UPDATE fee_structure SET billing_type = 'one_time_package', frequency = NULL, access_duration_months = 6 WHERE id = $1`,
+        [s.fee]
+      )
+    }, s.enr)
+    eq(r.invoicesCreated.length, 0)
+    eq((await billedItems(s.enr)).length, 0)
   })
 
   test("nothing changes: it is billed as planned", async () => {

@@ -24,6 +24,7 @@ export * from "./receipts";
 export * from "./reports";
 export * from "./students";
 export * from "./branches";
+export * from "./organization";
 export * from "./grade-levels";
 export * from "./intakes";
 export * from "./subjects";

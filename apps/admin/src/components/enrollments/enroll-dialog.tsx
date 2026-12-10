@@ -38,11 +38,11 @@ import { useEnroll } from "@/hooks/enrollments/use-enrollment-mutations"
 import {
   rateInForce,
   formatAmount,
-  todayColombo,
 } from "@/hooks/fee-structures/fee-view"
 import { useFeeStructures } from "@/hooks/fee-structures/use-fee-structures"
 import { useIntakes } from "@/hooks/intakes/use-intakes"
 import { ApiError } from "@/lib/api-client"
+import { OrganizationDayGate } from "@/components/organization/organization-day-gate"
 
 type EnrollDialogProps = {
   open: boolean
@@ -73,7 +73,13 @@ export function EnrollDialog(props: EnrollDialogProps) {
             also creates its invoice at today&apos;s rate.
           </DialogDescription>
         </DialogHeader>
-        {props.open ? <EnrollForm {...props} onSaving={setSaving} /> : null}
+        {props.open ? (
+          <OrganizationDayGate>
+            {(today) => (
+              <EnrollForm {...props} today={today} onSaving={setSaving} />
+            )}
+          </OrganizationDayGate>
+        ) : null}
       </DialogContent>
     </Dialog>
   )
@@ -84,8 +90,13 @@ function EnrollForm({
   studentName,
   onOpenChange,
   onDone,
+  today,
   onSaving,
-}: EnrollDialogProps & { onSaving: (saving: boolean) => void }) {
+}: EnrollDialogProps & {
+  /** The organization's day, for the rate in force today. */
+  today: string
+  onSaving: (saving: boolean) => void
+}) {
   const [form, setForm] = useState<EnrollFormState>(emptyEnrollForm)
   const [errors, setErrors] = useState<EnrollFormErrors>({})
   const [saving, setSaving] = useState(false)
@@ -96,7 +107,6 @@ function EnrollForm({
   const coursesQuery = useCourses()
   const intakesQuery = useIntakes()
   const feesQuery = useFeeStructures()
-  const today = todayColombo()
 
   const courses = useMemo(
     () => enrollableCourses(coursesQuery.data ?? []),

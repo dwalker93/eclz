@@ -25,7 +25,12 @@ import {
   type RateFormErrors,
   type RateFormState,
 } from "@/hooks/fee-structures/fee-form"
-import { formatAmount, todayColombo } from "@/hooks/fee-structures/fee-view"
+import { formatAmount } from "@/hooks/fee-structures/fee-view"
+import { useOrganizationDay } from "@/hooks/organization/use-organization-day"
+import {
+  OrganizationDayGate,
+  OrganizationDayStatus,
+} from "@/components/organization/organization-day-gate"
 import type {
   FeeRateRow,
   FeeStructureRow,
@@ -124,12 +129,17 @@ export function AddRateDialog({
       description="The rate for that grade that applies on the start date ends there. Invoices already issued never change."
     >
       {structure ? (
-        <AddRateForm
-          structure={structure}
-          onSaving={setSaving}
-          onCancel={() => onOpenChange(false)}
-          onSave={onSave}
-        />
+        <OrganizationDayGate>
+          {(today) => (
+            <AddRateForm
+              structure={structure}
+              today={today}
+              onSaving={setSaving}
+              onCancel={() => onOpenChange(false)}
+              onSave={onSave}
+            />
+          )}
+        </OrganizationDayGate>
       ) : null}
     </Frame>
   )
@@ -137,16 +147,18 @@ export function AddRateDialog({
 
 function AddRateForm({
   structure,
+  today,
   onSaving,
   onCancel,
   onSave,
 }: {
   structure: FeeStructureRow
+  /** The organization's day, from the settings (the form never starts without it). */
+  today: string
   onSaving: (saving: boolean) => void
   onCancel: () => void
   onSave: (input: RateInput) => Promise<void>
 }) {
-  const today = todayColombo()
   const [form, setForm] = useState<RateFormState>(() => rateFormFrom(today))
   const [errors, setErrors] = useState<RateFormErrors>({})
   const { saving, serverError, run } = useSaver()
@@ -265,8 +277,9 @@ export function EndRateDialog({
   onSave: (rateId: string, effectiveTo?: string) => Promise<void>
 }) {
   const [saving, setSaving] = useState(false)
-  const today = todayColombo()
-  const scheduled = rate ? rate.effectiveFrom > today : false
+  const day = useOrganizationDay()
+  const today = day.today
+  const scheduled = rate && today !== null ? rate.effectiveFrom > today : false
   return (
     <Frame
       open={open}
@@ -280,14 +293,18 @@ export function EndRateDialog({
       }
     >
       {structure && rate ? (
-        <EndRateForm
-          rate={rate}
-          scheduled={scheduled}
-          today={today}
-          onSaving={setSaving}
-          onCancel={() => onOpenChange(false)}
-          onSave={onSave}
-        />
+        today !== null ? (
+          <EndRateForm
+            rate={rate}
+            scheduled={scheduled}
+            today={today}
+            onSaving={setSaving}
+            onCancel={() => onOpenChange(false)}
+            onSave={onSave}
+          />
+        ) : (
+          <OrganizationDayStatus day={day} />
+        )
       ) : null}
     </Frame>
   )

@@ -9,7 +9,7 @@ import {
   SelectField,
   ServerError,
 } from "@/components/fee-structures/fee-structure-form-dialog"
-import { todayColombo } from "@/hooks/fee-structures/fee-view"
+import { OrganizationDayGate } from "@/components/organization/organization-day-gate"
 import { useGradeLevels } from "@/hooks/grade-levels/use-grade-levels"
 import type { StudentDetail } from "@/hooks/students/types"
 import { useSetStudentGrade } from "@/hooks/students/use-student-mutations"
@@ -23,19 +23,32 @@ const REASONS = {
 } as const
 
 /** The current grade, its history, and a change that takes effect today. */
-export function StudentGradeSection({
+export function StudentGradeSection(props: {
+  studentId: string
+  levels: StudentDetail["levels"]
+}) {
+  return (
+    <OrganizationDayGate>
+      {(today) => <GradeSection {...props} today={today} />}
+    </OrganizationDayGate>
+  )
+}
+
+function GradeSection({
   studentId,
   levels,
+  today,
 }: {
   studentId: string
   levels: StudentDetail["levels"]
+  /** The organization's day: which grade is in force and which row only starts later. */
+  today: string
 }) {
   const grades = useGradeLevels()
   const setGrade = useSetStudentGrade(studentId)
   const [open, setOpen] = useState(false)
   const [choice, setChoice] = useState("")
   const [error, setError] = useState<string | null>(null)
-  const today = todayColombo()
   // The grade in force today; a row that starts later is only scheduled.
   const current = levels.find(
     (l) => l.fromDate <= today && (l.toDate === null || today < l.toDate)

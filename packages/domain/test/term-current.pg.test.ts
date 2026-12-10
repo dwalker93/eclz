@@ -39,6 +39,7 @@ describe.skipIf(!pgUrl)("current term (real PostgreSQL)", () => {
       expect(r.map((x) => x.status)).toEqual(Array(4).fill("fulfilled"))
       const cur = await s.q(`SELECT id FROM academic_term WHERE is_current`)
       expect(cur.length).toBe(1)
+      expect(ids).toContain(String(cur[0]!.id))
     }
   })
 })

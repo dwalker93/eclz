@@ -1,0 +1,45 @@
+/**
+ * The organization's day: the calendar date in its time zone. The server decides what "today" is for every rule; the screens use this only to label dates,
+ * set defaults and `min` limits the way the server will read them. Pure, so it is tested without a browser.
+ */
+
+/** True when `Intl` knows the zone (an IANA name such as `Asia/Colombo`). */
+export function isValidTimeZone(timeZone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-CA", { timeZone })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function partsOf(now: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now)
+  const get = (type: string) => parts.find((p) => p.type === type)!.value
+  return { year: get("year"), month: get("month"), day: get("day"), hour: Number(get("hour")), minute: Number(get("minute")), second: Number(get("second")) }
+}
+
+/** The date (YYYY-MM-DD) in `timeZone` at `now`. Throws a RangeError for a zone `Intl` does not know; check with `isValidTimeZone` first. */
+export function todayIn(timeZone: string, now: Date = new Date()): string {
+  const p = partsOf(now, timeZone)
+  return `${p.year}-${p.month}-${p.day}`
+}
+
+/**
+ * Milliseconds until the date in `timeZone` changes, at most one hour: a timer for longer would drift over a clock change, and the caller schedules the
+ * next one when this fires, so a shorter wait costs nothing.
+ */
+export function msUntilNextDay(timeZone: string, now: Date = new Date()): number {
+  const p = partsOf(now, timeZone)
+  const left = (24 * 3600 - (p.hour * 3600 + p.minute * 60 + p.second)) * 1000 - now.getMilliseconds()
+  return Math.min(Math.max(left, 0) + 50, 3_600_000)
+}

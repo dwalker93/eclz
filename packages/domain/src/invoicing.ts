@@ -64,6 +64,11 @@ export async function insertInvoice(
     afterHeader?: (invoiceId: string) => Promise<void>
   }
 ) {
+  // A recurring line records the cycle it was issued on: the term date lock reads it, not the fee option's later frequency.
+  if (o.items.some((i) => i.kind === "recurring_fee" && !i.cycle))
+    throw new Error(
+      "A recurring fee line needs the billing cycle it was issued on."
+    )
   const total = o.items.reduce((s, i) => s + i.cents, 0)
   const discountTotal = -o.items
     .filter((i) => i.kind === "discount")
@@ -462,7 +467,11 @@ export function createInvoicingService(
                   await tx
                     .select({
                       id: enrollment.id,
+                      studentId: enrollment.studentId,
+                      pin: enrollment.billingGradeLevelId,
+                      feeStructureId: enrollment.feeStructureId,
                       termId: course.termId,
+                      billingType: feeStructure.billingType,
                       frequency: feeStructure.frequency,
                     })
                     .from(enrollment)
@@ -509,11 +518,20 @@ export function createInvoicingService(
                   .orderBy(asc(feeStructure.id))
                   .for("share")
               const stale = new Set<DraftItem>()
+              // The discount planned with each fee line, to compare with the exceptions as they are now.
+              const plannedDiscount = new Map<DraftItem, string | undefined>()
+              for (const i of live)
+                if (i.kind === "discount" && i.appliesToIndex !== undefined)
+                  plannedDiscount.set(live[i.appliesToIndex]!, i.feeExceptionId)
               for (const fee of live) {
                 if (fee.kind !== "recurring_fee") continue
                 const cur = now2.get(fee.enrollmentId!)
+                // Only a recurring option bills on a cycle: a package has none, and is never read as monthly.
                 const cycle =
-                  cur?.frequency === "per_term" ? "per_term" : "monthly"
+                  cur?.billingType === "recurring" &&
+                  (cur.frequency === "monthly" || cur.frequency === "per_term")
+                    ? cur.frequency
+                    : null
                 if (!cur || cycle !== fee.cycle) {
                   stale.add(fee)
                   continue
@@ -530,10 +548,52 @@ export function createInvoicingService(
                     continue
                   }
                 }
+                // An exception added after the plan, effective on the period start, changes the option or the discount this line was planned with.
+                const alt = await activeException(
+                  tx,
+                  fee.enrollmentId!,
+                  "alternate_option",
+                  fee.periodStart!
+                )
+                if (
+                  (alt?.alternateFeeStructureId ?? cur.feeStructureId) !==
+                  fee.feeStructureId
+                ) {
+                  stale.add(fee)
+                  continue
+                }
+                const disc = await activeException(
+                  tx,
+                  fee.enrollmentId!,
+                  "discount",
+                  fee.periodStart!
+                )
+                const wantedDiscount =
+                  disc?.discountType &&
+                  disc.discountValue !== null &&
+                  discountCents(
+                    fee.cents,
+                    disc.discountType as "percent" | "fixed",
+                    disc.discountValue
+                  ) > 0
+                    ? disc.id
+                    : undefined
+                if (wantedDiscount !== plannedDiscount.get(fee)) {
+                  stale.add(fee)
+                  continue
+                }
+                // An enrolment without a fixed billing grade is billed at the student's grade on the period start, which a correction may have changed.
+                const gradeId =
+                  cur.pin ??
+                  (await gradeOn(tx, cur.studentId, fee.periodStart!))
+                if ((gradeId ?? null) !== (fee.gradeLevelId ?? null)) {
+                  stale.add(fee)
+                  continue
+                }
                 const rate = await rateFor(
                   tx,
                   fee.feeStructureId!,
-                  fee.gradeLevelId ?? null,
+                  gradeId ?? null,
                   fee.periodStart!
                 )
                 if (rate === null || toCents(rate) !== fee.cents) stale.add(fee)

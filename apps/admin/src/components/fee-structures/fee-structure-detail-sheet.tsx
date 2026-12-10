@@ -36,7 +36,6 @@ import {
   overdueFollowsOrganization,
   rateAppliesOn,
   structureStatus,
-  todayColombo,
 } from "@/hooks/fee-structures/fee-view"
 import type {
   FeeRateRow,
@@ -48,6 +47,8 @@ import { formatDisplayDate } from "@/lib/students-data"
 
 type FeeStructureDetailSheetProps = {
   structure: FeeStructureRow | null
+  /** The organization's day, for the status badges and which rate is current. */
+  today: string
   open: boolean
   onOpenChange: (open: boolean) => void
   onEdit: (structure: FeeStructureRow) => void
@@ -62,6 +63,7 @@ type FeeStructureDetailSheetProps = {
 
 export function FeeStructureDetailSheet({
   structure,
+  today,
   open,
   onOpenChange,
   onEdit,
@@ -73,7 +75,6 @@ export function FeeStructureDetailSheet({
   busyPlanIds,
 }: FeeStructureDetailSheetProps) {
   const headerRef = useRef<HTMLDivElement>(null)
-  const today = todayColombo()
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>

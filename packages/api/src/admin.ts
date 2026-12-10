@@ -12,6 +12,7 @@ import {
   type EnrollmentService,
   type ExamService,
   type BranchService,
+  type OrganizationService,
   type GradeLevelService,
   type SubjectService,
   type LecturerService,
@@ -36,6 +37,7 @@ import { z } from "zod";
 import { createContentRoutes } from "./content-routes";
 import { addAttendanceRoutes } from "./admin-attendance";
 import { addBranchRoutes } from "./admin-branches";
+import { addOrganizationRoutes } from "./admin-organization";
 import { addGradeLevelRoutes } from "./admin-grade-levels";
 import { addSubjectRoutes } from "./admin-subjects";
 import { addLecturerRoutes } from "./admin-lecturers";
@@ -65,6 +67,7 @@ export interface AdminDeps {
   guardians: GuardianService;
   commissionRules: CommissionRuleService;
   branches: BranchService;
+  organization: OrganizationService;
   gradeLevels: GradeLevelService;
   subjects: SubjectService;
   lecturers: LecturerService;
@@ -91,7 +94,7 @@ const allocation = z.object({ invoiceIds: z.array(uuid).optional(), allocations:
  * Admin portal routes, mounted at /admin. Every route needs a fully signed-in staff session, then checks the permission in the branch of the
  * thing it touches (I2): the branch is read from the record, never from the request.
  */
-export function createAdminRoutes({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, session }: AdminDeps) {
+export function createAdminRoutes({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, organization, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, session }: AdminDeps) {
   const app = new Hono<Env>();
   app.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "admin"));
 
@@ -197,6 +200,7 @@ export function createAdminRoutes({ db, auth, acl, payments, content, notices, r
   addGuardianRoutes(app, { guardians });
   addCommissionRuleRoutes(app, { commissionRules });
   addBranchRoutes(app, { branches });
+  addOrganizationRoutes(app, { organization });
   addGradeLevelRoutes(app, { gradeLevels });
   addSubjectRoutes(app, { subjects });
   addLecturerRoutes(app, { lecturers });

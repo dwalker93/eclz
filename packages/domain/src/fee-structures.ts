@@ -1,5 +1,15 @@
 import { randomUUID } from "node:crypto"
-import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm"
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm"
 import { fromCents, toCents } from "@workspace/db/money"
 import {
   academicTerm,
@@ -878,7 +888,14 @@ export function createFeeStructureService(
             .from(enrollment)
             .where(
               and(
-                eq(enrollment.status, "active"),
+                // Billable, not only active: an enrolment completed by a promotion is still billed.
+                or(
+                  eq(enrollment.status, "active"),
+                  and(
+                    eq(enrollment.status, "completed"),
+                    eq(enrollment.endReason, "promoted")
+                  )
+                ),
                 sql`(${enrollment.feeStructureId} = ${id} OR EXISTS (SELECT 1 FROM ${feeException} WHERE ${feeException.enrollmentId} = ${enrollment.id} AND ${feeException.kind} = 'alternate_option' AND ${feeException.alternateFeeStructureId} = ${id} AND (${feeException.effectiveTo} IS NULL OR ${feeException.effectiveTo} > ${today})))`
               )
             )

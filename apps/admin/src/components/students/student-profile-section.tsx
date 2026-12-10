@@ -12,7 +12,8 @@ import {
   SelectField,
   ServerError,
 } from "@/components/fee-structures/fee-structure-form-dialog"
-import { todayColombo } from "@/hooks/fee-structures/fee-view"
+import { OrganizationDayStatus } from "@/components/organization/organization-day-gate"
+import { useOrganizationDay } from "@/hooks/organization/use-organization-day"
 import {
   parseProfileEdit,
   profileFormFrom,
@@ -86,6 +87,8 @@ function EditForm({
   onDone: () => void
 }) {
   const update = useUpdateStudent(student.id)
+  // The date the form is checked against is the organization's; nothing is saved before it is known.
+  const day = useOrganizationDay()
   const submitting = useRef(false)
   // The record as it was when editing opened: a refresh of `student` meanwhile must not turn untouched fields into changes.
   const [base] = useState(student)
@@ -100,8 +103,8 @@ function EditForm({
 
   async function submit(e: FormEvent) {
     e.preventDefault()
-    if (submitting.current) return
-    const parsed = parseProfileEdit(form, base, todayColombo())
+    if (submitting.current || day.today === null) return
+    const parsed = parseProfileEdit(form, base, day.today)
     if (!parsed.ok) return setErrors(parsed.errors)
     setErrors({})
     if (Object.keys(parsed.input).length === 0) return onDone()
@@ -172,8 +175,9 @@ function EditForm({
         />
       </Field>
       <ServerError message={serverError} />
+      <OrganizationDayStatus day={day} />
       <div className="flex gap-2">
-        <Button type="submit" disabled={saving}>
+        <Button type="submit" disabled={saving || day.status !== "ready"}>
           {saving ? "Saving…" : "Save"}
         </Button>
         <Button
