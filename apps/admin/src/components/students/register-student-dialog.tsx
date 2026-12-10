@@ -22,7 +22,10 @@ import {
   ServerError,
 } from "@/components/fee-structures/fee-structure-form-dialog"
 import { useBranches } from "@/hooks/branches/use-branches"
-import { todayColombo } from "@/hooks/fee-structures/fee-view"
+import { OrganizationDayStatus } from "@/components/organization/organization-day-gate"
+import { useOrganization } from "@/hooks/organization/use-organization"
+import { useOrganizationDay } from "@/hooks/organization/use-organization-day"
+import { guardianAdvice, guardianNeed } from "@/hooks/students/guardian-age"
 import { useGradeLevels } from "@/hooks/grade-levels/use-grade-levels"
 import {
   emptyGuardianRow,
@@ -96,6 +99,14 @@ function Form({
   const branches = useBranches()
   const grades = useGradeLevels()
   const register = useRegisterStudent()
+  // The date the form is checked against is the organization's; nothing is submitted before it is known.
+  const day = useOrganizationDay()
+  // The guardian rule's age comes from the organization's settings. What is shown here only explains it; the server decides.
+  const limit = useOrganization().data?.guardianRequiredBelowAge
+  const adviceFor = (dob: string) =>
+    limit === undefined || day.today === null
+      ? undefined
+      : guardianAdvice(guardianNeed(dob, day.today, limit), limit)
   const submitting = useRef(false)
   const nextKey = useRef(1)
   const [form, setForm] = useState<RegisterFormState>(() => emptyRegisterForm())
@@ -123,8 +134,8 @@ function Form({
 
   async function submit(e: FormEvent) {
     e.preventDefault()
-    if (submitting.current) return
-    const parsed = parseRegisterForm({ ...form, branchId }, todayColombo())
+    if (submitting.current || day.today === null) return
+    const parsed = parseRegisterForm({ ...form, branchId }, day.today)
     if (!parsed.ok) {
       setErrors(parsed.errors)
       return
@@ -202,6 +213,7 @@ function Form({
           label="Date of birth"
           required
           error={errors.dateOfBirth}
+          hint={adviceFor(form.dateOfBirth)}
         >
           <Input
             id="rs-dob"
@@ -270,8 +282,8 @@ function Form({
         <legend className="px-1 text-sm font-medium">Parents</legend>
         {form.guardians.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            None added. A parent is needed if the student is below the guardian
-            age.
+            None added. A parent is needed if the student is below{" "}
+            {limit === undefined ? "the guardian age" : `age ${limit}`}.
           </p>
         ) : null}
         {form.guardians.map((g, i) => {
@@ -368,7 +380,11 @@ function Form({
                   label="Address"
                   optional
                   error={e.address}
-                  hint="Needed when the student is below the guardian age."
+                  hint={
+                    limit === undefined
+                      ? "Needed when the student is below the guardian age."
+                      : `Needed when the student is below age ${limit}.`
+                  }
                 >
                   <Input
                     id={`rs-g${g.key}-addr`}
@@ -463,6 +479,7 @@ function Form({
       </fieldset>
 
       <ServerError message={serverError} />
+      <OrganizationDayStatus day={day} />
       <DialogFooter>
         <Button
           type="button"
@@ -472,7 +489,7 @@ function Form({
         >
           Cancel
         </Button>
-        <Button type="submit" disabled={saving}>
+        <Button type="submit" disabled={saving || day.status !== "ready"}>
           {saving ? "Adding…" : "Add student"}
         </Button>
       </DialogFooter>

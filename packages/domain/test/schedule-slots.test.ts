@@ -635,6 +635,79 @@ describe("deleting and sessions", () => {
     )
   })
 
+  test("paging keeps sessions apart that start seconds or fractions of a second apart", async () => {
+    const times = ["09:00:00", "09:00:20", "09:00:20.5", "09:00:40"]
+    const seed = async (date: string, status: string) => {
+      const course = await mk(bA)
+      const out: string[] = []
+      // Inserted out of order, so the page order comes from the query, not the insert.
+      for (const t of [times[2]!, times[0]!, times[3]!, times[1]!])
+        out.push(
+          await id(
+            `INSERT INTO class_session (course_id, session_date, starts_at, ends_at, status) VALUES ($1, $2, $3, '10:00', $4)`,
+            [course, date, t, status]
+          )
+        )
+      return out
+    }
+    const upIds = await seed("2027-05-01", "scheduled")
+    const up = (
+      await slots.sessions({ actor: root, scope: "upcoming" })
+    ).filter((x) => upIds.includes(x.id))
+    eq(
+      up.map((x) => x.startsAtExact),
+      times
+    )
+    for (let k = 0; k < up.length; k++) {
+      const m = up[k]!
+      const rest = (
+        await slots.sessions({
+          actor: root,
+          scope: "upcoming",
+          after: {
+            sessionDate: m.sessionDate,
+            startsAt: m.startsAtExact,
+            id: m.id,
+            asOf: m.asOf,
+          },
+        })
+      ).filter((x) => upIds.includes(x.id))
+      eq(
+        rest.map((x) => x.id),
+        up.slice(k + 1).map((x) => x.id),
+        `upcoming after ${m.startsAtExact}`
+      )
+    }
+    const pastIds = await seed("2026-11-10", "held")
+    const past = (await slots.sessions({ actor: root, scope: "past" })).filter(
+      (x) => pastIds.includes(x.id)
+    )
+    eq(
+      past.map((x) => x.startsAtExact),
+      [...times].reverse()
+    )
+    for (let k = 0; k < past.length; k++) {
+      const m = past[k]!
+      const rest = (
+        await slots.sessions({
+          actor: root,
+          scope: "past",
+          after: {
+            sessionDate: m.sessionDate,
+            startsAt: m.startsAtExact,
+            id: m.id,
+            asOf: m.asOf,
+          },
+        })
+      ).filter((x) => pastIds.includes(x.id))
+      eq(
+        rest.map((x) => x.id),
+        past.slice(k + 1).map((x) => x.id),
+        `past after ${m.startsAtExact}`
+      )
+    }
+  })
+
   test("sessions come in pages: the next page continues after the last row, in the same order", async () => {
     const a = await mk(bA)
     const ids: string[] = []

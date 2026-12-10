@@ -15,6 +15,7 @@ import {
   createFeeExceptionService,
   createCommissionRuleService,
   createBranchService,
+  createOrganizationService,
   createGradeLevelService,
   createSubjectService,
   createLecturerService,
@@ -60,6 +61,7 @@ const reports = createReportService(db, { now })
 const guardians = createGuardianService(db, { now })
 const commissionRules = createCommissionRuleService(db, { now })
 const branches = createBranchService(db)
+const organization = createOrganizationService(db)
 const gradeLevels = createGradeLevelService(db)
 const subjects = createSubjectService(db)
 const lecturers = createLecturerService(db)
@@ -92,6 +94,7 @@ const app = createApi({
   guardians,
   commissionRules,
   branches,
+  organization,
   gradeLevels,
   subjects,
   lecturers,
@@ -257,6 +260,7 @@ describe("guards and errors", () => {
         guardians,
         commissionRules,
         branches,
+        organization,
         gradeLevels,
         subjects,
         lecturers,
@@ -288,25 +292,79 @@ describe("guards and errors", () => {
     eq((await get("/nope")).status, 404)
   })
 
-  test("an oversized JSON body is 413 before it is parsed, on a public route and on the larger-limit routes", async () => {
+  test("an oversized JSON body is 413 before it is parsed, on a public route", async () => {
     const huge = JSON.stringify({
       identifier: "a".repeat(70 * 1024),
       password: "x",
     })
     const a = await call("POST", "/auth/sign-in", { raw: huge })
     eq([a.status, a.json.error.code], [413, "payload_too_large"])
-    // Under the default limit it reaches validation as before.
+    // Under the default limit the same route reads the body and answers the sign-in outcome for unknown details.
     const b = await call("POST", "/auth/sign-in", {
-      raw: JSON.stringify({ identifier: "a".repeat(1000), password: "x" }),
+      raw:
+        JSON.stringify({
+          identifier: "nobody@example.com",
+          password: "wrong password!!",
+        }) + " ".repeat(30 * 1024),
     })
-    eq(b.status === 413, false)
-    // A route that checks the session first never reads the body of a signed-out caller.
-    const c = await call(
-      "POST",
-      "/admin/attendance/sessions/00000000-0000-4000-8000-000000000000/mark",
-      { raw: huge, cookie: null }
+    eq([b.status, b.json.error.code], [401, "invalid_credentials"])
+  })
+
+  test("a route with the larger limit reads a body between the two limits, and refuses one above it", async () => {
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Body limits')`)
+    const br = String((await q(`SELECT id FROM branch LIMIT 1`))[0]!.id)
+    const course = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Body limit class','class','scheduled',true)`,
+      [subj, br]
     )
-    eq(c.status, 401)
+    const sid = await id(
+      `INSERT INTO class_session (course_id, session_date, starts_at, ends_at) VALUES ($1, '2999-02-01', '09:00', '10:00')`,
+      [course]
+    )
+    const k = await staffCookie(root)
+    const path = `/admin/attendance/sessions/${sid}/mark`
+    const entries = [
+      { studentId: "00000000-0000-4000-8000-000000000001", status: "bogus" },
+    ]
+    // About 100 KB: over the default 64 KB limit, under the 512 KB one. It reaches validation, which refuses the status.
+    const between = await call("POST", path, {
+      raw: JSON.stringify({ entries }) + " ".repeat(100 * 1024),
+      cookie: k,
+    })
+    eq([between.status, between.json.error.code], [400, "invalid_request"])
+    // About 600 KB: over the larger limit.
+    const above = await call("POST", path, {
+      raw: JSON.stringify({ entries }) + " ".repeat(600 * 1024),
+      cookie: k,
+    })
+    eq([above.status, above.json.error.code], [413, "payload_too_large"])
+  })
+
+  test("a signed-out caller is refused before the body is read", async () => {
+    // The body is a stream that records whether anything pulled from it.
+    let pulled = false
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulled = true
+          controller.enqueue(new TextEncoder().encode("{}"))
+          controller.close()
+        },
+      },
+      { highWaterMark: 0 }
+    )
+    const res = await app.request(
+      "/admin/attendance/sessions/00000000-0000-4000-8000-000000000000/mark",
+      {
+        method: "POST",
+        headers: { origin: ORIGIN, "content-type": "application/json" },
+        body,
+        // @ts-expect-error a streamed request body needs half duplex in Node and Bun
+        duplex: "half",
+      }
+    )
+    eq(res.status, 401)
+    eq(pulled, false, "the body was not read")
   })
 })
 
@@ -1988,7 +2046,7 @@ describe("attendance, lecturer portal and exams", () => {
   })
 
   test("with the online_exams module off every exam route is refused, for every portal that mounts it", async () => {
-    const ON = `'{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true}'::jsonb`
+    const ON = `'{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true, "commissions": true}'::jsonb`
     const OFF = `'{"parent_portal": true, "content_store": true, "lecturer_portal": true}'::jsonb`
     await q(`UPDATE organization SET enabled_modules = ${ON}`)
     // real session users and real resources, built while the module is on, so a refusal can only come from the module
@@ -3785,6 +3843,39 @@ describe("guardians and commission rules", () => {
       ).json.error.code,
       "guardian_required"
     )
+  })
+
+  test("organization route: any staff member reads the settings without the signing key; others are refused; there is no write", async () => {
+    const staff = await newUser()
+    await acl.assignRole({
+      userId: staff,
+      roleName: "student_counselor",
+      branchId: b1,
+      actor: root,
+    })
+    const staffC = await staffCookie(staff)
+    await q(
+      `UPDATE organization SET timezone = 'Asia/Dubai', signing_key_ref = 'secret-ref-xyz'`
+    )
+
+    eq((await get("/admin/organization", "sms_session=bogus")).status, 401)
+    eq((await get("/admin/organization", await plainCookie(await newUser()))).status, 403)
+    const seen = await get("/admin/organization", staffC)
+    eq(
+      [
+        seen.status,
+        seen.json.organization.timezone,
+        seen.json.organization.signingKeyConfigured,
+        JSON.stringify(seen.json).includes("secret-ref-xyz"),
+      ],
+      [200, "Asia/Dubai", true, false]
+    )
+    eq((await post("/admin/organization", { timezone: "UTC" }, staffC)).status, 404)
+    eq(
+      (await call("PATCH", "/admin/organization", { body: { timezone: "UTC" }, cookie: staffC })).status,
+      404
+    )
+    await q(`UPDATE organization SET timezone = 'UTC', signing_key_ref = NULL`)
   })
 
   test("branch routes: staff list their own branches, only an all-branches branches.manage changes them", async () => {
@@ -6015,6 +6106,7 @@ const deps = {
   guardians,
   commissionRules,
   branches,
+  organization,
   gradeLevels,
   subjects,
   lecturers,
@@ -6128,15 +6220,13 @@ describe("scheduled job routes", () => {
 
   test("a session cookie does not open the routes, and a browser origin that is not ours is still refused", async () => {
     const a = jobApp()
+    // A real session, issued by sign-in: it works on the API, and still does not open a job route.
+    const session = await plainCookie(await newUser())
+    eq((await get("/auth/me", session)).status, 200, "the session is real")
     eq(
-      (
-        await hit(a, "/daily", {
-          cookie: "sms_session=anything",
-          origin: ORIGIN,
-        })
-      ).status,
+      (await hit(a, "/daily", { cookie: session, origin: ORIGIN })).status,
       401,
-      "a cookie is not the secret"
+      "a session cookie is not the secret"
     )
     const wrong = await hit(a, "/daily", {
       authorization: `Bearer ${jobSecret}`,
@@ -6174,7 +6264,7 @@ describe("unmatched routes", () => {
 describe("one lecturer guard per request", () => {
   test("payouts, exam and content routes authenticate the session once", async () => {
     await q(
-      `UPDATE organization SET enabled_modules = '{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true}'::jsonb`
+      `UPDATE organization SET enabled_modules = '{"parent_portal": true, "content_store": true, "online_exams": true, "lecturer_portal": true, "commissions": true}'::jsonb`
     )
     const lu = await newUser()
     const lec = await id(
@@ -6203,26 +6293,41 @@ describe("one lecturer guard per request", () => {
         headers: { cookie, origin: ORIGIN, "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
       })
-      return { status: res.status, calls }
+      const code = res.ok
+        ? undefined
+        : ((await res.json()) as { error?: { code?: string } }).error?.code
+      return { status: res.status, code, calls }
     }
-    eq((await hit("GET", "/lecturer/payouts")).calls, 1, "payout list")
-    eq(
-      (
-        await hit(
-          "GET",
-          "/lecturer/payouts/00000000-0000-4000-8000-000000000000"
-        )
-      ).calls,
-      1,
-      "payout statement"
+    const none = "00000000-0000-4000-8000-000000000000"
+    const again = async (
+      what: string,
+      r: { status: number; code?: string; calls: number },
+      want: [number, string | undefined]
+    ) => {
+      eq([r.status, r.code, r.calls], [...want, 1], what)
+    }
+    await again("payout list", await hit("GET", "/lecturer/payouts"), [
+      200,
+      undefined,
+    ])
+    await again(
+      "payout statement",
+      await hit("GET", `/lecturer/payouts/${none}`),
+      [404, "not_found"]
     )
-    eq((await hit("POST", "/lecturer/content/items", {})).calls, 1, "content")
-    const exam = await hit(
-      "GET",
-      "/lecturer/exams/00000000-0000-4000-8000-000000000000/results"
+    await again("content", await hit("POST", "/lecturer/content/items", {}), [
+      400,
+      "invalid_request",
+    ])
+    await again(
+      "exam results",
+      await hit("GET", `/lecturer/exams/${none}/results`),
+      [404, "not_found"]
     )
-    eq(exam.calls, 1, "exam results")
-    eq((await hit("POST", "/lecturer/questions", {})).calls, 1, "questions")
+    await again("questions", await hit("POST", "/lecturer/questions", {}), [
+      400,
+      "invalid_request",
+    ])
     // the guard is still there on every one of them
     const anon = await counted.request(
       "/lecturer/exams/00000000-0000-4000-8000-000000000000/results"
@@ -6504,6 +6609,7 @@ describe("attendance request hardening", () => {
 
 describe("origin guard configuration and headerless writes", () => {
   const mk = (trustedOrigins: string[]) => appWith({ trustedOrigins })
+  let writes = 0
   const write = (
     a: ReturnType<typeof appWith>,
     headers: Record<string, string>
@@ -6512,7 +6618,8 @@ describe("origin guard configuration and headerless writes", () => {
       method: "POST",
       headers: { "content-type": "application/json", ...headers },
       body: JSON.stringify({
-        identifier: "nobody@example.com",
+        // A fresh identifier each time: sign-in failures are counted per identifier, and a shared one would start answering 429 after a few of them.
+        identifier: `nobody-${++writes}@example.com`,
         password: "wrong password!!",
       }),
     })
@@ -6660,13 +6767,33 @@ describe("unexpected errors are logged without personal data", () => {
     }
     eq(logged.length, 2)
     const first = logged[0]!
-    const text = first
-      .map((a) =>
-        typeof a === "string"
-          ? a
-          : JSON.stringify(a, Object.getOwnPropertyNames(Object(a)))
+    // Every logged argument is scanned whole: strings, keys, nested values, errors (name, message, stack, cause) and own properties.
+    const seen = new Set<unknown>()
+    const parts: string[] = []
+    const scan = (v: unknown): void => {
+      if (typeof v === "string") return void parts.push(v)
+      if (v === null || typeof v !== "object") return void parts.push(String(v))
+      if (seen.has(v)) return
+      seen.add(v)
+      for (const k of Object.getOwnPropertyNames(v)) {
+        parts.push(k)
+        scan((v as Record<string, unknown>)[k])
+      }
+      if (v instanceof Error) parts.push(v.name, v.message, v.stack ?? "")
+      if (Array.isArray(v)) for (const x of v) scan(x)
+    }
+    for (const a of first) scan(a)
+    const text = parts.join(" ")
+    // The entry is a flat record of scalars, so nothing nested can carry a value past the scan above.
+    eq(first.length, 2, "the log call has a message and one entry")
+    eq(typeof first[0], "string")
+    for (const [k, v] of Object.entries(first[1] as Record<string, unknown>))
+      eq(
+        ["string", "number", "boolean"].includes(typeof v) ||
+          (k === "constraint" && v === undefined),
+        true,
+        `${k} is a scalar`
       )
-      .join(" ")
     for (const secret of [
       "Secret Pupil Name",
       "NIC-SECRET-123",
@@ -6683,12 +6810,14 @@ describe("unexpected errors are logged without personal data", () => {
       [entry.kind, entry.path, entry.method, typeof entry.code],
       ["database_error", "/students/abc", "POST", "string"]
     )
+    eq(typeof entry.name === "string" && entry.name.length > 0, true, "name")
     eq(
-      Object.keys(entry).sort(),
-      ["code", "constraint", "kind", "method", "name", "path"]
-        .filter((k) => k in entry)
-        .sort()
+      Object.keys(entry)
+        .filter((k) => k !== "constraint")
+        .sort(),
+      ["code", "kind", "method", "name", "path"]
     )
+    if (entry.constraint !== undefined) eq(typeof entry.constraint, "string")
     // an unexpected error that is not a query failure is still logged whole
     eq((logged[1]![1] as Error).message, "programmer error")
   })
@@ -7041,18 +7170,24 @@ describe("fixtures leave constraint enforcement on", () => {
       "origin",
       "role"
     )
-    let message = ""
+    let failure: unknown = null
     try {
       await q(
         `INSERT INTO enrollment (course_id, student_id) VALUES (gen_random_uuid(), gen_random_uuid())`
       )
     } catch (e) {
-      message = String((e as Error).message)
+      failure = e
     }
-    eq(
-      /foreign key|violates/i.test(message),
-      true,
-      "a dangling reference is refused"
-    )
+    // The driver error may sit under a wrapper's `cause`.
+    let db: { code?: string; constraint?: string } | null = null
+    for (let e = failure as any; e && !db; e = e.cause)
+      if (typeof e.code === "string") db = e
+    eq(db?.code, "23503", "a dangling reference is a foreign key violation")
+    if (db?.constraint)
+      eq(
+        /^enrollment_(course|student)_/.test(db.constraint),
+        true,
+        `the constraint is an enrolment foreign key (${db.constraint})`
+      )
   })
 })

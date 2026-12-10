@@ -337,9 +337,13 @@ export function createTermService(db: Db, opts: { now?: () => Date } = {}) {
                   eq(course.termId, id),
                   eq(feeStructure.frequency, "per_term"),
                   eq(feeStructure.isActive, true),
-                  sql`EXISTS (SELECT 1 FROM ${enrollment} WHERE ${enrollment.feeStructureId} = ${feeStructure.id} AND ${enrollment.status} = 'active')`
+                  sql`EXISTS (SELECT 1 FROM ${enrollment} WHERE ${enrollment.feeStructureId} = ${feeStructure.id} AND (${enrollment.status} = 'active' OR (${enrollment.status} = 'completed' AND ${enrollment.endReason} = 'promoted')))`
                 )
               )
+              // Share-locked in id order until this edit commits: removing a rate takes the fee option's row lock first, so it either finishes before the
+              // check below or waits for this edit and is then refused for the new first day.
+              .orderBy(asc(feeStructure.id))
+              .for("share", { of: feeStructure })
             for (const f of fees) {
               // Each enrolment on the fee is looked up the way billing will: the rate for its student's grade on the new first day.
               const enrolled = await tx
@@ -351,7 +355,13 @@ export function createTermService(db: Db, opts: { now?: () => Date } = {}) {
                 .where(
                   and(
                     eq(enrollment.feeStructureId, f.id),
-                    eq(enrollment.status, "active")
+                    or(
+                      eq(enrollment.status, "active"),
+                      and(
+                        eq(enrollment.status, "completed"),
+                        eq(enrollment.endReason, "promoted")
+                      )
+                    )
                   )
                 )
               for (const e of enrolled) {

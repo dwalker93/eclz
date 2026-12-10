@@ -38,7 +38,6 @@ import {
   billingTypeOptions,
   frequencyOptions,
   overdueActionOptions,
-  todayColombo,
 } from "@/hooks/fee-structures/fee-view"
 import type {
   FeeStructureEdit,
@@ -62,6 +61,8 @@ export type FeeCourseOption = {
 
 type FeeStructureFormDialogProps = {
   open: boolean
+  /** The organization's day: the default and the lower limit of a new fee's first rate. */
+  today: string
   onOpenChange: (open: boolean) => void
   /** The structure being edited, or none for a new one. */
   structure?: FeeStructureRow | null
@@ -83,6 +84,7 @@ type FeeStructureFormDialogProps = {
 
 export function FeeStructureFormDialog({
   open,
+  today,
   onOpenChange,
   structure,
   courses,
@@ -134,6 +136,7 @@ export function FeeStructureFormDialog({
             />
           ) : (
             <CreateForm
+              today={today}
               courses={courses}
               coursesLoading={Boolean(coursesLoading)}
               coursesError={coursesError ?? null}
@@ -253,6 +256,7 @@ export function ServerError({ message }: { message: string | null }) {
 }
 
 function CreateForm({
+  today,
   courses,
   coursesLoading,
   coursesError,
@@ -264,6 +268,7 @@ function CreateForm({
   onCancel,
   onSave,
 }: {
+  today: string
   courses: FeeCourseOption[]
   coursesLoading: boolean
   coursesError: string | null
@@ -275,7 +280,6 @@ function CreateForm({
   onCancel: () => void
   onSave: (input: FeeStructureInput | FeeStructureEdit) => Promise<void>
 }) {
-  const today = todayColombo()
   const [form, setForm] = useState<FeeFormState>(() => emptyFeeForm(today))
   const [errors, setErrors] = useState<FeeFormErrors>({})
   const [serverError, setServerError] = useState<string | null>(null)

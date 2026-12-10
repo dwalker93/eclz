@@ -551,6 +551,47 @@ describe("updating", () => {
     )
   })
 
+  test("an enrolment completed by a promotion is still billed, so it locks the billing type and frequency; one that ended another way does not", async () => {
+    const c = await mk(bA)
+    const s = await fees.create(monthly(c))
+    await enrol(c, s.id, "dropped")
+    await enrol(c, s.id)
+    await q(
+      `UPDATE enrollment SET status = 'completed', end_reason = 'promoted' WHERE fee_structure_id = $1 AND status = 'active'`,
+      [s.id]
+    )
+    // The refusal is the billing lock, not some other rule (a course without a term, say).
+    const why = async (change: Record<string, unknown>) => {
+      try {
+        await fees.update({ actor: root, feeStructureId: s.id, ...change })
+      } catch (e) {
+        return (e as Error).message
+      }
+      return ""
+    }
+    eq(
+      (await why({ billingType: "one_time_package" })).includes(
+        "cannot change"
+      ),
+      true
+    )
+    eq(
+      (await why({ frequency: "per_term" })).includes("cannot change") ||
+        (await why({ frequency: "per_term" })).includes("belongs to a term"),
+      true
+    )
+    await q(
+      `UPDATE enrollment SET end_reason = 'dropped' WHERE fee_structure_id = $1 AND status = 'completed'`,
+      [s.id]
+    )
+    eq(
+      (await why({ billingType: "one_time_package" })).includes(
+        "cannot change"
+      ),
+      false
+    )
+  })
+
   test("an enrolment that is not active does not lock it", async () => {
     const c = await mk(bA)
     const s = await fees.create(monthly(c))
@@ -869,6 +910,107 @@ describe("ending and removing rates", () => {
       rateId: added.rates.find((r) => r.effectiveFrom === "2027-05-01")!.id,
     })
     eq(await rateRows(s.id), [[null, "1500.00", "2027-03-01", "2027-05-01"]])
+  })
+
+  describe("a scheduled rate that an invoice already covers", () => {
+    // A billing run bills periods ahead of today, so a rate that starts later can already have priced an invoice. That rate stays.
+    let n = 0
+    const billedItem = async (
+      structureId: string,
+      courseId: string,
+      period: [string, string],
+      cancelled = false
+    ) => {
+      const sid = await id(
+        `INSERT INTO student (student_no, full_name, date_of_birth) VALUES ($1, 'Billed Student', '2014-05-01')`,
+        [`RB-${Math.random().toString(36).slice(2)}-${++n}`]
+      )
+      const enr = await id(
+        `INSERT INTO enrollment (course_id, student_id, fee_structure_id) VALUES ($1, $2, $3)`,
+        [courseId, sid, structureId]
+      )
+      const inv = await id(
+        `INSERT INTO invoice (student_id, branch_id, due_date, subtotal, total) VALUES ($1, $2, CURRENT_DATE + 7, 1900, 1900)`,
+        [sid, bA]
+      )
+      await q(
+        `INSERT INTO invoice_item (invoice_id, kind, amount, enrollment_id, fee_structure_id, period_start, period_end, cancelled_at) VALUES ($1, 'recurring_fee', 1900, $2, $3, $4, $5, ${cancelled ? "now()" : "NULL"})`,
+        [inv, enr, structureId, period[0], period[1]]
+      )
+    }
+    const withScheduledRate = async (to?: string) => {
+      const c = await mk(bA)
+      const s = await fees.create(monthly(c))
+      if (to)
+        await fees.endRate({
+          actor: root,
+          rateId: s.rates[0]!.id,
+          effectiveTo: to,
+        })
+      const added = await fees.addRate({
+        actor: root,
+        feeStructureId: s.id,
+        amount: "1900",
+        effectiveFrom: "2027-05-01",
+      })
+      const rid = added.rates.find((r) => r.effectiveFrom === "2027-05-01")!.id
+      return { c, s, rid }
+    }
+    const deletes = (rid: string) => audits("fee_rate.delete", rid)
+
+    test("it is refused, whole and untouched, and nothing is audited", async () => {
+      const { c, s, rid } = await withScheduledRate()
+      await billedItem(s.id, c, ["2027-05-01", "2027-06-01"])
+      const before = await rateRows(s.id)
+      await fails("invalid_input", () => fees.endRate({ actor: root, rateId: rid }))
+      eq(await rateRows(s.id), before)
+      eq(await deletes(rid), 0)
+    })
+
+    test("a period that starts inside the rate's range blocks it, however late; one that starts on the rate's own end or before its start does not", async () => {
+      // The rate runs 2027-05-01 to 2027-08-01 (a later rate takes over there).
+      const { c, s, rid } = await withScheduledRate()
+      await fees.addRate({
+        actor: root,
+        feeStructureId: s.id,
+        amount: "2100",
+        effectiveFrom: "2027-08-01",
+      })
+      await billedItem(s.id, c, ["2027-07-01", "2027-08-01"])
+      await fails("invalid_input", () => fees.endRate({ actor: root, rateId: rid }))
+      eq(await deletes(rid), 0)
+
+      // The same shape without that item: periods before the rate starts or at its end belong to the neighbours, so the rate can go.
+      const other = await withScheduledRate()
+      await fees.addRate({
+        actor: root,
+        feeStructureId: other.s.id,
+        amount: "2100",
+        effectiveFrom: "2027-08-01",
+      })
+      await billedItem(other.s.id, other.c, ["2027-04-01", "2027-05-01"])
+      await billedItem(other.s.id, other.c, ["2027-08-01", "2027-09-01"])
+      await fees.endRate({ actor: root, rateId: other.rid })
+      eq(await deletes(other.rid), 1)
+    })
+
+    test("a cancelled invoice line no longer holds the rate", async () => {
+      const { c, s, rid } = await withScheduledRate()
+      await billedItem(s.id, c, ["2027-05-01", "2027-06-01"], true)
+      await fees.endRate({ actor: root, rateId: rid })
+      eq(await deletes(rid), 1)
+      eq((await rateRows(s.id)).length, 1)
+    })
+
+    test("only lines of this fee option count", async () => {
+      const { s, rid } = await withScheduledRate()
+      const c2 = await mk(bA)
+      const s2 = await fees.create(monthly(c2))
+      await billedItem(s2.id, c2, ["2027-05-01", "2027-06-01"])
+      await fees.endRate({ actor: root, rateId: rid })
+      eq(await deletes(rid), 1)
+      eq((await rateRows(s.id)).length, 1)
+    })
   })
 
   test("a rate that applies can be ended: today or later, after its start, before its end", async () => {

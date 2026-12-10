@@ -1,5 +1,10 @@
 import { and, eq } from "drizzle-orm"
-import { enrollment, feeException, feeStructure } from "@workspace/db/schema"
+import {
+  course,
+  enrollment,
+  feeException,
+  feeStructure,
+} from "@workspace/db/schema"
 import { writeAudit, isConstraintError } from "./audit"
 import { isCalendarDay } from "./dates"
 import { requireModule } from "./authorization"
@@ -49,10 +54,23 @@ export function createFeeExceptionService(
             "Fee exceptions are not switched on."
           )
         }
+        const [peek] = await tx
+          .select({ courseId: enrollment.courseId })
+          .from(enrollment)
+          .where(eq(enrollment.id, input.enrollmentId))
+        if (!peek) throw new ServiceError("not_found", "Enrolment not found.")
+        // Course first, then the enrolment, then the fee options: the order a fee option change takes its locks in. The enrolment lock holds off an
+        // invoice insert for it (which locks the row FOR SHARE), so a billing run either sees this exception or finishes before it is saved.
+        await tx
+          .select({ id: course.id })
+          .from(course)
+          .where(eq(course.id, peek.courseId))
+          .for("update")
         const [enr] = await tx
           .select()
           .from(enrollment)
           .where(eq(enrollment.id, input.enrollmentId))
+          .for("update")
         if (!enr) throw new ServiceError("not_found", "Enrolment not found.")
         if (enr.status !== "active")
           throw new ServiceError(

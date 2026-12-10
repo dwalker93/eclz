@@ -3,16 +3,6 @@ import type { FeeRateRow, FeeStructureRow, OverdueAction } from "./types"
 
 export type FeeStructureStatus = "active" | "inactive" | "scheduled"
 
-/** Today in the organization's usual zone (Sri Lanka) as YYYY-MM-DD. The server decides what "today" is for every rule; this only labels the screen. */
-export function todayColombo(now: Date = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Colombo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(now)
-}
-
 /** True when the rate applies on `day` (the end day is exclusive). */
 export function rateAppliesOn(rate: FeeRateRow, day: string): boolean {
   return (

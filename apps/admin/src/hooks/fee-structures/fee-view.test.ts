@@ -6,7 +6,6 @@ import {
   rateAppliesOn,
   rateInForce,
   structureStatus,
-  todayColombo,
 } from "./fee-view"
 import type { FeeRateRow, FeeStructureRow } from "./types"
 
@@ -124,10 +123,6 @@ describe("text", () => {
     expect(formatAmount("1500.00")).toBe("1,500.00")
     expect(formatAmount("45000.5")).toBe("45,000.50")
     expect(formatAmount("9999999999.99")).toBe("9,999,999,999.99")
-  })
-  test("today is a YYYY-MM-DD day in Sri Lanka", () => {
-    expect(todayColombo(new Date("2027-03-01T20:00:00Z"))).toBe("2027-03-02")
-    expect(todayColombo(new Date("2027-03-01T10:00:00Z"))).toBe("2027-03-01")
   })
 })
 

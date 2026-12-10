@@ -6,8 +6,10 @@
  * The invariant checked after every race: a billed per-term item always carries the term's first day as it is now.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { sql } from "drizzle-orm"
 import {
   createEnrollmentService,
+  createFeeExceptionService,
   createInvoicingService,
   createTermService,
 } from "../src"
@@ -72,13 +74,66 @@ describe.skipIf(!pgUrl)("billing run vs term dates (real PostgreSQL)", () => {
       [st, grade]
     )
     const r = await enrol.enrollStudent({ studentId: st, courseId: c })
-    return { term, enr: r.enrollment.id }
+    return { term, fee, enr: r.enrollment.id }
   }
 
-  test("whichever of the two commits first, a billed per-term item carries the term's first day", async () => {
-    let changed = 0
-    let billed = 0
-    for (let round = 0; round < 40; round++) {
+  const day = (v: unknown) =>
+    v instanceof Date ? v.toISOString().slice(0, 10) : String(v)
+  const billedDays = async (enr: string) =>
+    (
+      await s.q(
+        `SELECT period_start FROM invoice_item WHERE enrollment_id = $1 AND kind = 'recurring_fee' AND cancelled_at IS NULL`,
+        [enr]
+      )
+    ).map((i) => day(i.period_start))
+  const termStart = async (term: string) =>
+    day(
+      (
+        await s.q(`SELECT starts_on FROM academic_term WHERE id = $1`, [term])
+      )[0]!.starts_on
+    )
+  const refused = async (p: Promise<unknown>) => {
+    try {
+      await p
+    } catch (e) {
+      return (e as { code?: string }).code ?? "no code"
+    }
+    return null
+  }
+
+  test("the term edit commits between the plan and the insert: the edit stands, nothing is billed for the old first day, the next run bills the new one", async () => {
+    const { term, enr } = await perTermEnrolment()
+    let edit: string | null = "not run"
+    const run = await createInvoicingService(s.db, {
+      now: clock,
+      afterPlan: async () => {
+        edit = await refused(
+          terms.update({ actor: s.root, termId: term, startsOn: "2027-03-02" })
+        )
+      },
+    }).generateRecurringInvoices({ enrollmentIds: [enr] })
+    expect(edit).toBeNull()
+    expect(run.invoicesCreated.length).toBe(0)
+    expect(await termStart(term)).toBe("2027-03-02")
+    expect(await billedDays(enr)).toEqual([])
+    await invoicing.generateRecurringInvoices({ enrollmentIds: [enr] })
+    expect(await billedDays(enr)).toEqual(["2027-03-02"])
+  })
+
+  test("the billing run commits first: the term edit is refused as invalid_input and the first day stays", async () => {
+    const { term, enr } = await perTermEnrolment()
+    await invoicing.generateRecurringInvoices({ enrollmentIds: [enr] })
+    expect(await billedDays(enr)).toEqual(["2027-03-01"])
+    expect(
+      await refused(
+        terms.update({ actor: s.root, termId: term, startsOn: "2027-03-02" })
+      )
+    ).toBe("invalid_input")
+    expect(await termStart(term)).toBe("2027-03-01")
+  })
+
+  test("a race between the two, whichever way it falls: a refused edit is invalid_input and changes nothing, an accepted edit is stored, and every billed item has the term's first day", async () => {
+    for (let round = 0; round < 20; round++) {
       const { term, enr } = await perTermEnrolment()
       const startsOn = round % 2 === 0 ? "2027-03-02" : "2027-03-03"
       const [run, edit] = await Promise.allSettled([
@@ -86,24 +141,80 @@ describe.skipIf(!pgUrl)("billing run vs term dates (real PostgreSQL)", () => {
         terms.update({ actor: s.root, termId: term, startsOn }),
       ])
       expect(run.status).toBe("fulfilled")
-      const items = await s.q(
-        `SELECT period_start FROM invoice_item WHERE enrollment_id = $1 AND kind = 'recurring_fee' AND cancelled_at IS NULL`,
-        [enr]
-      )
-      const [t] = await s.q(
-        `SELECT starts_on FROM academic_term WHERE id = $1`,
-        [term]
-      )
-      const day = (v: unknown) =>
-        v instanceof Date ? v.toISOString().slice(0, 10) : String(v)
-      if (edit.status === "fulfilled") changed++
-      for (const i of items) {
-        billed++
-        expect(day(i.period_start)).toBe(day(t!.starts_on))
+      const start = await termStart(term)
+      if (edit.status === "fulfilled") expect(start).toBe(startsOn)
+      else {
+        expect((edit.reason as { code?: string }).code).toBe("invalid_input")
+        expect(start).toBe("2027-03-01")
       }
+      for (const d of await billedDays(enr)) expect(d).toBe(start)
     }
-    // Both sides did real work across the rounds, so the invariant above was exercised.
-    expect(changed).toBeGreaterThan(0)
-    expect(billed).toBeGreaterThan(0)
+  })
+
+  test("a rate removal holding the fee option's lock: the term edit waits for it and is then refused for lack of a rate", async () => {
+    const { term, fee } = await perTermEnrolment()
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    let locked!: () => void
+    const held = new Promise<void>((r) => (locked = r))
+    // What `endRate` does first: it takes the fee option's row lock, and it ends the rate before it commits.
+    const removal = s.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT id FROM fee_structure WHERE id = ${fee} FOR UPDATE`
+      )
+      locked()
+      await gate
+      await tx.execute(
+        sql`UPDATE fee_rate SET effective_to = '2027-03-01' WHERE fee_structure_id = ${fee}`
+      )
+    })
+    await held
+    let settled = false
+    const edit = refused(
+      terms.update({ actor: s.root, termId: term, startsOn: "2027-03-02" })
+    ).finally(() => (settled = true))
+    await new Promise((r) => setTimeout(r, 400))
+    expect(settled).toBe(false)
+    release()
+    await removal
+    expect(await edit).toBe("invalid_input")
+    expect(await termStart(term)).toBe("2027-03-01")
+  })
+
+  test("a fee exception waits for an invoice insert that holds the enrolment, so a billing run sees it or finishes first", async () => {
+    const { enr } = await perTermEnrolment()
+    await s.q(
+      `UPDATE organization SET enabled_modules = jsonb_set(COALESCE(enabled_modules, '{}'::jsonb), '{fee_exceptions}', 'true')`
+    )
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    let locked!: () => void
+    const held = new Promise<void>((r) => (locked = r))
+    // What the insert transaction does: it share-locks the enrolment until it commits.
+    const insert = s.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT id FROM enrollment WHERE id = ${enr} FOR SHARE`
+      )
+      locked()
+      await gate
+    })
+    await held
+    let settled = false
+    const exception = createFeeExceptionService(s.db, { now: clock })
+      .createFeeException({
+        enrollmentId: enr,
+        kind: "discount",
+        discountType: "percent",
+        discountValue: "10",
+        effectiveFrom: "2027-03-01",
+        reason: "Late",
+        createdBy: s.root,
+      })
+      .finally(() => (settled = true))
+    await new Promise((r) => setTimeout(r, 400))
+    expect(settled).toBe(false)
+    release()
+    await insert
+    await exception
   })
 })
