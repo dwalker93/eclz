@@ -254,6 +254,67 @@ describe("a period planned from rows that change before the insert", () => {
     )
   })
 
+  describe("an alternate option that priced a past period", () => {
+    // The exception ended before today, so it no longer holds the option's billing type and frequency; March is still priced by the alternate.
+    const withEndedAlternate = async () => {
+      const s = await setup("monthly")
+      const alt = await id(
+        `INSERT INTO fee_structure (branch_id, course_id, name, billing_type, frequency) VALUES ($1,$2,$3,'recurring','monthly')`,
+        [branch, s.c, `Alt ${++n}`]
+      )
+      await q(
+        `INSERT INTO fee_rate (fee_structure_id, amount, effective_from) VALUES ($1, 7000, '2020-01-01')`,
+        [alt]
+      )
+      await exc.createFeeException({
+        enrollmentId: s.enr,
+        kind: "alternate_option",
+        alternateFeeStructureId: alt,
+        effectiveFrom: "2027-03-01",
+        effectiveTo: "2027-03-05",
+        reason: "Early weeks",
+        createdBy: root,
+      })
+      return { ...s, alt }
+    }
+
+    test("it is changed to another cycle after the plan: the March line is not billed, and the next run reports it", async () => {
+      const s = await withEndedAlternate()
+      const r = await runWith(async () => {
+        await q(`UPDATE fee_structure SET frequency = 'per_term' WHERE id = $1`, [s.alt])
+      }, s.enr)
+      eq(r.invoicesCreated.length, 0)
+      eq((await billedItems(s.enr)).filter((i) => i.p === "2027-03-01").length, 0)
+      const again = await plain(s.enr)
+      eq(
+        again.failures.some((f) => f.code === "fee_structure_invalid" && f.periodStart === "2027-03-01"),
+        true
+      )
+      eq((await billedItems(s.enr)).filter((i) => i.p === "2027-03-01").length, 0)
+    })
+
+    test("it becomes a package after the plan: the March line is not billed", async () => {
+      const s = await withEndedAlternate()
+      const r = await runWith(async () => {
+        await q(`UPDATE fee_structure SET billing_type = 'one_time_package', frequency = NULL WHERE id = $1`, [s.alt])
+      }, s.enr)
+      eq(r.invoicesCreated.length, 0)
+      eq((await billedItems(s.enr)).filter((i) => i.p === "2027-03-01").length, 0)
+    })
+
+    test("it is unchanged, or only renamed, after the plan: the line is inserted at the alternate's price", async () => {
+      const s = await withEndedAlternate()
+      const r = await runWith(async () => {
+        await q(`UPDATE fee_structure SET name = 'Renamed alternate' WHERE id = $1`, [s.alt])
+      }, s.enr)
+      eq(r.invoicesCreated.length > 0, true)
+      eq(
+        (await billedItems(s.enr)).filter((i) => i.p === "2027-03-01").map((i) => i.amount),
+        ["7000.00"]
+      )
+    })
+  })
+
   test("the student's grade is corrected after the plan (no fixed billing grade): the old grade's price is not billed", async () => {
     const s = await setup("per_term")
     const g7 = String(

@@ -1,12 +1,38 @@
-import type { StudentStatus } from "@/lib/students-data"
+import type { GradeStage, StudentStatus } from "@/lib/students-data"
 
-/** One row of `GET /admin/students`. */
+/** One row of `GET /admin/students`: what the directory table shows. */
 export type StudentRow = {
   id: string
   studentNo: string
   fullName: string
   status: StudentStatus
   dateOfBirth: string | null
+  contactPhone: string | null
+  contactEmail: string | null
+  /** An instant (ISO timestamp); shown as a date in the organization's time zone. */
+  createdAt: string
+  /** The student has a login. */
+  portalLinked: boolean
+  /** The grade open on the organization's day, with its stage; null when the student has none today. */
+  gradeName: string | null
+  gradeStage: GradeStage | null
+  /** The branch marked primary. */
+  primaryBranch: string | null
+  /** Active enrolments in the branches the signed-in staff member may see. */
+  activeEnrolments: number
+}
+
+/** `GET /admin/students`: one page, and how many students match in all. */
+export type StudentList = { students: StudentRow[]; total: number }
+
+/** `GET /admin/students/summary`: counts over every student the staff member may see, not narrowed by the directory's filters. */
+export type StudentSummary = {
+  total: number
+  active: number
+  newThisMonth: number
+  belowGuardianAge: number
+  portalLinked: number
+  guardianRequiredBelowAge: number
 }
 
 /** `GET /admin/students/:id`: the student, parents, branches, grade history and login. Enrolments are read separately (`hooks/enrollments`). */
@@ -23,6 +49,8 @@ export type StudentDetail = {
     nic: string | null
     contactEmail: string | null
     contactPhone: string | null
+    /** An instant (ISO timestamp). */
+    createdAt: string
   }
   guardians: {
     id: string
@@ -55,7 +83,15 @@ export type StudentDetail = {
   } | null
 }
 
-export type StudentListParams = { search: string; page: number }
+/** One page of the directory. A filter left out, or "all", is not applied. `gradeLevelId` may be "none": students with no grade today. */
+export type StudentListParams = {
+  search: string
+  page: number
+  status?: string
+  branchId?: string
+  gradeLevelId?: string
+  courseId?: string
+}
 
 export type GuardianRegistration = {
   fullName: string

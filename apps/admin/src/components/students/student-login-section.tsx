@@ -2,167 +2,55 @@
 
 import { useState } from "react"
 
+import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
-import { Separator } from "@workspace/ui/components/separator"
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@workspace/ui/components/sheet"
-import { Skeleton } from "@workspace/ui/components/skeleton"
-import { CheckIcon, CopyIcon, KeyRoundIcon, UserPlusIcon } from "lucide-react"
+  CheckIcon,
+  CopyIcon,
+  KeyRoundIcon,
+  Link2Icon,
+  ShieldCheckIcon,
+  UserPlusIcon,
+} from "lucide-react"
 
-import { StudentEnrollmentsSection } from "@/components/enrollments/student-enrollments-section"
-import { StudentGradeSection } from "@/components/students/student-grade-section"
-import { StudentGuardiansSection } from "@/components/students/student-guardians-section"
-import { StudentProfileSection } from "@/components/students/student-profile-section"
-import { StudentStatusBadge } from "@/components/students/student-status-badge"
+import { SectionTitle } from "@/components/students/section-title"
 import { useGrantStudentLogin } from "@/hooks/students/use-grant-student-login"
 import { useIssueStudentPassword } from "@/hooks/students/use-issue-student-password"
-import { useStudent } from "@/hooks/students/use-student"
 import type { StudentDetail } from "@/hooks/students/types"
 import { ApiError } from "@/lib/api-client"
-import { formatDisplayDate } from "@/lib/students-data"
 
 const message = (e: unknown) =>
   e instanceof ApiError ? e.message : "Something went wrong. Try again."
 
-/** One student: the basics, the parents, and how the student signs in (give a login, issue a temporary password). Opens from a row of the list. */
-export function StudentSheet({
-  studentId,
-  note = null,
-  onClose,
-}: {
-  studentId: string | null
-  /** A line shown at the top, e.g. after registering: a known parent was linked. */
-  note?: string | null
-  onClose: () => void
-}) {
+/** The title of the portal section and whether the student has a login. */
+function PortalHeading({ linked }: { linked: boolean }) {
   return (
-    <Sheet
-      open={studentId !== null}
-      onOpenChange={(open) => !open && onClose()}
-    >
-      <SheetContent className="w-full overflow-y-auto sm:max-w-md">
-        {studentId ? <Body studentId={studentId} note={note} /> : null}
-      </SheetContent>
-    </Sheet>
-  )
-}
-
-function Body({ studentId, note }: { studentId: string; note: string | null }) {
-  const query = useStudent(studentId)
-  if (query.isPending) {
-    return (
-      <div className="flex flex-col gap-3 p-4">
-        <Skeleton className="h-6 w-2/3" />
-        <Skeleton className="h-4 w-1/2" />
-        <Skeleton className="h-24 w-full" />
-      </div>
-    )
-  }
-  // A refresh that failed while the details are on screen keeps them (and the temporary password just issued, which cannot be read again) and says so inline.
-  // The panel is replaced by the error only when there is nothing to show yet, or the server now refuses this person (signed out, or no longer allowed).
-  const refused =
-    query.error instanceof ApiError &&
-    (query.error.status === 401 || query.error.status === 403)
-  if (query.isError && (!query.data || refused)) {
-    return (
-      <div
-        role="alert"
-        className="flex flex-col items-start gap-3 p-4 text-sm text-destructive"
-      >
-        <p>{message(query.error)}</p>
-        <Button
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <SectionTitle
+        icon={<Link2Icon aria-hidden="true" />}
+        title="Portal account"
+      />
+      {linked ? (
+        <Badge
           variant="outline"
-          size="sm"
-          onClick={() => void query.refetch()}
+          className="gap-1.5 rounded-full border-emerald-600/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
         >
-          Try again
-        </Button>
-      </div>
-    )
-  }
-  const { student, guardians, login, branches, levels } = query.data!
-  return (
-    <>
-      <SheetHeader>
-        <SheetTitle>{student.fullName}</SheetTitle>
-        <SheetDescription className="flex items-center gap-2">
-          <span className="font-mono">{student.studentNo}</span>
-          <StudentStatusBadge status={student.status} />
-        </SheetDescription>
-      </SheetHeader>
-      <div className="flex flex-col gap-5 px-4 pb-6 text-sm">
-        {query.isError ? (
-          <div
-            role="alert"
-            className="flex items-center justify-between gap-3 text-destructive"
-          >
-            <p>
-              Could not refresh these details: {message(query.error)} What is
-              shown may be out of date.
-            </p>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={query.isFetching}
-              onClick={() => void query.refetch()}
-            >
-              Try again
-            </Button>
-          </div>
-        ) : null}
-        {note ? (
-          <p role="status" className="text-muted-foreground">
-            {note}
-          </p>
-        ) : null}
-        <StudentProfileSection student={student} />
-        <Separator />
-        <StudentGuardiansSection studentId={studentId} guardians={guardians} />
-        <Separator />
-        <StudentGradeSection studentId={studentId} levels={levels} />
-        <Separator />
-        <section className="flex flex-col gap-2">
-          <h3 className="font-medium">Branches</h3>
-          <ul className="flex flex-col gap-1">
-            {branches.map((b) => (
-              <li key={b.branchId}>
-                {b.name}
-                {b.isPrimary ? (
-                  <span className="text-muted-foreground"> · primary</span>
-                ) : null}
-                <span className="text-muted-foreground">
-                  {" "}
-                  · since {formatDisplayDate(b.joinedOn)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-        <Separator />
-        <StudentEnrollmentsSection
-          studentId={studentId}
-          studentName={student.fullName}
-        />
-        <Separator />
-        <LoginSection
-          studentId={studentId}
-          login={login}
-          refreshing={query.isFetching}
-          onRefresh={() => void query.refetch()}
-        />
-      </div>
-    </>
+          <ShieldCheckIcon aria-hidden="true" />
+          Linked user
+        </Badge>
+      ) : (
+        <Badge variant="outline" className="rounded-full">
+          No login linked
+        </Badge>
+      )}
+    </div>
   )
 }
 
-function LoginSection({
+/** How the student signs in: give a login, issue a temporary password. The password is shown once and never kept. */
+export function LoginSection({
   studentId,
   login,
   refreshing,
@@ -217,7 +105,7 @@ function LoginSection({
   if (!login && granted) {
     return (
       <section className="flex flex-col gap-3">
-        <h3 className="font-medium">Student sign-in</h3>
+        <PortalHeading linked />
         <p role="status" className="text-muted-foreground">
           The login was created. The details have not refreshed yet, so the
           sign-in options are not shown.
@@ -237,7 +125,7 @@ function LoginSection({
   if (!login) {
     return (
       <section className="flex flex-col gap-3">
-        <h3 className="font-medium">Student sign-in</h3>
+        <PortalHeading linked={false} />
         <p className="text-muted-foreground">
           This student has no login yet. Give an email, a username, or both;
           then issue a temporary password.
@@ -296,7 +184,7 @@ function LoginSection({
 
   return (
     <section className="flex flex-col gap-3">
-      <h3 className="font-medium">Student sign-in</h3>
+      <PortalHeading linked />
       <dl className="grid grid-cols-[8rem_1fr] gap-y-1.5">
         <dt className="text-muted-foreground">Username</dt>
         <dd>{login.username ?? "—"}</dd>

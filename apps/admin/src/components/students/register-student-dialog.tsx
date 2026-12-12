@@ -24,7 +24,10 @@ import {
 import { useBranches } from "@/hooks/branches/use-branches"
 import { OrganizationDayStatus } from "@/components/organization/organization-day-gate"
 import { useOrganization } from "@/hooks/organization/use-organization"
-import { useOrganizationDay } from "@/hooks/organization/use-organization-day"
+import {
+  dayBlocksSubmit,
+  useOrganizationDay,
+} from "@/hooks/organization/use-organization-day"
 import { guardianAdvice, guardianNeed } from "@/hooks/students/guardian-age"
 import { useGradeLevels } from "@/hooks/grade-levels/use-grade-levels"
 import {
@@ -489,7 +492,7 @@ function Form({
         >
           Cancel
         </Button>
-        <Button type="submit" disabled={saving || day.status !== "ready"}>
+        <Button type="submit" disabled={saving || dayBlocksSubmit(day)}>
           {saving ? "Adding…" : "Add student"}
         </Button>
       </DialogFooter>

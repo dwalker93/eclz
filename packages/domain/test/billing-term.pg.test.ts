@@ -168,17 +168,24 @@ describe.skipIf(!pgUrl)("billing run vs term dates (real PostgreSQL)", () => {
         sql`UPDATE fee_rate SET effective_to = '2027-03-01' WHERE fee_structure_id = ${fee}`
       )
     })
-    await held
     let settled = false
-    const edit = refused(
-      terms.update({ actor: s.root, termId: term, startsOn: "2027-03-02" })
-    ).finally(() => (settled = true))
-    await new Promise((r) => setTimeout(r, 400))
-    expect(settled).toBe(false)
-    release()
-    await removal
-    expect(await edit).toBe("invalid_input")
-    expect(await termStart(term)).toBe("2027-03-01")
+    let edit: Promise<unknown> | undefined
+    try {
+      await Promise.race([held, removal])
+      edit = refused(
+        terms.update({ actor: s.root, termId: term, startsOn: "2027-03-02" })
+      ).finally(() => (settled = true))
+      await new Promise((r) => setTimeout(r, 400))
+      expect(settled).toBe(false)
+      release()
+      await removal
+      expect(await edit).toBe("invalid_input")
+      expect(await termStart(term)).toBe("2027-03-01")
+    } finally {
+      // A failed assertion must not leave the held transaction open or the edit waiting on it.
+      release()
+      await Promise.allSettled([removal, edit])
+    }
   })
 
   test("a fee exception waits for an invoice insert that holds the enrolment, so a billing run sees it or finishes first", async () => {
@@ -198,23 +205,30 @@ describe.skipIf(!pgUrl)("billing run vs term dates (real PostgreSQL)", () => {
       locked()
       await gate
     })
-    await held
     let settled = false
-    const exception = createFeeExceptionService(s.db, { now: clock })
-      .createFeeException({
-        enrollmentId: enr,
-        kind: "discount",
-        discountType: "percent",
-        discountValue: "10",
-        effectiveFrom: "2027-03-01",
-        reason: "Late",
-        createdBy: s.root,
-      })
-      .finally(() => (settled = true))
-    await new Promise((r) => setTimeout(r, 400))
-    expect(settled).toBe(false)
-    release()
-    await insert
-    await exception
+    let exception: Promise<unknown> | undefined
+    try {
+      await Promise.race([held, insert])
+      exception = createFeeExceptionService(s.db, { now: clock })
+        .createFeeException({
+          enrollmentId: enr,
+          kind: "discount",
+          discountType: "percent",
+          discountValue: "10",
+          effectiveFrom: "2027-03-01",
+          reason: "Late",
+          createdBy: s.root,
+        })
+        .finally(() => (settled = true))
+      await new Promise((r) => setTimeout(r, 400))
+      expect(settled).toBe(false)
+      release()
+      await insert
+      await exception
+    } finally {
+      // A failed assertion must not leave the held transaction open or the exception waiting on it.
+      release()
+      await Promise.allSettled([insert, exception])
+    }
   })
 })

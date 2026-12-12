@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import {
+  accessLabel,
   dayBefore,
   enrollableCourses,
   feeChoice,
@@ -160,5 +161,32 @@ describe("fee options", () => {
     expect(feeChoice([fee("old", { isActive: false })], null)).toEqual({
       kind: "choose",
     })
+  })
+})
+
+describe("the access badge", () => {
+  const e = (o: Partial<Parameters<typeof accessLabel>[0]> = {}) => ({
+    status: "active",
+    accessStatus: "active",
+    accessStartsOn: "2027-01-01",
+    accessEndsOn: null as string | null,
+    ...o,
+  })
+  test("access is in effect inside its range, and the end day is the first without it", () => {
+    expect(accessLabel(e(), "2027-03-10")).toBe("Access active")
+    expect(accessLabel(e({ accessEndsOn: "2027-04-01" }), "2027-03-31")).toBe("Access active")
+    expect(accessLabel(e({ accessEndsOn: "2027-04-01" }), "2027-04-01")).toBe("No access")
+    expect(accessLabel(e({ accessStartsOn: "2027-03-10" }), "2027-03-10")).toBe("Access active")
+    expect(accessLabel(e({ accessStartsOn: "2027-03-11" }), "2027-03-10")).toBe("No access")
+  })
+  test("a completed enrolment keeps its access until the end; a dropped or transferred one has none", () => {
+    expect(accessLabel(e({ status: "completed" }), "2027-03-10")).toBe("Access active")
+    expect(accessLabel(e({ status: "dropped" }), "2027-03-10")).toBe("No access")
+    expect(accessLabel(e({ status: "transferred" }), "2027-03-10")).toBe("No access")
+  })
+  test("the overdue overlay shows as restricted only while access would otherwise be in effect", () => {
+    expect(accessLabel(e({ accessStatus: "restricted" }), "2027-03-10")).toBe("Restricted")
+    expect(accessLabel(e({ accessStatus: "restricted", status: "dropped" }), "2027-03-10")).toBe("No access")
+    expect(accessLabel(e({ accessStatus: "restricted", accessEndsOn: "2027-03-01" }), "2027-03-10")).toBe("No access")
   })
 })

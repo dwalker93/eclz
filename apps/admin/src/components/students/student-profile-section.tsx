@@ -5,7 +5,7 @@ import type { FormEvent } from "react"
 
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
-import { PencilIcon } from "lucide-react"
+import { PencilIcon, UserRoundIcon } from "lucide-react"
 
 import {
   Field,
@@ -13,7 +13,10 @@ import {
   ServerError,
 } from "@/components/fee-structures/fee-structure-form-dialog"
 import { OrganizationDayStatus } from "@/components/organization/organization-day-gate"
-import { useOrganizationDay } from "@/hooks/organization/use-organization-day"
+import {
+  dayBlocksSubmit,
+  useOrganizationDay,
+} from "@/hooks/organization/use-organization-day"
 import {
   parseProfileEdit,
   profileFormFrom,
@@ -28,7 +31,24 @@ import {
   STATUS_LABELS,
   type StudentStatus,
 } from "@/lib/students-data"
+import { SectionTitle } from "@/components/students/section-title"
 
+function ProfileField({
+  label,
+  value,
+}: {
+  label: string
+  value: string | null
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+        {label}
+      </dt>
+      <dd className="text-sm">{value || "Not recorded"}</dd>
+    </div>
+  )
+}
 /** The student's own details. Only changed fields are sent; the server's guardian-age message is shown as it is. */
 export function StudentProfileSection({
   student,
@@ -44,16 +64,14 @@ export function StudentProfileSection({
         onDone={() => setEditing(false)}
       />
     )
-  const row = (label: string, value: string | null) => (
-    <>
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="break-words">{value || "—"}</dd>
-    </>
-  )
+
   return (
     <section className="flex flex-col gap-2">
       <div className="flex items-center justify-between">
-        <h3 className="font-medium">Profile</h3>
+        <SectionTitle
+          icon={<UserRoundIcon aria-hidden="true" />}
+          title="Profile & contact"
+        />
         <Button
           type="button"
           variant="outline"
@@ -64,16 +82,18 @@ export function StudentProfileSection({
           Edit
         </Button>
       </div>
-      <dl className="grid grid-cols-[8rem_1fr] gap-y-1.5">
-        {row(
-          "Date of birth",
-          student.dateOfBirth ? formatDisplayDate(student.dateOfBirth) : null
-        )}
-        {row("Gender", student.gender)}
-        {row("School", student.schoolName)}
-        {row("NIC", student.nic)}
-        {row("Contact phone", student.contactPhone)}
-        {row("Contact email", student.contactEmail)}
+      <dl className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
+        <ProfileField
+          label="Date of birth"
+          value={
+            student.dateOfBirth ? formatDisplayDate(student.dateOfBirth) : null
+          }
+        />
+        <ProfileField label="Gender" value={student.gender} />
+        <ProfileField label="School" value={student.schoolName} />
+        <ProfileField label="NIC" value={student.nic} />
+        <ProfileField label="Contact phone" value={student.contactPhone} />
+        <ProfileField label="Contact email" value={student.contactEmail} />
       </dl>
     </section>
   )
@@ -154,7 +174,10 @@ function EditForm({
   )
   return (
     <form noValidate onSubmit={submit} className="flex flex-col gap-3">
-      <h3 className="font-medium">Edit profile</h3>
+      <SectionTitle
+        icon={<UserRoundIcon aria-hidden="true" />}
+        title="Edit profile"
+      />
       {text("fullName", "Full name", false)}
       {text("dateOfBirth", "Date of birth", false, "date")}
       {text("gender", "Gender")}
@@ -177,7 +200,7 @@ function EditForm({
       <ServerError message={serverError} />
       <OrganizationDayStatus day={day} />
       <div className="flex gap-2">
-        <Button type="submit" disabled={saving || day.status !== "ready"}>
+        <Button type="submit" disabled={saving || dayBlocksSubmit(day)}>
           {saving ? "Saving…" : "Save"}
         </Button>
         <Button

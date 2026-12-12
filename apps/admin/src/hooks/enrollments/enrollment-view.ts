@@ -14,6 +14,25 @@ export const lastAccessDay = (
   e: Pick<EnrollmentRow, "accessEndsOn">
 ): string | null => (e.accessEndsOn ? dayBefore(e.accessEndsOn) : null)
 
+export type AccessLabel = "Access active" | "Restricted" | "No access"
+
+/**
+ * What an enrolment's access badge says on a day. Access is in effect while the enrolment is active or completed and the day is inside its access range
+ * (the end is exclusive); the overdue overlay then marks it restricted. An enrolment that is over, not started, or past its end has no access at all, so
+ * the overlay is not shown on it.
+ */
+export function accessLabel(
+  e: Pick<EnrollmentRow, "status" | "accessStatus" | "accessStartsOn" | "accessEndsOn">,
+  today: string
+): AccessLabel {
+  const inEffect =
+    (e.status === "active" || e.status === "completed") &&
+    e.accessStartsOn <= today &&
+    (e.accessEndsOn === null || today < e.accessEndsOn)
+  if (!inEffect) return "No access"
+  return e.accessStatus === "restricted" ? "Restricted" : "Access active"
+}
+
 export const statusLabels: Record<string, string> = {
   active: "Active",
   dropped: "Dropped",

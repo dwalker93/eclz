@@ -44,7 +44,7 @@ describe("createDefaultApi", () => {
     eq((await call("/auth/me", { cookie: s.cookie })).json.restriction, null, "fully signed in");
 
     const empty = await call("/admin/students", { cookie: s.cookie });
-    eq([empty.status, empty.json], [200, { students: [] }], "empty list on a new database");
+    eq([empty.status, empty.json], [200, { students: [], total: 0 }], "empty list on a new database");
     const branchId = String((await q(`SELECT id FROM branch LIMIT 1`))[0]!.id);
     const made = await call("/admin/students", { method: "POST", cookie: s.cookie, body: { branchId, fullName: "Nimal Perera", dateOfBirth: "2010-04-02", contactPhone: "0771234567" } });
     eq(made.status < 300, true, `register: ${JSON.stringify(made.json)}`);

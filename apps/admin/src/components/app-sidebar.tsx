@@ -14,6 +14,7 @@ import {
 import { usePathname } from "next/navigation"
 
 import { sidebarNav } from "@/lib/navigation"
+import Link from "next/link"
 
 export function AppSidebar() {
   const pathname = usePathname()
@@ -31,7 +32,7 @@ export function AppSidebar() {
                 {group.items.map(({ title, url, icon: Icon, badge }) => (
                   <SidebarMenuItem key={title}>
                     <SidebarMenuButton
-                      render={<a href={url} />}
+                      render={<Link href={url} />}
                       isActive={url !== "#" && pathname === url}
                     >
                       <Icon />

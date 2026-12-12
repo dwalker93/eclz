@@ -43,6 +43,7 @@ import { useFeeStructures } from "@/hooks/fee-structures/use-fee-structures"
 import { useIntakes } from "@/hooks/intakes/use-intakes"
 import { ApiError } from "@/lib/api-client"
 import { OrganizationDayGate } from "@/components/organization/organization-day-gate"
+import { useDaySubmitBlocked } from "@/hooks/organization/use-organization-day"
 
 type EnrollDialogProps = {
   open: boolean
@@ -107,6 +108,7 @@ function EnrollForm({
   const coursesQuery = useCourses()
   const intakesQuery = useIntakes()
   const feesQuery = useFeeStructures()
+  const dayBlocked = useDaySubmitBlocked()
 
   const courses = useMemo(
     () => enrollableCourses(coursesQuery.data ?? []),
@@ -460,7 +462,7 @@ function EnrollForm({
         <Button
           type="submit"
           form="enroll-form"
-          disabled={saving || Boolean(course && !feesReady)}
+          disabled={saving || dayBlocked || Boolean(course && !feesReady)}
         >
           {saving ? "Enrolling…" : form.override ? "Enrol anyway" : "Enrol"}
         </Button>
