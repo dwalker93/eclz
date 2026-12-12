@@ -366,7 +366,7 @@ describe("branch, list, get, update", () => {
     const a = await students.register(adult({ fullName: "Zed Unique Alpha", branchId: b1, contactPhone: "0779990001" }));
     const b = await students.register(adult({ fullName: "Zed Unique Beta", branchId: b2 }));
     await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,false)`, [a.student.id, b2]);
-    const names = async (scope: "all" | string[], search = "Zed Unique") => (await students.list({ scope, search })).map((s) => s.fullName);
+    const names = async (scope: "all" | string[], search = "Zed Unique") => (await students.list({ scope, search })).students.map((s) => s.fullName);
     eq(await names("all"), ["Zed Unique Alpha", "Zed Unique Beta"]);
     eq(await names([b1]), ["Zed Unique Alpha"]);
     eq(await names([b2]), ["Zed Unique Alpha", "Zed Unique Beta"]);
@@ -380,7 +380,7 @@ describe("branch, list, get, update", () => {
     await students.register(adult({ fullName: "UnderXScore Pupil" }));
     eq(await names("all", "Pct100%"), ["Pct100% Complete"]);
     eq(await names("all", "Under_Score"), ["Under_Score Pupil"]);
-    eq((await students.list({ scope: "all", search: "Zed Unique", limit: 1, offset: 1 })).map((s) => s.fullName), ["Zed Unique Beta"]);
+    eq((await students.list({ scope: "all", search: "Zed Unique", limit: 1, offset: 1 })).students.map((s) => s.fullName), ["Zed Unique Beta"]);
   });
 
   test("get returns guardians, branches and enrolments", async () => {

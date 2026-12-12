@@ -3,6 +3,7 @@
 import { useState } from "react"
 
 import { Button } from "@workspace/ui/components/button"
+import { CalendarDaysIcon } from "lucide-react"
 
 import {
   Field,
@@ -10,11 +11,13 @@ import {
   ServerError,
 } from "@/components/fee-structures/fee-structure-form-dialog"
 import { OrganizationDayGate } from "@/components/organization/organization-day-gate"
+import { useDaySubmitBlocked } from "@/hooks/organization/use-organization-day"
 import { useGradeLevels } from "@/hooks/grade-levels/use-grade-levels"
 import type { StudentDetail } from "@/hooks/students/types"
 import { useSetStudentGrade } from "@/hooks/students/use-student-mutations"
 import { ApiError } from "@/lib/api-client"
 import { formatDisplayDate } from "@/lib/students-data"
+import { SectionTitle } from "@/components/students/section-title"
 
 const REASONS = {
   admission: "Admission",
@@ -46,6 +49,7 @@ function GradeSection({
 }) {
   const grades = useGradeLevels()
   const setGrade = useSetStudentGrade(studentId)
+  const dayBlocked = useDaySubmitBlocked()
   const [open, setOpen] = useState(false)
   const [choice, setChoice] = useState("")
   const [error, setError] = useState<string | null>(null)
@@ -73,7 +77,10 @@ function GradeSection({
   return (
     <section className="flex flex-col gap-2">
       <div className="flex items-center justify-between">
-        <h3 className="font-medium">Grade</h3>
+        <SectionTitle
+          icon={<CalendarDaysIcon aria-hidden="true" />}
+          title="Grade"
+        />
         {!open ? (
           <Button
             type="button"
@@ -120,7 +127,7 @@ function GradeSection({
           <div className="flex gap-2">
             <Button
               type="button"
-              disabled={setGrade.isPending}
+              disabled={setGrade.isPending || dayBlocked}
               onClick={() => void save()}
             >
               {setGrade.isPending ? "Saving…" : "Save"}

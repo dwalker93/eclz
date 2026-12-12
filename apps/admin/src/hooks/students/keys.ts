@@ -9,6 +9,7 @@ export const studentKeys = {
   lists: () => [...studentKeys.all, "list"] as const,
   list: (params: StudentListParams) =>
     [...studentKeys.lists(), params] as const,
+  summary: () => [...studentKeys.all, "summary"] as const,
   details: () => [...studentKeys.all, "detail"] as const,
   detail: (id: string) => [...studentKeys.details(), id] as const,
 }

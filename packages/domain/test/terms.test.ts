@@ -552,4 +552,50 @@ describe("moving the first day of a term that has per-term fees in use", () => {
       "2027-02-15"
     )
   })
+  test("an enrolment whose access has ended by the new first day does not need a rate there", async () => {
+    const t = await terms.create({
+      actor: root,
+      name: "Access end",
+      startsOn: "2027-03-01",
+      endsOn: "2027-06-30",
+    })
+    const c = await mkCourse(bA, t.id)
+    const [g0, g1] = (await q(
+      `SELECT id FROM grade_level ORDER BY ordinal LIMIT 2`
+    )) as { id: string }[]
+    const fee = await id(
+      `INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type, frequency) VALUES ($1,$2,'Fee',true,'recurring','per_term')`,
+      [bA, c]
+    )
+    // Only grade g0 has a rate. An enrolment pinned to g1 has none on any day.
+    await q(
+      `INSERT INTO fee_rate (fee_structure_id, grade_level_id, amount, effective_from) VALUES ($1, $2, 100, '2027-03-01')`,
+      [fee, g0!.id]
+    )
+    const pupil = () =>
+      id(
+        `INSERT INTO student (student_no, full_name, date_of_birth, status) VALUES ($1, 'S', '2010-01-01', 'active')`,
+        [`TA-${Math.random().toString(36).slice(2)}`]
+      )
+    await q(
+      `INSERT INTO enrollment (course_id, student_id, fee_structure_id, status, billing_grade_level_id) VALUES ($1,$2,$3,'active',$4)`,
+      [c, await pupil(), fee, g0!.id]
+    )
+    // Completed by a promotion, access ending on 2027-03-03, pinned to the grade with no rate.
+    await q(
+      `INSERT INTO enrollment (course_id, student_id, fee_structure_id, status, end_reason, access_starts_on, access_ends_on, billing_grade_level_id) VALUES ($1,$2,$3,'completed','promoted','2027-01-01','2027-03-03',$4)`,
+      [c, await pupil(), fee, g1!.id]
+    )
+    // Its access runs past 2027-03-02, so billing would bill it for a term starting then, and it has no rate: refused.
+    await fails("invalid_input", () =>
+      terms.update({ actor: root, termId: t.id, startsOn: "2027-03-02" })
+    )
+    // A first day on its access end is a period billing skips for it, so only the enrolment that is billed needs a rate: allowed.
+    await q(`UPDATE enrollment SET access_ends_on = '2027-03-02' WHERE end_reason = 'promoted' AND fee_structure_id = $1`, [fee])
+    eq(
+      (await terms.update({ actor: root, termId: t.id, startsOn: "2027-03-02" }))
+        .startsOn,
+      "2027-03-02"
+    )
+  })
 })

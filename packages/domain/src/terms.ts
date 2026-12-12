@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm"
+import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm"
 import {
   academicTerm,
   course,
@@ -337,7 +337,8 @@ export function createTermService(db: Db, opts: { now?: () => Date } = {}) {
                   eq(course.termId, id),
                   eq(feeStructure.frequency, "per_term"),
                   eq(feeStructure.isActive, true),
-                  sql`EXISTS (SELECT 1 FROM ${enrollment} WHERE ${enrollment.feeStructureId} = ${feeStructure.id} AND (${enrollment.status} = 'active' OR (${enrollment.status} = 'completed' AND ${enrollment.endReason} = 'promoted')))`
+                  // Billable on the new first day: billing skips a period that starts on or after the enrolment's access end.
+                  sql`EXISTS (SELECT 1 FROM ${enrollment} WHERE ${enrollment.feeStructureId} = ${feeStructure.id} AND (${enrollment.status} = 'active' OR (${enrollment.status} = 'completed' AND ${enrollment.endReason} = 'promoted')) AND (${enrollment.accessEndsOn} IS NULL OR ${enrollment.accessEndsOn} > ${nextStart}::date))`
                 )
               )
               // Share-locked in id order until this edit commits: removing a rate takes the fee option's row lock first, so it either finishes before the
@@ -361,6 +362,11 @@ export function createTermService(db: Db, opts: { now?: () => Date } = {}) {
                         eq(enrollment.status, "completed"),
                         eq(enrollment.endReason, "promoted")
                       )
+                    ),
+                    // The same test billing applies to a period: it is billed only while it starts before the access end.
+                    or(
+                      isNull(enrollment.accessEndsOn),
+                      gt(enrollment.accessEndsOn, nextStart)
                     )
                   )
                 )

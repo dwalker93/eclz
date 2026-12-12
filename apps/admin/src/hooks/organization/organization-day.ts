@@ -34,12 +34,24 @@ export function todayIn(timeZone: string, now: Date = new Date()): string {
   return `${p.year}-${p.month}-${p.day}`
 }
 
+const WINDOW_MS = 3_600_000
+
 /**
- * Milliseconds until the date in `timeZone` changes, at most one hour: a timer for longer would drift over a clock change, and the caller schedules the
- * next one when this fires, so a shorter wait costs nothing.
+ * Milliseconds until the date in `timeZone` changes (plus a 50 ms margin), at most one hour: a timer for longer would drift over a clock change, and the
+ * caller schedules the next one when this fires, so a shorter wait costs nothing. The change is searched for, not computed from the time of day: where
+ * the clocks jump before midnight (a daylight-saving change in America/Nuuk puts the new date one hour early) "24 hours minus the time of day" is wrong.
  */
 export function msUntilNextDay(timeZone: string, now: Date = new Date()): number {
-  const p = partsOf(now, timeZone)
-  const left = (24 * 3600 - (p.hour * 3600 + p.minute * 60 + p.second)) * 1000 - now.getMilliseconds()
-  return Math.min(Math.max(left, 0) + 50, 3_600_000)
+  const t0 = now.getTime()
+  const day = todayIn(timeZone, now)
+  if (todayIn(timeZone, new Date(t0 + WINDOW_MS)) === day) return WINDOW_MS
+  // The date at +0 is `day` and at +WINDOW_MS it is not: bisect to the first millisecond where it differs.
+  let lo = 0
+  let hi = WINDOW_MS
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2)
+    if (todayIn(timeZone, new Date(t0 + mid)) === day) lo = mid
+    else hi = mid
+  }
+  return hi + 50
 }

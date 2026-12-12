@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from "@workspace/ui/components/dialog"
 import { Input } from "@workspace/ui/components/input"
+import { useDaySubmitBlocked } from "@/hooks/organization/use-organization-day"
 import { Label } from "@workspace/ui/components/label"
 import {
   Select,
@@ -27,6 +28,7 @@ import { InfoIcon, ReceiptTextIcon } from "lucide-react"
 import {
   emptyFeeForm,
   feeEditFrom,
+  losesDefault,
   parseFeeEdit,
   parseFeeForm,
   type FeeEditErrors,
@@ -280,6 +282,7 @@ function CreateForm({
   onCancel: () => void
   onSave: (input: FeeStructureInput | FeeStructureEdit) => Promise<void>
 }) {
+  const dayBlocked = useDaySubmitBlocked()
   const [form, setForm] = useState<FeeFormState>(() => emptyFeeForm(today))
   const [errors, setErrors] = useState<FeeFormErrors>({})
   const [serverError, setServerError] = useState<string | null>(null)
@@ -714,7 +717,9 @@ function CreateForm({
         <Button
           type="submit"
           form="fee-structure-form"
-          disabled={saving || courses.length === 0 || intakesPending}
+          disabled={
+            saving || dayBlocked || courses.length === 0 || intakesPending
+          }
         >
           {saving ? "Saving…" : "Add fee structure"}
         </Button>
@@ -940,6 +945,17 @@ function EditForm({
                 An inactive option cannot be chosen for new enrolments, and
                 cannot be the default.
               </p>
+              {losesDefault(form, opened) ? (
+                <p
+                  role="status"
+                  className="text-xs text-amber-700 dark:text-amber-400"
+                >
+                  This is the default for its course. Once inactive it stops
+                  being the default: new enrolments use the course&apos;s
+                  only active option if there is exactly one, otherwise a fee
+                  has to be chosen at enrolment.
+                </p>
+              ) : null}
             </div>
             <Switch
               id="fee-active"

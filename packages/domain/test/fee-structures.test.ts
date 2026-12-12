@@ -553,6 +553,12 @@ describe("updating", () => {
 
   test("an enrolment completed by a promotion is still billed, so it locks the billing type and frequency; one that ended another way does not", async () => {
     const c = await mk(bA)
+    // The course has a term, so a per-term fee is allowed on it and the only thing that can refuse the change is the billing lock.
+    const termId = await id(
+      `INSERT INTO academic_term (name, starts_on, ends_on) VALUES ($1, '2027-03-01', '2027-06-30')`,
+      [`Promoted ${Math.random().toString(36).slice(2)}`]
+    )
+    await q(`UPDATE course SET term_id = $2 WHERE id = $1`, [c, termId])
     const s = await fees.create(monthly(c))
     await enrol(c, s.id, "dropped")
     await enrol(c, s.id)
@@ -575,11 +581,9 @@ describe("updating", () => {
       ),
       true
     )
-    eq(
-      (await why({ frequency: "per_term" })).includes("cannot change") ||
-        (await why({ frequency: "per_term" })).includes("belongs to a term"),
-      true
-    )
+    const toPerTerm = await why({ frequency: "per_term" })
+    eq(toPerTerm.includes("cannot change"), true)
+    eq(toPerTerm.includes("belongs to a term"), false)
     await q(
       `UPDATE enrollment SET end_reason = 'dropped' WHERE fee_structure_id = $1 AND status = 'completed'`,
       [s.id]

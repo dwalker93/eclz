@@ -562,6 +562,25 @@ export function createInvoicingService(
                   stale.add(fee)
                   continue
                 }
+                // The option that prices a period under an alternate is locked, but an exception that has ended no longer holds its billing type and
+                // frequency, so a change after the plan is read here: the line stays only while that option is still recurring on the planned cycle.
+                if (alt?.alternateFeeStructureId) {
+                  const [alternate] = await tx
+                    .select({
+                      billingType: feeStructure.billingType,
+                      frequency: feeStructure.frequency,
+                    })
+                    .from(feeStructure)
+                    .where(eq(feeStructure.id, alt.alternateFeeStructureId))
+                  if (
+                    !alternate ||
+                    alternate.billingType !== "recurring" ||
+                    alternate.frequency !== fee.cycle
+                  ) {
+                    stale.add(fee)
+                    continue
+                  }
+                }
                 const disc = await activeException(
                   tx,
                   fee.enrollmentId!,

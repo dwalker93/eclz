@@ -4,7 +4,7 @@ import { useState } from "react"
 
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
-import { PlusIcon } from "lucide-react"
+import { HeartHandshakeIcon, PlusIcon } from "lucide-react"
 
 import {
   Field,
@@ -20,6 +20,7 @@ import {
 import type { GuardianLinkInput, StudentDetail } from "@/hooks/students/types"
 import { useGuardianActions } from "@/hooks/students/use-student-mutations"
 import { ApiError } from "@/lib/api-client"
+import { SectionTitle } from "@/components/students/section-title"
 
 type Guardian = StudentDetail["guardians"][number]
 const msg = (e: unknown) =>
@@ -53,7 +54,10 @@ export function StudentGuardiansSection({
   return (
     <section className="flex flex-col gap-2">
       <div className="flex items-center justify-between">
-        <h3 className="font-medium">Parents</h3>
+        <SectionTitle
+          icon={<HeartHandshakeIcon aria-hidden="true" />}
+          title="Parents"
+        />
         {!adding ? (
           <Button
             type="button"
@@ -100,7 +104,10 @@ export function StudentGuardiansSection({
               }}
             />
           ) : (
-            <li key={g.id} className="flex flex-col gap-1">
+            <li
+              key={g.id}
+              className="flex flex-col gap-1 rounded-lg border p-3"
+            >
               <div className="flex justify-between gap-3">
                 <span>
                   {g.fullName}

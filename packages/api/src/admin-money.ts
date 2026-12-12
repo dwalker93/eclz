@@ -1,5 +1,5 @@
 import { course, enrollment, feeException } from "@workspace/db/schema";
-import { isCalendarDay, requirePermission, ServiceError, type Db, type FeeExceptionService, type PayoutService, type PromotionService } from "@workspace/domain";
+import { branchScope, FEE_EXCEPTION_STATUSES, isCalendarDay, requirePermission, ServiceError, type Db, type FeeExceptionService, type PayoutService, type PromotionService } from "@workspace/domain";
 import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { z } from "zod";
@@ -31,6 +31,33 @@ export function addMoneyRoutes(app: Hono<Env>, { db, feeExceptions, promotion, p
   const orgWide = (c: { get: (k: "principal") => { userId: string } }, code: "promotion.run" | "payouts.manage") => requirePermission(db, c.get("principal").userId, code);
 
   // ---- fee exceptions
+
+  /** The caller's `fees.override` branches; with none, reading is refused like any other screen the caller has no permission for. */
+  async function exceptionScope(userId: string): Promise<"all" | string[]> {
+    const scope = await branchScope(db, userId, "fees.override");
+    if (scope !== "all" && scope.length === 0) throw new ServiceError("forbidden", "You do not have the fees.override permission.");
+    return scope;
+  }
+
+  // Registered before anything with a path parameter, so "summary" is never read as an id.
+  app.get("/fee-exceptions/summary", async (c) => c.json(await feeExceptions.summary({ scope: await exceptionScope(c.get("principal").userId) })));
+
+  app.get("/fee-exceptions", async (c) => {
+    const scope = await exceptionScope(c.get("principal").userId);
+    const q = z
+      .object({
+        q: z.string().max(100).optional(),
+        courseId: uuid.optional(),
+        kind: z.enum(["alternate_option", "discount"]).optional(),
+        status: z.enum(FEE_EXCEPTION_STATUSES).optional(),
+        limit: z.coerce.number().int().min(1).max(200).optional(),
+        offset: z.coerce.number().int().min(0).optional(),
+      })
+      .strict()
+      .parse(c.req.query());
+    const { q: search, ...filters } = q;
+    return c.json(await feeExceptions.list({ scope, search, ...filters }));
+  });
 
   app.post("/fee-exceptions", async (c) => {
     const user = c.get("principal").userId;

@@ -992,6 +992,39 @@ describe("students, enrolments and invoices", () => {
       [sid]
     )
     eq((await get("/admin/students?q=Route Student", k2)).json.students, [])
+    // The directory: a total, the new row fields, filters, and the summary (registered before `/students/:id`).
+    const listed = await get("/admin/students?q=Route Student", k1)
+    eq(listed.json.total, 1)
+    eq(
+      [
+        listed.json.students[0].primaryBranch !== null,
+        listed.json.students[0].activeEnrolments,
+        listed.json.students[0].portalLinked,
+        "qrToken" in listed.json.students[0],
+      ],
+      [true, 0, false, false]
+    )
+    eq(
+      (await get("/admin/students?q=Route Student&status=suspended", k1)).json,
+      { students: [], total: 0 }
+    )
+    eq((await get("/admin/students?status=gone", k1)).status, 400)
+    eq((await get("/admin/students?branchId=nope", k1)).status, 400)
+    eq((await get("/admin/students?gradeLevelId=none&limit=1", k1)).status, 200)
+    eq((await get(`/admin/students?branchId=${b2}&q=Route Student`, k1)).json.total, 0)
+    const summary = await get("/admin/students/summary", k1)
+    eq(summary.status, 200)
+    eq(
+      Object.keys(summary.json).sort(),
+      ["active", "belowGuardianAge", "guardianRequiredBelowAge", "newThisMonth", "portalLinked", "total"]
+    )
+    eq(summary.json.total >= 2 && summary.json.active >= 2, true)
+    eq((await get("/admin/students/summary", k2)).json.total, 0)
+    eq((await get("/admin/students/summary", await plainCookie(outsider))).status, 403)
+    // The QR token is a credential: neither the register response nor the detail carries it.
+    const token = String((await q(`SELECT qr_token FROM student WHERE id = $1`, [sid]))[0]!.qr_token)
+    eq(JSON.stringify(made.json).includes(token), false)
+    eq(JSON.stringify((await get(`/admin/students/${sid}`, k1)).json).includes(token), false)
     eq(
       (await get(`/admin/students/${sid}`, k1)).json.student.fullName,
       "Route Student One"
@@ -2436,6 +2469,101 @@ describe("fee exceptions, promotion and payouts", () => {
       there
     )
     eq(clear.status, 403)
+  })
+
+  test("fee exception reads: scoped to the caller's branches, filterable, and open with the module off", async () => {
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Read Subject')`)
+    const mk = async (branchId: string, name: string) => {
+      const courseId = await id(
+        `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,$3,'program','self_paced',false)`,
+        [subj, branchId, name]
+      )
+      const fee = await id(
+        `INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type) VALUES ($1,$2,'Pkg',true,'one_time_package')`,
+        [branchId, courseId]
+      )
+      const sid = await id(
+        `INSERT INTO student (student_no, full_name, date_of_birth, status) VALUES ($1,$2,'2012-01-01','active')`,
+        [`RD-${name}`, `Reader ${name}`]
+      )
+      const enrol = await id(
+        `INSERT INTO enrollment (course_id, student_id, fee_structure_id, status) VALUES ($1,$2,$3,'active')`,
+        [courseId, sid, fee]
+      )
+      return id(
+        `INSERT INTO fee_exception (enrollment_id, course_id, kind, discount_type, discount_value, effective_from, reason, created_by) VALUES ($1,$2,'discount','percent','10','2027-03-01','Read test',$3)`,
+        [enrol, courseId, root]
+      )
+    }
+    // Other tests in this block leave exceptions behind, so compare with what the database holds.
+    const count = async (branchId?: string) =>
+      Number(
+        (
+          await q(
+            `SELECT count(*)::int AS n FROM fee_exception x JOIN course c ON c.id = x.course_id WHERE $1::uuid IS NULL OR c.branch_id = $1::uuid`,
+            [branchId ?? null]
+          )
+        )[0]!.n
+      )
+    const x1 = await mk(b1, "One")
+    const x2 = await mk(b2, "Two")
+    const inB1 = await count(b1)
+    const inAll = await count()
+    const here = await withRole("fee_read_here", ["fees.override"], b1)
+    const all = await withRole("fee_read_all", ["fees.override"], null)
+    const none = await withRole("fee_read_none", ["students.read"], b1)
+
+    // Without the permission: refused, for the list and the cards alike.
+    eq((await get("/admin/fee-exceptions", none)).status, 403)
+    eq((await get("/admin/fee-exceptions/summary", none)).status, 403)
+    eq((await get("/admin/fee-exceptions")).status, 401)
+
+    // A branch role sees only its own branch's exceptions, in the list and the cards.
+    const mine = await get("/admin/fee-exceptions", here)
+    eq(mine.status, 200)
+    eq(mine.json.total, inB1)
+    const mineIds = mine.json.exceptions.map((e: { id: string }) => e.id)
+    eq(mineIds.includes(x1), true)
+    eq(mineIds.includes(x2), false)
+    eq((await get("/admin/fee-exceptions/summary", here)).json.total, inB1)
+    // Asking for a class outside the scope matches nothing instead of leaking it.
+    const otherCourse = String(
+      (await q(`SELECT course_id FROM fee_exception WHERE id = $1`, [x2]))[0]!
+        .course_id
+    )
+    eq(
+      (await get(`/admin/fee-exceptions?courseId=${otherCourse}`, here)).json
+        .total,
+      0
+    )
+
+    // An all-branches role sees both; "summary" is the cards, not an id.
+    const everyone = await get("/admin/fee-exceptions", all)
+    eq(everyone.json.total, inAll)
+    eq(inAll > inB1, true)
+    const cards = await get("/admin/fee-exceptions/summary", all)
+    eq(
+      [cards.status, cards.json.total, cards.json.active, cards.json.enabled],
+      [200, inAll, inAll, true]
+    )
+
+    // Filters reach the service, and a malformed one is a 400, not a 500.
+    eq((await get("/admin/fee-exceptions?kind=alternate_option", all)).json.total, 0)
+    eq((await get("/admin/fee-exceptions?status=scheduled", all)).json.total, 0)
+    eq((await get("/admin/fee-exceptions?kind=discount", all)).json.total, inAll)
+    eq((await get("/admin/fee-exceptions?q=Reader%20One", all)).json.total, 1)
+    eq((await get("/admin/fee-exceptions?limit=1", all)).json.exceptions.length, 1)
+    eq((await get("/admin/fee-exceptions?status=nope", all)).status, 400)
+    eq((await get("/admin/fee-exceptions?courseId=not-a-uuid", all)).status, 400)
+
+    // Reads stay open with the module off (D22); the cards say it is off.
+    await q(
+      `UPDATE organization SET enabled_modules = '{"parent_portal": true}'::jsonb`
+    )
+    eq((await get("/admin/fee-exceptions", all)).json.total, inAll)
+    eq((await get("/admin/fee-exceptions/summary", all)).json.enabled, false)
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
   })
 
   test("payouts: preview and carry-forward over HTTP; a lecturer sees only their own approved statements", async () => {

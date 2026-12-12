@@ -1,4 +1,4 @@
-import { and, asc, count, eq, ilike, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, ilike, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { branch, course, enrollment, guardian, lecturer, staffRoleAssignment, student, studentBranch, studentGuardian, studentLevel, user, gradeLevel, STUDENT_STATUSES } from "@workspace/db/schema";
 import { writeAudit } from "./audit";
 import { guardianInScope } from "./authorization";
@@ -16,6 +16,15 @@ export interface GuardianInput {
   isPrimary?: boolean;
   nic?: string;
   email?: string;
+}
+
+/**
+ * A student row as an API may show it: everything but the QR token. The token is a credential (`markByQr` marks attendance from it), printed on the card
+ * and rotated if the card is lost; no screen shows it and no response carries it.
+ */
+export function publicStudent<T extends { qrToken?: unknown }>(row: T): Omit<T, "qrToken"> {
+  const { qrToken: _qrToken, ...rest } = row;
+  return rest;
 }
 
 const clean = (s: string | undefined | null) => (s ?? "").trim();
@@ -120,6 +129,23 @@ export async function ensureGuardianLogin(tx: Tx, given: { id: string }): Promis
   await tx.update(guardian).set({ userId, portalEnabled: true }).where(eq(guardian.id, g.id));
   return userId;
 }
+
+/** One row of the student directory (`list`). */
+export type DirectoryRow = {
+  id: string;
+  studentNo: string;
+  fullName: string;
+  status: string;
+  dateOfBirth: string;
+  contactPhone: string | null;
+  contactEmail: string | null;
+  createdAt: Date;
+  portalLinked: boolean;
+  gradeName: string | null;
+  gradeStage: string | null;
+  primaryBranch: string | null;
+  activeEnrolments: number;
+};
 
 export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
   const now = () => (opts.now ?? (() => new Date()))();
@@ -259,32 +285,110 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
           });
           linked.push({ guardianId: row!.id, userId: uid, created });
         }
-        return { student: stu!, guardians: linked };
+        return { student: publicStudent(stu!), guardians: linked };
       });
     },
 
     /**
-     * Students the caller may see, by name, student number or phone. `scope` is `"all"` or the branch ids from `branchScope` (I2): an empty
-     * list returns nothing. A student in several branches appears once.
+     * The student directory: the students the caller may see, one page of them and how many match in all. `scope` is `"all"` or the branch ids from
+     * `branchScope` (I2): an empty list returns nothing. A student in several branches appears once.
+     *
+     * Search matches the name, student number, the student's phone and email, and a parent's phone (as typed or as a Sri Lankan number in the stored
+     * 94 form). The filters are all optional and combine: `status`; `branchId` (a branch of the student); `gradeLevelId` (the grade on the organization's
+     * day, or `"none"` for no grade then); `courseId` (an active enrolment in it). A branch or course outside `scope` matches nothing. Each row carries
+     * what the table shows: the current grade and its stage, the primary branch, the active enrolments in the caller's branches, contact, created date and
+     * whether the student has a login.
      */
-    async list(input: { scope: "all" | string[]; search?: string; limit?: number; offset?: number }) {
-      if (input.scope !== "all" && input.scope.length === 0) return [];
+    async list(input: {
+      scope: "all" | string[];
+      search?: string;
+      status?: (typeof STUDENT_STATUSES)[number];
+      branchId?: string;
+      gradeLevelId?: string;
+      courseId?: string;
+      limit?: number;
+      offset?: number;
+    }) {
+      const empty = { students: [] as DirectoryRow[], total: 0 };
+      if (input.scope !== "all" && input.scope.length === 0) return empty;
+      const inScope = (branchId: string) => input.scope === "all" || input.scope.includes(branchId);
+      if ((input.branchId && !inScope(input.branchId)) || input.courseId === "") return empty;
+      const today = await todayFor(db, now());
+      const open = (a: string) => sql`${sql.raw(a)}.from_date <= ${today}::date AND (${sql.raw(a)}.to_date IS NULL OR ${sql.raw(a)}.to_date > ${today}::date)`;
+      const scopeIds = input.scope === "all" ? null : sql.join(input.scope.map((b) => sql`${b}::uuid`), sql`, `);
+      const conds: (SQL | undefined)[] = [];
+      if (scopeIds) conds.push(sql`EXISTS (SELECT 1 FROM student_branch sb WHERE sb.student_id = ${student.id} AND sb.branch_id IN (${scopeIds}))`);
       const term = input.search?.trim();
-      const like = term ? `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
-      const rows = await db
-        .selectDistinct({ id: student.id, studentNo: student.studentNo, fullName: student.fullName, status: student.status, dateOfBirth: student.dateOfBirth })
-        .from(student)
-        .leftJoin(studentBranch, eq(studentBranch.studentId, student.id))
-        .where(
-          and(
-            input.scope === "all" ? undefined : inArray(studentBranch.branchId, input.scope),
-            like ? or(ilike(student.fullName, like), ilike(student.studentNo, like), ilike(student.contactPhone, like)) : undefined,
+      if (term) {
+        const like = `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+        const phone = normalizeSriLankaPhone(term);
+        conds.push(
+          or(
+            ilike(student.fullName, like),
+            ilike(student.studentNo, like),
+            ilike(student.contactPhone, like),
+            ilike(student.contactEmail, like),
+            sql`EXISTS (SELECT 1 FROM student_guardian sg JOIN guardian g ON g.id = sg.guardian_id WHERE sg.student_id = ${student.id} AND (g.phone ILIKE ${like}${phone ? sql` OR g.phone = ${phone}` : sql``}))`,
           ),
-        )
+        );
+      }
+      if (input.status) conds.push(eq(student.status, input.status));
+      if (input.branchId) conds.push(sql`EXISTS (SELECT 1 FROM student_branch sb2 WHERE sb2.student_id = ${student.id} AND sb2.branch_id = ${input.branchId}::uuid)`);
+      if (input.gradeLevelId === "none") conds.push(sql`NOT EXISTS (SELECT 1 FROM student_level sl WHERE sl.student_id = ${student.id} AND ${open("sl")})`);
+      else if (input.gradeLevelId) conds.push(sql`EXISTS (SELECT 1 FROM student_level sl WHERE sl.student_id = ${student.id} AND sl.grade_level_id = ${input.gradeLevelId}::uuid AND ${open("sl")})`);
+      if (input.courseId) conds.push(sql`EXISTS (SELECT 1 FROM enrollment fe JOIN course fc ON fc.id = fe.course_id WHERE fe.student_id = ${student.id} AND fe.course_id = ${input.courseId}::uuid AND fe.status = 'active'${scopeIds ? sql` AND fc.branch_id IN (${scopeIds})` : sql``})`);
+      const where = and(...conds);
+      // In a select list drizzle prints a column unqualified, which the subqueries below would read as their own; so the outer student is named in full.
+      const studentId = sql.raw('"student"."id"');
+      const studentUser = sql.raw('"student"."user_id"');
+      const students = await db
+        .select({
+          id: student.id,
+          studentNo: student.studentNo,
+          fullName: student.fullName,
+          status: student.status,
+          dateOfBirth: student.dateOfBirth,
+          contactPhone: student.contactPhone,
+          contactEmail: student.contactEmail,
+          createdAt: student.createdAt,
+          portalLinked: sql<boolean>`(${studentUser} IS NOT NULL)`,
+          gradeName: sql<string | null>`(SELECT gl.name FROM student_level cl JOIN grade_level gl ON gl.id = cl.grade_level_id WHERE cl.student_id = ${studentId} AND ${open("cl")} LIMIT 1)`,
+          gradeStage: sql<string | null>`(SELECT gl.stage FROM student_level cl JOIN grade_level gl ON gl.id = cl.grade_level_id WHERE cl.student_id = ${studentId} AND ${open("cl")} LIMIT 1)`,
+          primaryBranch: sql<string | null>`(SELECT b.name FROM student_branch pb JOIN branch b ON b.id = pb.branch_id WHERE pb.student_id = ${studentId} AND pb.is_primary ORDER BY b.name LIMIT 1)`,
+          activeEnrolments: sql<number>`(SELECT count(*)::int FROM enrollment ae JOIN course ac ON ac.id = ae.course_id WHERE ae.student_id = ${studentId} AND ae.status = 'active'${scopeIds ? sql` AND ac.branch_id IN (${scopeIds})` : sql``})`,
+        })
+        .from(student)
+        .where(where)
         .orderBy(asc(student.fullName), asc(student.id))
         .limit(Math.min(Math.max(input.limit ?? 50, 1), 200))
         .offset(Math.max(input.offset ?? 0, 0));
-      return rows;
+      const [counted] = await db.select({ n: count() }).from(student).where(where);
+      return { students, total: Number(counted!.n) };
+    },
+
+    /**
+     * Counts for the directory's cards, over every student the caller may see (not narrowed by the directory's filters): all, active, registered this month
+     * (the organization's month), below the guardian age on the organization's day, and with a login.
+     */
+    async summary(input: { scope: "all" | string[] }) {
+      const zero = { total: 0, active: 0, newThisMonth: 0, belowGuardianAge: 0, portalLinked: 0, guardianRequiredBelowAge: 0 };
+      const org = await loadOrganization(db);
+      if (input.scope !== "all" && input.scope.length === 0) return { ...zero, guardianRequiredBelowAge: org.guardianRequiredBelowAge };
+      const today = await todayFor(db, now());
+      const monthStart = `${today.slice(0, 8)}01`;
+      const limit = org.guardianRequiredBelowAge;
+      const scopeIds = input.scope === "all" ? null : sql.join(input.scope.map((b) => sql`${b}::uuid`), sql`, `);
+      const [r] = await db
+        .select({
+          total: sql<number>`count(*)::int`,
+          active: sql<number>`(count(*) FILTER (WHERE ${student.status} = 'active'))::int`,
+          newThisMonth: sql<number>`(count(*) FILTER (WHERE (${student.createdAt} AT TIME ZONE ${org.timezone})::date >= ${monthStart}::date))::int`,
+          belowGuardianAge: sql<number>`(count(*) FILTER (WHERE ${student.dateOfBirth} > (${today}::date - make_interval(years => ${limit}))::date))::int`,
+          portalLinked: sql<number>`(count(*) FILTER (WHERE ${student.userId} IS NOT NULL))::int`,
+        })
+        .from(student)
+        .where(scopeIds ? sql`EXISTS (SELECT 1 FROM student_branch sb WHERE sb.student_id = ${student.id} AND sb.branch_id IN (${scopeIds}))` : undefined);
+      return { ...r!, guardianRequiredBelowAge: limit };
     },
 
     /**
@@ -322,7 +426,7 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
         .orderBy(asc(enrollment.enrolledOn), asc(enrollment.id));
       // How the student signs in (not the password, not the user id's other fields): null when they have no login.
       const [login] = stu.userId ? await db.select({ email: user.email, username: user.username, status: user.status }).from(user).where(eq(user.id, stu.userId)) : [];
-      return { student: stu, guardians, branches, levels, enrolments, login: login ?? null };
+      return { student: publicStudent(stu), guardians, branches, levels, enrolments, login: login ?? null };
     },
 
     /** Edits the basic details. Audited with before and after (J3). Fields left out stay as they are. */
@@ -366,7 +470,7 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
           patch.status = input.status;
         }
         for (const k of ["gender", "schoolName", "nic", "contactEmail", "contactPhone"] as const) if (input[k] !== undefined) patch[k] = input[k];
-        if (Object.keys(patch).length === 0) return old;
+        if (Object.keys(patch).length === 0) return publicStudent(old);
         const [row] = await tx.update(student).set(patch).where(eq(student.id, old.id)).returning();
         const before: Record<string, unknown> = {};
         const after: Record<string, unknown> = {};
@@ -375,7 +479,7 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
           after[k] = row![k as keyof typeof row];
         }
         await writeAudit(tx, { actor: input.actor, action: "student.update", entityType: "student", entityId: old.id, before, after });
-        return row!;
+        return publicStudent(row!);
       });
     },
 
@@ -445,7 +549,7 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
           const [u] = await tx.insert(user).values({ email, username }).returning({ id: user.id });
           const [row] = await tx.update(student).set({ userId: u!.id }).where(eq(student.id, stu.id)).returning();
           await writeAudit(tx, { actor: input.actor, action: "student.grant_login", entityType: "student", entityId: stu.id, after: { userId: u!.id, email, username } });
-          return { student: row!, userId: u!.id };
+          return { student: publicStudent(row!), userId: u!.id };
         });
       } catch (e) {
         // The check above and the insert are not one step: another transaction may take the email or username in between, and the insert then fails on the

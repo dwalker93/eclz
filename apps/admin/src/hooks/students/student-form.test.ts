@@ -118,6 +118,7 @@ const student: StudentDetail["student"] = {
   nic: null,
   contactEmail: null,
   contactPhone: null,
+  createdAt: "2026-01-05T04:00:00.000Z",
 }
 
 describe("parseProfileEdit", () => {

@@ -1,6 +1,6 @@
 import { isCalendarDay, parseAmount } from "@/hooks/courses/program-form"
 import type { FeeBillingType, FeeFrequency } from "@/lib/courses-data"
-import type { FeeStructureEdit, FeeStructureInput, FeeStructureRow, InstallmentEdit, InstallmentInput, InstallmentOptionRow, OverdueAction, RateInput } from "./types"
+import type { FeeRateRow, FeeStructureEdit, FeeStructureInput, FeeStructureRow, InstallmentEdit, InstallmentInput, InstallmentOptionRow, OverdueAction, RateInput } from "./types"
 
 export const FEE_NAME_MAX = 120
 export const ACCESS_MONTHS_MAX = 600
@@ -80,8 +80,26 @@ export function parsePlanEdit(f: PlanFormState, original: InstallmentOptionRow):
 export type RateFormState = { gradeLevelId: string; amount: string; effectiveFrom: string }
 export type RateFormErrors = Partial<Record<keyof RateFormState, string>>
 
-export function rateFormFrom(today: string): RateFormState {
-  return { gradeLevelId: "", amount: "", effectiveFrom: today }
+/** The calendar day after `day` (YYYY-MM-DD), by calendar arithmetic only: no time zone is involved. */
+export function nextDay(day: string): string {
+  const d = new Date(`${day}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + 1)
+  return d.toISOString().slice(0, 10)
+}
+
+/**
+ * The first day a new rate for this grade ("" is all grades) can start: today, or the day after the latest start among that grade's rates. The server refuses a
+ * start on or before any existing start for the same grade (ended or scheduled ones included), so a fee that already has a rate from today could never take
+ * the default date.
+ */
+export function suggestedRateStart(rates: FeeRateRow[], gradeLevelId: string, today: string): string {
+  let latest: string | null = null
+  for (const r of rates) if ((r.gradeLevelId ?? "") === gradeLevelId && (latest === null || r.effectiveFrom > latest)) latest = r.effectiveFrom
+  return latest !== null && latest >= today ? nextDay(latest) : today
+}
+
+export function rateFormFrom(today: string, rates: FeeRateRow[] = [], gradeLevelId = ""): RateFormState {
+  return { gradeLevelId, amount: "", effectiveFrom: suggestedRateStart(rates, gradeLevelId, today) }
 }
 
 /** `today` is only for the first check; the server decides what today is and checks every rule again. */
@@ -214,6 +232,11 @@ export function feeEditFrom(s: FeeStructureRow): FeeEditState {
     overdueGraceDays: s.overdueGraceDays === null ? "" : String(s.overdueGraceDays),
     overdueAction: s.overdueAction ?? "",
   }
+}
+
+/** True when saving this edit would take the default away from a structure that has it: turning off Active drops the default, and the course is left without one. */
+export function losesDefault(f: FeeEditState, original: FeeStructureRow): boolean {
+  return original.isDefault && !f.isActive
 }
 
 /**

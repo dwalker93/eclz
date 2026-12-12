@@ -88,8 +88,27 @@ export function addStudentRoutes(app: Hono<Env>, { db, students, enrollment: enr
   app.get("/students", async (c) => {
     const scope = await branchScope(db, c.get("principal").userId, "students.read");
     if (scope !== "all" && scope.length === 0) throw new ServiceError("forbidden", "You do not have the students.read permission.");
-    const q = z.object({ q: z.string().max(100).optional(), limit: z.coerce.number().int().min(1).max(200).optional(), offset: z.coerce.number().int().min(0).optional() }).parse(c.req.query());
-    return c.json({ students: await students.list({ scope, search: q.q, limit: q.limit, offset: q.offset }) });
+    const q = z
+      .object({
+        q: z.string().max(100).optional(),
+        status: z.enum(STUDENT_STATUSES).optional(),
+        branchId: uuid.optional(),
+        // A grade level, or "none" for students with no grade on the organization's day.
+        gradeLevelId: z.union([z.literal("none"), uuid]).optional(),
+        courseId: uuid.optional(),
+        limit: z.coerce.number().int().min(1).max(200).optional(),
+        offset: z.coerce.number().int().min(0).optional(),
+      })
+      .parse(c.req.query());
+    const { q: search, ...rest } = q;
+    return c.json(await students.list({ scope, search, ...rest }));
+  });
+
+  // Registered before `/students/:id`, which would otherwise take "summary" for an id.
+  app.get("/students/summary", async (c) => {
+    const scope = await branchScope(db, c.get("principal").userId, "students.read");
+    if (scope !== "all" && scope.length === 0) throw new ServiceError("forbidden", "You do not have the students.read permission.");
+    return c.json(await students.summary({ scope }));
   });
 
   app.get("/students/:id", async (c) => {

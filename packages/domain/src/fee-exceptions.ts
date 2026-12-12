@@ -1,9 +1,13 @@
-import { and, eq } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm"
+import { alias } from "drizzle-orm/pg-core"
 import {
+  branch,
   course,
   enrollment,
   feeException,
   feeStructure,
+  student,
+  user,
 } from "@workspace/db/schema"
 import { writeAudit, isConstraintError } from "./audit"
 import { isCalendarDay } from "./dates"
@@ -11,6 +15,27 @@ import { requireModule } from "./authorization"
 import { loadOrganization, todayFor } from "./lookups"
 import { ServiceError } from "./errors"
 import { type Db } from "./types"
+
+export const FEE_EXCEPTION_STATUSES = ["active", "scheduled", "ended"] as const
+export type FeeExceptionStatus = (typeof FEE_EXCEPTION_STATUSES)[number]
+
+/**
+ * Where an exception stands on a day (the organization's): `scheduled` before it starts, `ended` once its exclusive end day has come, else `active`.
+ * The directory's filter and its counts use the same rule in SQL (`statusSql`), so a row, a filter and a card never disagree.
+ */
+export function feeExceptionStatus(
+  e: { effectiveFrom: string; effectiveTo: string | null },
+  today: string
+): FeeExceptionStatus {
+  if (e.effectiveFrom > today) return "scheduled"
+  if (e.effectiveTo !== null && e.effectiveTo <= today) return "ended"
+  return "active"
+}
+
+const statusSql = (today: string): SQL<FeeExceptionStatus> =>
+  sql<FeeExceptionStatus>`CASE WHEN ${feeException.effectiveFrom} > ${today}::date THEN 'scheduled' WHEN ${feeException.effectiveTo} IS NOT NULL AND ${feeException.effectiveTo} <= ${today}::date THEN 'ended' ELSE 'active' END`
+
+const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`)
 
 export interface CreateFeeException {
   enrollmentId: string
@@ -54,24 +79,21 @@ export function createFeeExceptionService(
             "Fee exceptions are not switched on."
           )
         }
-        const [peek] = await tx
-          .select({ courseId: enrollment.courseId })
-          .from(enrollment)
-          .where(eq(enrollment.id, input.enrollmentId))
-        if (!peek) throw new ServiceError("not_found", "Enrolment not found.")
-        // Course first, then the enrolment, then the fee options: the order a fee option change takes its locks in. The enrolment lock holds off an
-        // invoice insert for it (which locks the row FOR SHARE), so a billing run either sees this exception or finishes before it is saved.
-        await tx
-          .select({ id: course.id })
-          .from(course)
-          .where(eq(course.id, peek.courseId))
-          .for("update")
+        // The enrolment first, then its course, then the fee options: the order `promotion.confirm` takes enrolment and course locks in (it locks its
+        // source enrolments, then the target courses), so a confirm that moves one student into this course while another enrolment of the class is
+        // being given an exception cannot wait on each other. The enrolment lock also holds off an invoice insert for it (which locks the row FOR
+        // SHARE), so a billing run either sees this exception or finishes before it is saved. The course cannot change under the enrolment lock.
         const [enr] = await tx
           .select()
           .from(enrollment)
           .where(eq(enrollment.id, input.enrollmentId))
           .for("update")
         if (!enr) throw new ServiceError("not_found", "Enrolment not found.")
+        await tx
+          .select({ id: course.id })
+          .from(course)
+          .where(eq(course.id, enr.courseId))
+          .for("update")
         if (enr.status !== "active")
           throw new ServiceError(
             "exception_invalid",
@@ -185,6 +207,109 @@ export function createFeeExceptionService(
           throw err
         }
       })
+    },
+
+    /**
+     * The fee exceptions the caller may see (`scope`: `"all"` or the branch ids where they hold `fees.override`), one page and how many match in all. Reads do not
+     * need the module to be on: exceptions that exist keep applying when it is switched off (D22), so they stay visible. Filters: `search` (student name or
+     * number), `courseId`, `kind` and `status` (on the organization's day). A course outside `scope` matches nothing. Newest start first.
+     */
+    async list(input: {
+      scope: "all" | string[]
+      search?: string
+      courseId?: string
+      kind?: "alternate_option" | "discount"
+      status?: FeeExceptionStatus
+      limit?: number
+      offset?: number
+    }) {
+      const empty = { exceptions: [], total: 0 }
+      if (input.scope !== "all" && input.scope.length === 0) return empty
+      const today = await todayFor(db, now())
+      const status = statusSql(today)
+      const creator = alias(user, "creator")
+      const ender = alias(user, "ender")
+      const conds: SQL[] = []
+      if (input.scope !== "all") conds.push(inArray(course.branchId, input.scope))
+      if (input.courseId) conds.push(eq(feeException.courseId, input.courseId))
+      if (input.kind) conds.push(eq(feeException.kind, input.kind))
+      if (input.status) conds.push(sql`${status} = ${input.status}`)
+      const term = input.search?.trim()
+      if (term) {
+        const like = `%${likeEscape(term)}%`
+        conds.push(sql`(${student.fullName} ILIKE ${like} OR ${student.studentNo} ILIKE ${like})`)
+      }
+      const where = conds.length > 0 ? and(...conds) : undefined
+      const [counted] = await db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(feeException)
+        .innerJoin(enrollment, eq(enrollment.id, feeException.enrollmentId))
+        .innerJoin(student, eq(student.id, enrollment.studentId))
+        .innerJoin(course, eq(course.id, feeException.courseId))
+        .where(where)
+      const exceptions = await db
+        .select({
+          id: feeException.id,
+          enrollmentId: feeException.enrollmentId,
+          studentId: student.id,
+          studentName: student.fullName,
+          studentNo: student.studentNo,
+          courseId: course.id,
+          courseName: course.name,
+          branchId: branch.id,
+          branchName: branch.name,
+          kind: feeException.kind,
+          alternateFeeStructureId: feeException.alternateFeeStructureId,
+          alternateFeeName: feeStructure.name,
+          discountType: feeException.discountType,
+          discountValue: feeException.discountValue,
+          effectiveFrom: feeException.effectiveFrom,
+          effectiveTo: feeException.effectiveTo,
+          reason: feeException.reason,
+          createdByName: sql<string | null>`COALESCE(NULLIF(${creator.name}, ''), ${creator.email}, ${creator.username})`,
+          endedByName: sql<string | null>`COALESCE(NULLIF(${ender.name}, ''), ${ender.email}, ${ender.username})`,
+          createdAt: feeException.createdAt,
+          status,
+        })
+        .from(feeException)
+        .innerJoin(enrollment, eq(enrollment.id, feeException.enrollmentId))
+        .innerJoin(student, eq(student.id, enrollment.studentId))
+        .innerJoin(course, eq(course.id, feeException.courseId))
+        .innerJoin(branch, eq(branch.id, course.branchId))
+        .leftJoin(feeStructure, eq(feeStructure.id, feeException.alternateFeeStructureId))
+        .leftJoin(creator, eq(creator.id, feeException.createdBy))
+        .leftJoin(ender, eq(ender.id, feeException.endedBy))
+        .where(where)
+        .orderBy(desc(feeException.effectiveFrom), desc(feeException.createdAt), asc(feeException.id))
+        .limit(Math.min(Math.max(input.limit ?? 50, 1), 200))
+        .offset(Math.max(input.offset ?? 0, 0))
+      return { exceptions, total: counted!.n }
+    },
+
+    /**
+     * The directory's cards for the same `scope`, not narrowed by any filter: how many exceptions in all, by status on the organization's day, and by kind (every
+     * status). `enabled` says whether the module is on, so the screen can hide "Add" while old exceptions stay visible (D22).
+     */
+    async summary(input: { scope: "all" | string[] }) {
+      const org = await loadOrganization(db)
+      const enabled = (org.enabledModules as Record<string, boolean> | null)?.fee_exceptions === true
+      const zero = { total: 0, active: 0, scheduled: 0, ended: 0, alternateOptions: 0, discounts: 0, enabled }
+      if (input.scope !== "all" && input.scope.length === 0) return zero
+      const today = await todayFor(db, now())
+      const status = statusSql(today)
+      const [r] = await db
+        .select({
+          total: sql<number>`count(*)::int`,
+          active: sql<number>`(count(*) FILTER (WHERE ${status} = 'active'))::int`,
+          scheduled: sql<number>`(count(*) FILTER (WHERE ${status} = 'scheduled'))::int`,
+          ended: sql<number>`(count(*) FILTER (WHERE ${status} = 'ended'))::int`,
+          alternateOptions: sql<number>`(count(*) FILTER (WHERE ${feeException.kind} = 'alternate_option'))::int`,
+          discounts: sql<number>`(count(*) FILTER (WHERE ${feeException.kind} = 'discount'))::int`,
+        })
+        .from(feeException)
+        .innerJoin(course, eq(course.id, feeException.courseId))
+        .where(input.scope === "all" ? undefined : inArray(course.branchId, input.scope))
+      return { ...r!, enabled }
     },
 
     /** Ends an exception (D18). Never deleted. Periods already invoiced are not changed. */

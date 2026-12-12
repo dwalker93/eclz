@@ -20,13 +20,17 @@ import {
   parseRateForm,
   planFormFrom,
   rateFormFrom,
+  suggestedRateStart,
   type PlanFormErrors,
   type PlanFormState,
   type RateFormErrors,
   type RateFormState,
 } from "@/hooks/fee-structures/fee-form"
 import { formatAmount } from "@/hooks/fee-structures/fee-view"
-import { useOrganizationDay } from "@/hooks/organization/use-organization-day"
+import {
+  useDaySubmitBlocked,
+  useOrganizationDay,
+} from "@/hooks/organization/use-organization-day"
 import {
   OrganizationDayGate,
   OrganizationDayStatus,
@@ -159,9 +163,17 @@ function AddRateForm({
   onCancel: () => void
   onSave: (input: RateInput) => Promise<void>
 }) {
-  const [form, setForm] = useState<RateFormState>(() => rateFormFrom(today))
+  const [form, setForm] = useState<RateFormState>(() =>
+    rateFormFrom(today, structure.rates)
+  )
   const [errors, setErrors] = useState<RateFormErrors>({})
   const { saving, serverError, run } = useSaver()
+  const dayBlocked = useDaySubmitBlocked()
+  const suggested = suggestedRateStart(
+    structure.rates,
+    form.gradeLevelId,
+    today
+  )
   const grades = [
     { value: "", label: "All grades" },
     ...structure.course.grades.map((g) => ({ value: g.id, label: g.name })),
@@ -208,7 +220,22 @@ function AddRateForm({
             value={form.gradeLevelId}
             options={grades}
             disabled={saving}
-            onChange={(value) => set("gradeLevelId", value)}
+            onChange={(value) => {
+              // The suggested start follows the grade, but a date the person chose is kept.
+              const was = suggestedRateStart(
+                structure.rates,
+                form.gradeLevelId,
+                today
+              )
+              setForm((previous) => ({
+                ...previous,
+                gradeLevelId: value,
+                effectiveFrom:
+                  previous.effectiveFrom === was
+                    ? suggestedRateStart(structure.rates, value, today)
+                    : previous.effectiveFrom,
+              }))
+            }}
           />
         </Field>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -233,7 +260,11 @@ function AddRateForm({
             label="Effective from"
             required
             error={errors.effectiveFrom}
-            hint="Today or later."
+            hint={
+              suggested > today
+                ? "A rate for this grade already starts before this day, so the first free day is suggested."
+                : "Today or later."
+            }
           >
             <Input
               id="rate-from"
@@ -252,7 +283,11 @@ function AddRateForm({
         <Button variant="outline" onClick={onCancel} disabled={saving}>
           Cancel
         </Button>
-        <Button type="submit" form="fee-rate-form" disabled={saving}>
+        <Button
+          type="submit"
+          form="fee-rate-form"
+          disabled={saving || dayBlocked}
+        >
           {saving ? "Saving…" : "Add rate"}
         </Button>
       </DialogFooter>
@@ -294,14 +329,17 @@ export function EndRateDialog({
     >
       {structure && rate ? (
         today !== null ? (
-          <EndRateForm
-            rate={rate}
-            scheduled={scheduled}
-            today={today}
-            onSaving={setSaving}
-            onCancel={() => onOpenChange(false)}
-            onSave={onSave}
-          />
+          <>
+            <OrganizationDayStatus day={day} />
+            <EndRateForm
+              rate={rate}
+              scheduled={scheduled}
+              today={today}
+              onSaving={setSaving}
+              onCancel={() => onOpenChange(false)}
+              onSave={onSave}
+            />
+          </>
         ) : (
           <OrganizationDayStatus day={day} />
         )
@@ -328,6 +366,7 @@ function EndRateForm({
   const [to, setTo] = useState("")
   const [error, setError] = useState<string | undefined>()
   const { saving, serverError, run } = useSaver()
+  const dayBlocked = useDaySubmitBlocked()
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -389,7 +428,7 @@ function EndRateForm({
           type="submit"
           form="fee-end-rate-form"
           variant={scheduled ? "destructive" : "default"}
-          disabled={saving}
+          disabled={saving || dayBlocked}
         >
           {saving ? "Saving…" : scheduled ? "Remove rate" : "End rate"}
         </Button>
