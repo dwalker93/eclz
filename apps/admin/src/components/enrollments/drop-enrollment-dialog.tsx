@@ -19,7 +19,7 @@ import {
   ServerError,
 } from "@/components/fee-structures/fee-structure-form-dialog"
 import { parseDropReason } from "@/hooks/enrollments/enroll-form"
-import { dayBefore } from "@/hooks/enrollments/enrollment-view"
+import { paidAccessNotice } from "@/hooks/enrollments/enrollment-view"
 import type { EnrollmentRow } from "@/hooks/enrollments/types"
 import { useDropEnrollment } from "@/hooks/enrollments/use-enrollment-mutations"
 
@@ -121,10 +121,9 @@ function DropForm({
           {enrollment.student.fullName} · {enrollment.course.name}
           {enrollment.intake ? ` · ${enrollment.intake.name}` : ""}
         </p>
-        {enrollment.accessEndsOn ? (
+        {paidAccessNotice(enrollment) ? (
           <p className="text-sm text-muted-foreground">
-            Paid access already runs only until{" "}
-            {dayBefore(enrollment.accessEndsOn)}; it will not be extended.
+            {paidAccessNotice(enrollment)}
           </p>
         ) : null}
         <Field id="drop-reason" label="Reason" required error={error}>

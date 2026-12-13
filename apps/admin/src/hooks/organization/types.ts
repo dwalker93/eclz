@@ -12,4 +12,6 @@ export type OrganizationRow = {
   discountCommissionBasis: string
   enabledModules: Record<string, boolean | undefined>
   signingKeyConfigured: boolean
+  /** True for a caller who holds `organization.update`; the settings screen is read only for everyone else. */
+  canUpdate: boolean
 }

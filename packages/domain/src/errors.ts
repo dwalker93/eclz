@@ -26,6 +26,8 @@ export type ServiceErrorCode =
   | "total_below_paid"
   | "invoice_has_payments"
   | "exception_invalid"
+  | "settings_changed"
+  | "timezone_locked"
   | "promotion_not_draft"
   | "promotion_unresolved"
   | "promotion_date_invalid"

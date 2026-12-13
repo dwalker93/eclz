@@ -5,9 +5,11 @@ import {
   clampPage,
   courseOptions,
   createdOn,
+  failedOptionLists,
   gradeCell,
   gradeOptions,
   hasActiveFilters,
+  optionFailureMessage,
   pageCount,
   shownRange,
   STUDENT_PAGE_SIZE,
@@ -145,5 +147,36 @@ describe("the filter options", () => {
       value: "c1",
       label: "Maths · Kandy",
     })
+  })
+})
+
+describe("filter lists that failed to load", () => {
+  const ok = { isError: false }
+  const bad = { isError: true }
+
+  test("names only the lists in the error state", () => {
+    expect(failedOptionLists({ branches: ok, grades: ok, courses: ok })).toEqual([])
+    expect(failedOptionLists({ branches: bad, grades: ok, courses: ok })).toEqual(["branches"])
+    expect(failedOptionLists({ branches: ok, grades: bad, courses: bad })).toEqual([
+      "grades",
+      "courses",
+    ])
+  })
+
+  test("a failed refresh still counts when the list holds earlier data", () => {
+    const withData = { isError: true, data: [{ id: "b1", name: "Colombo" }] }
+    expect(failedOptionLists({ branches: withData, grades: ok, courses: ok })).toEqual(["branches"])
+    expect(branchOptions(withData.data).map((o) => o.label)).toEqual(["All branches", "Colombo"])
+  })
+
+  test("the message reads naturally for one, two and three lists", () => {
+    expect(optionFailureMessage([])).toBeNull()
+    expect(optionFailureMessage(["branches"])).toBe("Could not load the branches for the filters.")
+    expect(optionFailureMessage(["branches", "grades"])).toBe(
+      "Could not load the branches and grades for the filters."
+    )
+    expect(optionFailureMessage(["branches", "grades", "courses"])).toBe(
+      "Could not load the branches, grades and courses for the filters."
+    )
   })
 })

@@ -89,6 +89,9 @@ const x2 = await mkEx({ enrol: eB, course: c1, kind: "alternate_option", alt: f1
 const x3 = await mkEx({ enrol: eC, course: c1, kind: "discount", from: "2027-03-11", reason: "Starts tomorrow" })
 const x4 = await mkEx({ enrol: eD, course: c2, kind: "discount", from: "2027-01-01", to: TODAY, endedBy: ender, reason: "Ended today" })
 const x5 = await mkEx({ enrol: eE, course: c2, kind: "alternate_option", alt: f2alt, from: "2027-01-01", to: "2027-03-11", reason: "Ends tomorrow" })
+// x4 and x5 start on the same day, so the list tells them apart by creation time. Rows made in one instant would fall back to the id and the order would vary from run to run: give each its own time.
+for (const [n, x] of [x1, x2, x3, x4, x5].entries())
+  await q(`UPDATE fee_exception SET created_at = TIMESTAMPTZ '2027-01-01 00:00:00+00' + ($2 || ' minutes')::interval WHERE id = $1`, [x, String(n)])
 
 const ids = (r: { exceptions: { id: string }[] }) => r.exceptions.map((e) => e.id)
 const sorted = (a: string[]) => [...a].sort()

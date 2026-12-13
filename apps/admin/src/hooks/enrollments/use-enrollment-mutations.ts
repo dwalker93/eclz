@@ -8,7 +8,7 @@ import { api } from "@/lib/api-client"
 import { enrollmentKeys } from "./keys"
 import type { EnrollInput, EnrollResult } from "./types"
 
-/** An enrolment changes the seat counts of courses and intakes and the active-enrolment counts of fee options, so those lists are refreshed too. */
+/** An enrolment changes the seat counts of courses and intakes and the active-enrolment counts of fee options, so those lists are refreshed too. The student directory shows each student's active enrolments, so its lists refresh as well. */
 function useRefreshAfterChange() {
   const queryClient = useQueryClient()
   return () =>
@@ -17,6 +17,7 @@ function useRefreshAfterChange() {
       queryClient.invalidateQueries({ queryKey: courseKeys.all }),
       queryClient.invalidateQueries({ queryKey: intakeKeys.all }),
       queryClient.invalidateQueries({ queryKey: feeStructureKeys.all }),
+      queryClient.invalidateQueries({ queryKey: studentKeys.lists() }),
     ])
 }
 

@@ -9,12 +9,11 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
-import {
-  feeExceptionKindLabels,
-  feeExceptionStatusLabels,
-  type FeeExceptionKind,
-  type FeeExceptionStatus,
-} from "@/lib/fee-exceptions-data"
+import { kindLabels, statusLabels } from "@/hooks/fee-exceptions/fee-exception-view"
+import type {
+  FeeExceptionKind,
+  FeeExceptionStatus,
+} from "@/hooks/fee-exceptions/types"
 
 const statusConfig: Record<
   FeeExceptionStatus,
@@ -51,7 +50,7 @@ export function FeeExceptionStatusBadge({
       className={cn("gap-1.5 rounded-full", statusClassName, className)}
     >
       <Icon aria-hidden="true" />
-      {feeExceptionStatusLabels[status]}
+      {statusLabels[status]}
     </Badge>
   )
 }
@@ -87,7 +86,7 @@ export function FeeExceptionKindBadge({
       className={cn("gap-1.5 rounded-full", kindClassName, className)}
     >
       <Icon aria-hidden="true" />
-      {feeExceptionKindLabels[kind]}
+      {kindLabels[kind]}
     </Badge>
   )
 }

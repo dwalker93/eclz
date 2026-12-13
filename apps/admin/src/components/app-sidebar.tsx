@@ -10,14 +10,15 @@ import {
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@workspace/ui/components/sidebar"
 import { usePathname } from "next/navigation"
 
 import { sidebarNav } from "@/lib/navigation"
-import Link from "next/link"
 
 export function AppSidebar() {
   const pathname = usePathname()
+  const { setOpenMobile } = useSidebar()
 
   return (
     <Sidebar>
@@ -32,7 +33,8 @@ export function AppSidebar() {
                 {group.items.map(({ title, url, icon: Icon, badge }) => (
                   <SidebarMenuItem key={title}>
                     <SidebarMenuButton
-                      render={<Link href={url} />}
+                      // Choosing a page closes the mobile sheet even when the provider stays mounted; on desktop this does nothing.
+                      render={<a href={url} onClick={() => setOpenMobile(false)} />}
                       isActive={url !== "#" && pathname === url}
                     >
                       <Icon />

@@ -134,3 +134,29 @@ export const courseOptions = (
   { value: ALL, label: "All courses" },
   ...(courses ?? []).map((c) => ({ value: c.id, label: `${c.name} · ${c.branch.name}` })),
 ]
+
+/**
+ * The filter lists (branches, grades, courses) load on their own queries. A list that failed is named here so the page can say so and offer a retry.
+ * Data an earlier load already brought stays in use: only a query in the error state counts, whether or not it still holds data.
+ */
+export function failedOptionLists(queries: {
+  branches: { isError: boolean }
+  grades: { isError: boolean }
+  courses: { isError: boolean }
+}): string[] {
+  const failed: string[] = []
+  if (queries.branches.isError) failed.push("branches")
+  if (queries.grades.isError) failed.push("grades")
+  if (queries.courses.isError) failed.push("courses")
+  return failed
+}
+
+/** "branches", "branches and grades", "branches, grades and courses". */
+export function optionFailureMessage(failed: string[]): string | null {
+  if (failed.length === 0) return null
+  const list =
+    failed.length === 1
+      ? failed[0]
+      : `${failed.slice(0, -1).join(", ")} and ${failed[failed.length - 1]}`
+  return `Could not load the ${list} for the filters.`
+}

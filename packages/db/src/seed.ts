@@ -39,6 +39,7 @@ export const STARTER_PERMISSIONS = [
   "commissions.manage",
   "content.handover",
   "reports.read",
+  "organization.update",
 ] as const;
 
 /** Built-in roles. Custom roles can be added later as data. root_admin gets every permission. */

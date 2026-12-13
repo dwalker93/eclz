@@ -1,7 +1,7 @@
 import { and, asc, count, eq, ilike, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { branch, course, enrollment, guardian, lecturer, staffRoleAssignment, student, studentBranch, studentGuardian, studentLevel, user, gradeLevel, STUDENT_STATUSES } from "@workspace/db/schema";
 import { writeAudit } from "./audit";
-import { guardianInScope } from "./authorization";
+import { canonicalUuid, guardianInScope } from "./authorization";
 import { ageOn, isCalendarDay } from "./dates";
 import { loadOrganization, todayFor } from "./lookups";
 import { normalizeSriLankaPhone } from "./notifications";
@@ -311,7 +311,9 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
     }) {
       const empty = { students: [] as DirectoryRow[], total: 0 };
       if (input.scope !== "all" && input.scope.length === 0) return empty;
-      const inScope = (branchId: string) => input.scope === "all" || input.scope.includes(branchId);
+      // The same branch can be written several ways (upper case, braces, no dashes), so compare the canonical spelling.
+      const scopeIds0 = input.scope === "all" ? null : new Set(input.scope.map(canonicalUuid));
+      const inScope = (branchId: string) => scopeIds0 === null || scopeIds0.has(canonicalUuid(branchId));
       if ((input.branchId && !inScope(input.branchId)) || input.courseId === "") return empty;
       const today = await todayFor(db, now());
       const open = (a: string) => sql`${sql.raw(a)}.from_date <= ${today}::date AND (${sql.raw(a)}.to_date IS NULL OR ${sql.raw(a)}.to_date > ${today}::date)`;

@@ -1,6 +1,7 @@
 import type { CourseRow } from "@/hooks/courses/types"
 import type { FeeStructureRow } from "@/hooks/fee-structures/types"
 import type { IntakeRow } from "@/hooks/intakes/types"
+import { formatDisplayDate } from "@/lib/students-data"
 import type { EnrollmentRow } from "./types"
 
 /** The day before a YYYY-MM-DD day. Access ends on an exclusive day, so this is the last day with access. */
@@ -13,6 +14,14 @@ export function dayBefore(iso: string): string {
 export const lastAccessDay = (
   e: Pick<EnrollmentRow, "accessEndsOn">
 ): string | null => (e.accessEndsOn ? dayBefore(e.accessEndsOn) : null)
+
+/** What the drop dialog says about paid access that already has an end: the last day written like every other date on the enrolment screens. Null when there is none. */
+export const paidAccessNotice = (
+  e: Pick<EnrollmentRow, "accessEndsOn">
+): string | null =>
+  e.accessEndsOn
+    ? `Paid access already runs only until ${formatDisplayDate(dayBefore(e.accessEndsOn))}; it will not be extended.`
+    : null
 
 export type AccessLabel = "Access active" | "Restricted" | "No access"
 
