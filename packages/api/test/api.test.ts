@@ -3973,7 +3973,7 @@ describe("guardians and commission rules", () => {
     )
   })
 
-  test("organization route: any staff member reads the settings without the signing key; others are refused; there is no write", async () => {
+  test("organization route: any staff member reads the settings without the signing key; others are refused; branch staff cannot write", async () => {
     const staff = await newUser()
     await acl.assignRole({
       userId: staff,
@@ -3998,12 +3998,48 @@ describe("guardians and commission rules", () => {
       ],
       [200, "Asia/Dubai", true, false]
     )
+    eq(seen.json.organization.canUpdate, false)
+    eq((await get("/admin/organization", await staffCookie(root))).json.organization.canUpdate, true)
     eq((await post("/admin/organization", { timezone: "UTC" }, staffC)).status, 404)
     eq(
-      (await call("PATCH", "/admin/organization", { body: { timezone: "UTC" }, cookie: staffC })).status,
-      404
+      (
+        await call("PATCH", "/admin/organization", {
+          body: { changes: { overdueGraceDays: 3 }, expected: { overdueGraceDays: 7 } },
+          cookie: staffC,
+        })
+      ).status,
+      403
     )
     await q(`UPDATE organization SET timezone = 'UTC', signing_key_ref = NULL`)
+  })
+
+  test("organization route: a root administrator saves with the values it loaded; a stale, locked, invalid or malformed save is refused with the right status", async () => {
+    const rootC = await staffCookie(root)
+    await q(`UPDATE organization SET overdue_grace_days = 7, guardian_required_below_age = 16, signing_key_ref = 'secret-ref-abc'`)
+    const patch = (body: unknown, cookie = rootC) => call("PATCH", "/admin/organization", { body, cookie })
+
+    eq((await patch({ changes: { overdueGraceDays: 3 }, expected: { overdueGraceDays: 7 } }, "sms_session=bogus")).status, 401)
+
+    const ok = await patch({ changes: { overdueGraceDays: 3, guardianRequiredBelowAge: 14 }, expected: { overdueGraceDays: 7, guardianRequiredBelowAge: 16 } })
+    eq([ok.status, ok.json.organization.overdueGraceDays, ok.json.organization.guardianRequiredBelowAge], [200, 3, 14])
+    eq(JSON.stringify(ok.json).includes("secret-ref-abc"), false)
+    eq((await get("/admin/organization", rootC)).json.organization.overdueGraceDays, 3)
+
+    // the same old copy again: 409
+    const stale = await patch({ changes: { overdueGraceDays: 5 }, expected: { overdueGraceDays: 7 } })
+    eq([stale.status, stale.json.error.code], [409, "settings_changed"])
+    // locked field: 400
+    const locked = await patch({ changes: { currency: "USD" }, expected: {} })
+    eq([locked.status, locked.json.error.code], [400, "invalid_input"])
+    // invalid value: 400; nothing to change: 400
+    eq((await patch({ changes: { guardianRequiredBelowAge: 99 }, expected: { guardianRequiredBelowAge: 14 } })).status, 400)
+    eq((await patch({ changes: { overdueGraceDays: 3 }, expected: { overdueGraceDays: 3 } })).status, 400)
+    // malformed bodies: 400
+    eq((await patch({ changes: { overdueGraceDays: 4 } })).status, 400)
+    eq((await patch({ changes: [], expected: {} })).status, 400)
+    eq((await patch("nonsense")).status, 400)
+    eq((await q(`SELECT overdue_grace_days FROM organization`))[0]!.overdue_grace_days, 3)
+    await q(`UPDATE organization SET signing_key_ref = NULL, overdue_grace_days = 7, guardian_required_below_age = 16`)
   })
 
   test("branch routes: staff list their own branches, only an all-branches branches.manage changes them", async () => {

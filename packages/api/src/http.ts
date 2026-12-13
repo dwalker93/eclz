@@ -38,6 +38,7 @@ const STATUS: Partial<Record<ServiceErrorCode, Status>> = {
   rule_overlap: 409,
   slot_clash: 409,
   rule_in_use: 409,
+  settings_changed: 409,
 };
 
 const SQLSTATE = /^[0-9A-Z]{5}$/;

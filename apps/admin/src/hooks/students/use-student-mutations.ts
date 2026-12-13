@@ -8,7 +8,7 @@ import type {
   StudentEdit,
 } from "./types"
 
-/** `POST /admin/students`: registers a student. The list is refreshed; the answer carries the new student and how each parent was linked. */
+/** `POST /admin/students`: registers a student. The lists and the summary counts are refreshed; the answer carries the new student and how each parent was linked. */
 export function useRegisterStudent() {
   const queryClient = useQueryClient()
   return useMutation({
@@ -18,12 +18,21 @@ export function useRegisterStudent() {
         guardians: { guardianId: string; created: boolean }[]
       }>("/admin/students", { method: "POST", body: input }),
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: studentKeys.lists() }),
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: studentKeys.lists() }),
+        queryClient.invalidateQueries({ queryKey: studentKeys.summary() }),
+      ]),
   })
 }
 
-/** Every change of one student refreshes that student's details and the lists (the name and status show there). */
-function useRefreshStudent(studentId: string) {
+/**
+ * Every change of one student refreshes that student's details and the lists (the name and status show there).
+ * A change that can move the directory's count cards (status, date of birth, grade) also refreshes the summary.
+ */
+function useRefreshStudent(
+  studentId: string,
+  options: { counts?: boolean } = {}
+) {
   const queryClient = useQueryClient()
   return () =>
     Promise.all([
@@ -31,12 +40,15 @@ function useRefreshStudent(studentId: string) {
         queryKey: studentKeys.detail(studentId),
       }),
       queryClient.invalidateQueries({ queryKey: studentKeys.lists() }),
+      ...(options.counts
+        ? [queryClient.invalidateQueries({ queryKey: studentKeys.summary() })]
+        : []),
     ])
 }
 
 /** `PATCH /admin/students/:id`: only the changed fields. */
 export function useUpdateStudent(studentId: string) {
-  const refresh = useRefreshStudent(studentId)
+  const refresh = useRefreshStudent(studentId, { counts: true })
   return useMutation({
     mutationFn: (edit: StudentEdit) =>
       api(`/admin/students/${studentId}`, { method: "PATCH", body: edit }),
@@ -46,7 +58,7 @@ export function useUpdateStudent(studentId: string) {
 
 /** `POST /admin/students/:id/grade`: another grade from today. */
 export function useSetStudentGrade(studentId: string) {
-  const refresh = useRefreshStudent(studentId)
+  const refresh = useRefreshStudent(studentId, { counts: true })
   return useMutation({
     mutationFn: (gradeLevelId: string) =>
       api(`/admin/students/${studentId}/grade`, {

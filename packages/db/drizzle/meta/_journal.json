@@ -36,6 +36,13 @@
       "when": 1796875243158,
       "tag": "0004_invoice_item_billing_cycle_repair",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796961643158,
+      "tag": "0005_organization_update_permission",
+      "breakpoints": true
     }
   ]
 }

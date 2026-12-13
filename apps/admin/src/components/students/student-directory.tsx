@@ -73,9 +73,11 @@ import {
   clampPage,
   courseOptions,
   createdOn,
+  failedOptionLists,
   gradeCell,
   gradeOptions,
   hasActiveFilters as filtersActive,
+  optionFailureMessage,
   pageCount,
   shownRange,
   statusOptions,
@@ -135,6 +137,15 @@ export function StudentDirectory() {
   const branches = useBranches()
   const grades = useGradeLevels()
   const courses = useCourses()
+
+  const optionsFailed = failedOptionLists({ branches, grades, courses })
+  const optionsError = optionFailureMessage(optionsFailed)
+  /** Refetches only the filter lists that failed; lists that loaded are left alone. */
+  function retryOptions() {
+    if (branches.isError) void branches.refetch()
+    if (grades.isError) void grades.refetch()
+    if (courses.isError) void courses.refetch()
+  }
 
   const rows = query.data?.students ?? null
   const total = query.data?.total ?? 0
@@ -286,6 +297,7 @@ export function StudentDirectory() {
               onClick={() => {
                 void query.refetch()
                 void summary.refetch()
+                retryOptions()
               }}
               disabled={busy}
             >
@@ -349,6 +361,18 @@ export function StudentDirectory() {
               </Button>
             </div>
           </div>
+
+          {optionsError ? (
+            <div
+              role="alert"
+              className="flex items-center gap-3 border-b px-4 py-3 text-sm text-destructive sm:px-6"
+            >
+              <p>{optionsError}</p>
+              <Button variant="outline" size="sm" onClick={retryOptions}>
+                Try again
+              </Button>
+            </div>
+          ) : null}
 
           {listError ? (
             <div

@@ -29,6 +29,13 @@ describe("reading", () => {
     }
   });
 
+  test("it says whether the caller may change the settings: a root administrator yes, branch staff no", async () => {
+    const counselor = await newUser();
+    await acl.assignRole({ userId: counselor, roleName: "student_counselor", branchId: home, actor: root });
+    eq((await organization.get({ actor: root })).canUpdate, true);
+    eq((await organization.get({ actor: counselor })).canUpdate, false);
+  });
+
   test("a user with no staff role, a lecturer-only account and a disabled staff member are refused", async () => {
     await fails("forbidden", async () => organization.get({ actor: await newUser() }));
 

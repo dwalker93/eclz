@@ -951,9 +951,10 @@ function EditForm({
                   className="text-xs text-amber-700 dark:text-amber-400"
                 >
                   This is the default for its course. Once inactive it stops
-                  being the default: new enrolments use the course&apos;s
-                  only active option if there is exactly one, otherwise a fee
-                  has to be chosen at enrolment.
+                  being the default. New enrolments then use another default
+                  that applies to their intake, or the only active option
+                  available to their intake if exactly one applies; otherwise
+                  a fee has to be chosen at enrolment.
                 </p>
               ) : null}
             </div>

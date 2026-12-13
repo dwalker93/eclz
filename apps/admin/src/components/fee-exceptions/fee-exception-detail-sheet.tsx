@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import type { FormEvent, ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
@@ -13,6 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@workspace/ui/components/dialog"
+import { Input } from "@workspace/ui/components/input"
 import {
   Sheet,
   SheetContent,
@@ -20,16 +21,10 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@workspace/ui/components/sheet"
-import { Textarea } from "@workspace/ui/components/textarea"
 import {
   CalendarRangeIcon,
-  CheckIcon,
-  CircleAlertIcon,
-  InfoIcon,
   PercentIcon,
-  RepeatIcon,
   ShieldCheckIcon,
-  SquarePenIcon,
   StopCircleIcon,
   UserRoundIcon,
 } from "lucide-react"
@@ -38,39 +33,47 @@ import {
   FeeExceptionKindBadge,
   FeeExceptionStatusBadge,
 } from "@/components/fee-exceptions/fee-exception-status-badge"
-import { formatLkr } from "@/lib/courses-data"
 import {
-  formatExceptionEffect,
-  type FeeExceptionRecord,
-} from "@/lib/fee-exceptions-data"
+  Field,
+  ServerError,
+} from "@/components/fee-structures/fee-structure-form-dialog"
+import { OrganizationDayStatus } from "@/components/organization/organization-day-gate"
+import {
+  defaultEndDay,
+  validateEndDay,
+} from "@/hooks/fee-exceptions/fee-exception-form"
+import { effectText } from "@/hooks/fee-exceptions/fee-exception-view"
+import type { FeeExceptionRow } from "@/hooks/fee-exceptions/types"
+import { useEndFeeException } from "@/hooks/fee-exceptions/use-fee-exception-mutations"
+import {
+  dayBlocksSubmit,
+  useOrganizationDay,
+} from "@/hooks/organization/use-organization-day"
+import { useOrganization } from "@/hooks/organization/use-organization"
+import { createdOn } from "@/hooks/students/student-directory"
 import { formatDisplayDate } from "@/lib/students-data"
 
 type FeeExceptionDetailSheetProps = {
-  exception: FeeExceptionRecord | null
+  exception: FeeExceptionRow | null
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Whether the fee exceptions module is on: ending needs it (reading does not). */
+  canEnd: boolean
   onNotice: (message: string) => void
-  onEdit: (exception: FeeExceptionRecord) => void
 }
 
+/** One exception in full, from the row the list already holds, with the End action. Nothing here can be edited: an exception is added or ended. */
 export function FeeExceptionDetailSheet({
   exception,
   open,
   onOpenChange,
+  canEnd,
   onNotice,
-  onEdit,
 }: FeeExceptionDetailSheetProps) {
   const headerRef = useRef<HTMLDivElement>(null)
-  const [endOpen, setEndOpen] = useState(false)
-
-  const reduction =
-    exception && exception.originalFeeAmount > 0
-      ? Math.round(
-          ((exception.originalFeeAmount - exception.resultingAmount) /
-            exception.originalFeeAmount) *
-            100
-        )
-      : 0
+  const [ending, setEnding] = useState(false)
+  const organization = useOrganization()
+  const timeZone = organization.data?.timezone ?? null
 
   return (
     <>
@@ -94,7 +97,7 @@ export function FeeExceptionDetailSheet({
                 </SheetTitle>
                 <SheetDescription>
                   {exception.studentName} · {exception.courseName} ·{" "}
-                  {formatExceptionEffect(exception)}
+                  {effectText(exception)}
                 </SheetDescription>
               </SheetHeader>
 
@@ -102,7 +105,7 @@ export function FeeExceptionDetailSheet({
                 <section className="flex flex-col gap-3">
                   <SectionHeading
                     icon={<UserRoundIcon />}
-                    title="Enrollment"
+                    title="Enrolment"
                     aside={
                       <Badge variant="outline" className="rounded-full">
                         {exception.branchName}
@@ -115,193 +118,98 @@ export function FeeExceptionDetailSheet({
                       value={`${exception.studentName} · ${exception.studentNo}`}
                     />
                     <DetailField label="Course" value={exception.courseName} />
-                    <DetailField
-                      label="Enrollment ID"
-                      value={exception.enrollmentId}
-                      mono
-                    />
-                    <DetailField
-                      label="Branch"
-                      value={exception.branchName}
-                    />
-                    <DetailField
-                      label="Kind"
-                      value={
-                        <FeeExceptionKindBadge kind={exception.kind} />
-                      }
-                    />
-                    <DetailField
-                      label="Status"
-                      value={
-                        <FeeExceptionStatusBadge status={exception.status} />
-                      }
-                    />
                   </dl>
                 </section>
 
                 <section className="flex flex-col gap-3">
                   <SectionHeading
                     icon={<PercentIcon />}
-                    title="Fee effect"
-                    aside={
-                      <Badge
-                        variant="outline"
-                        className="rounded-full text-muted-foreground"
-                      >
-                        Illustrative only
-                      </Badge>
-                    }
+                    title="Effect"
+                    aside={<FeeExceptionKindBadge kind={exception.kind} />}
                   />
-                  <div className="grid grid-cols-2 gap-3 rounded-lg border p-4">
-                    <div className="flex flex-col gap-0.5">
-                      <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                        Original fee
-                      </span>
-                      <span className="text-sm font-medium tabular-nums">
-                        {formatLkr(exception.originalFeeAmount)}
-                      </span>
-                    </div>
-                    <div className="flex flex-col gap-0.5">
-                      <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                        Resulting amount
-                      </span>
-                      <span className="text-sm font-medium tabular-nums">
-                        {formatLkr(exception.resultingAmount)}
-                      </span>
-                    </div>
-                  </div>
                   <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
                     <DetailField
-                      label="Exception"
-                      value={formatExceptionEffect(exception)}
-                    />
-                    <DetailField
-                      label="Reduction"
-                      value={reduction > 0 ? `${reduction}% lower` : "No reduction"}
-                    />
-                    {exception.kind === "alternate_option" ? (
-                      <DetailField
-                        label="Alternate fee structure"
-                        value={
-                          exception.alternateFeeStructureName ??
-                          "Alternate fee option"
-                        }
-                      />
-                    ) : (
-                      <DetailField
-                        label="Discount"
-                        value={
-                          exception.discountType === "percent"
-                            ? `${exception.discountValue ?? 0}%`
-                            : formatLkr(exception.discountValue ?? 0)
-                        }
-                      />
-                    )}
-                    <DetailField
-                      label="Effectivity"
-                      value={formatRange(
-                        exception.effectiveFrom,
-                        exception.effectiveTo
-                      )}
+                      label={
+                        exception.kind === "discount"
+                          ? "Discount"
+                          : "Billed on fee option"
+                      }
+                      value={
+                        exception.kind === "discount"
+                          ? effectText(exception)
+                          : (exception.alternateFeeName ?? "—")
+                      }
                     />
                   </dl>
                   <p className="text-xs text-muted-foreground">
-                    The resulting amount is a local illustration. No invoice or
-                    balance is recalculated on this page.
+                    {exception.kind === "discount"
+                      ? "Shown on the invoice as its own negative line against the fee item, so the list price and the discount are both visible."
+                      : "The enrolment keeps its own fee option; billing uses this one while the exception applies."}
                   </p>
                 </section>
 
                 <section className="flex flex-col gap-3">
                   <SectionHeading
                     icon={<CalendarRangeIcon />}
-                    title="Reason &amp; audit"
+                    title="Effective dates"
                   />
-                  <div className="flex flex-col gap-2 rounded-lg border p-4 text-sm">
-                    <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                      Reason
-                    </span>
-                    <p>{exception.reason}</p>
-                  </div>
-                  <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border bg-muted/20 p-4 sm:grid-cols-2">
+                  <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
                     <DetailField
-                      label="Created by"
-                      value={exception.createdByLabel}
+                      label="From"
+                      value={formatDisplayDate(exception.effectiveFrom)}
                     />
                     <DetailField
-                      label="Created on"
-                      value={formatDisplayDate(exception.createdAt)}
+                      label="To (first day it no longer applies)"
+                      value={
+                        exception.effectiveTo
+                          ? formatDisplayDate(exception.effectiveTo)
+                          : "Open-ended"
+                      }
                     />
-                    {exception.endedAt ? (
-                      <>
-                        <DetailField
-                          label="Ended by"
-                          value={exception.endedByLabel ?? "—"}
-                        />
-                        <DetailField
-                          label="Ended on"
-                          value={formatDisplayDate(exception.endedAt)}
-                        />
-                      </>
-                    ) : null}
                   </dl>
                 </section>
 
                 <section className="flex flex-col gap-3">
                   <SectionHeading
                     icon={<ShieldCheckIcon />}
-                    title="Rules &amp; module state"
+                    title="Reason and history"
                   />
-                  <ul className="flex flex-col gap-1.5 rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
-                    <li className="flex items-start gap-1.5">
-                      <RepeatIcon
-                        className="mt-0.5 size-3.5 shrink-0"
-                        aria-hidden="true"
+                  <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
+                    <div className="sm:col-span-2">
+                      <DetailField label="Reason" value={exception.reason} />
+                    </div>
+                    <DetailField
+                      label="Added by"
+                      value={`${exception.createdByName ?? "—"} · ${formatDisplayDate(createdOn(exception.createdAt, timeZone))}`}
+                    />
+                    {exception.endedByName ? (
+                      <DetailField
+                        label="Ended by"
+                        value={exception.endedByName}
                       />
-                      An alternate fee option must belong to the same course as
-                      the enrollment.
-                    </li>
-                    <li className="flex items-start gap-1.5">
-                      <InfoIcon
-                        className="mt-0.5 size-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                      Existing active exceptions keep applying if the fee
-                      exceptions module is switched off.
-                    </li>
-                    <li className="flex items-start gap-1.5">
-                      <CircleAlertIcon
-                        className="mt-0.5 size-3.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                      Editing an exception does not change history; ending one
-                      keeps the record for audit.
-                    </li>
-                  </ul>
+                    ) : null}
+                  </dl>
                 </section>
-              </div>
 
-              <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 border-t bg-popover p-4">
-                <span className="text-xs text-muted-foreground">
-                  Sample exception · no changes are saved
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  {exception.status !== "ended" ? (
-                    <Button
-                      variant="outline"
-                      onClick={() => setEndOpen(true)}
-                    >
-                      <StopCircleIcon data-icon="inline-start" />
-                      End exception (demo)
-                    </Button>
-                  ) : null}
-                  <Button variant="outline" onClick={() => onEdit(exception)}>
-                    <SquarePenIcon data-icon="inline-start" />
-                    Edit (demo)
-                  </Button>
-                  <Button variant="outline" onClick={() => onOpenChange(false)}>
-                    Close
-                  </Button>
-                </div>
+                {exception.status !== "ended" ? (
+                  <div className="flex flex-col gap-2 border-t pt-4">
+                    <div>
+                      <Button
+                        variant="outline"
+                        onClick={() => setEnding(true)}
+                        disabled={!canEnd}
+                      >
+                        <StopCircleIcon data-icon="inline-start" />
+                        End exception
+                      </Button>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {canEnd
+                        ? "Ending keeps the record and stops the exception applying from the day you choose. Invoices already issued never change."
+                        : "The fee exceptions module is off, so exceptions cannot be ended until it is switched on."}
+                    </p>
+                  </div>
+                ) : null}
               </div>
             </>
           ) : null}
@@ -309,168 +217,176 @@ export function FeeExceptionDetailSheet({
       </Sheet>
 
       <EndExceptionDialog
-        open={endOpen}
-        onOpenChange={setEndOpen}
         exception={exception}
-        onDone={(message) => onNotice(message)}
+        open={ending && exception !== null}
+        onOpenChange={setEnding}
+        onEnded={(message) => {
+          setEnding(false)
+          onNotice(message)
+        }}
       />
     </>
   )
 }
 
 function EndExceptionDialog({
+  exception,
   open,
   onOpenChange,
-  exception,
-  onDone,
+  onEnded,
 }: {
+  exception: FeeExceptionRow | null
   open: boolean
   onOpenChange: (open: boolean) => void
-  exception: FeeExceptionRecord | null
-  onDone: (message: string) => void
+  onEnded: (message: string) => void
 }) {
-  const [reason, setReason] = useState("")
-  const [error, setError] = useState<string | null>(null)
-  const [submitted, setSubmitted] = useState(false)
-
-  useEffect(() => {
-    setReason("")
-    setError(null)
-    setSubmitted(false)
-  }, [open])
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-
-    if (!reason.trim()) {
-      setError("A reason is required to end an exception.")
-      return
-    }
-
-    setError(null)
-    setSubmitted(true)
-  }
-
+  const [saving, setSaving] = useState(false)
+  const day = useOrganizationDay()
+  const scheduled =
+    exception !== null && day.today !== null
+      ? exception.effectiveFrom > day.today
+      : false
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent
+        showCloseButton={!saving}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <StopCircleIcon className="size-4" aria-hidden="true" />
-            End fee exception
+            End exception
           </DialogTitle>
           <DialogDescription>
-            {exception
-              ? `This action applies to ${exception.studentName} · ${exception.courseName}. It is a UI preview — nothing is changed.`
-              : "This action is a UI preview — nothing is changed."}
+            {scheduled
+              ? "This exception has not started. The earliest it can end is the day after it starts, so it will still apply for that one day."
+              : "Choose the first day it no longer applies. The record stays, and invoices already issued never change."}
           </DialogDescription>
         </DialogHeader>
-
-        {submitted ? (
-          <div className="flex flex-col gap-4" role="status">
-            <div className="flex items-start gap-3 rounded-lg border border-emerald-600/20 bg-emerald-500/10 p-4 text-emerald-800 dark:text-emerald-300">
-              <CheckIcon
-                className="mt-0.5 size-5 shrink-0"
-                aria-hidden="true"
-              />
-              <div className="flex flex-col gap-1">
-                <span className="text-sm font-medium">
-                  End exception preview ready
-                </span>
-                <p className="text-sm">
-                  The exception would stop applying from today and the record
-                  would stay for audit.
-                </p>
-              </div>
-            </div>
-            <dl className="flex flex-col gap-2 rounded-lg border p-4 text-sm">
-              <div className="flex flex-col gap-0.5">
-                <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                  Reason
-                </dt>
-                <dd>{reason.trim()}</dd>
-              </div>
-            </dl>
-            <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-              <CircleAlertIcon
-                className="mt-0.5 size-4 shrink-0"
-                aria-hidden="true"
-              />
-              <span>
-                Demo only. No exception is ended and no fee is recalculated.
-              </span>
-            </div>
-          </div>
-        ) : (
-          <form
-            id="fex-end-form"
-            className="flex flex-col gap-3"
-            onSubmit={handleSubmit}
-            noValidate
-          >
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="fex-end-reason" className="text-sm font-medium">
-                Reason{" "}
-                <span className="text-destructive" aria-hidden="true">
-                  *
-                </span>
-              </label>
-              <Textarea
-                id="fex-end-reason"
-                value={reason}
-                onChange={(event) => setReason(event.target.value)}
-                placeholder="e.g. Sibling left the institute; concession no longer applies"
-                aria-invalid={error ? true : undefined}
-                aria-describedby={error ? "fex-end-reason-error" : undefined}
-              />
-              {error ? (
-                <p id="fex-end-reason-error" className="text-xs text-destructive">
-                  {error}
-                </p>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  A reason is required. The record is kept for audit.
-                </p>
-              )}
-            </div>
-          </form>
-        )}
-
-        <DialogFooter className="gap-2">
-          {submitted ? (
+        {open && exception ? (
+          day.today !== null ? (
             <>
-              <Button variant="outline" onClick={() => setSubmitted(false)}>
-                Back to form
-              </Button>
-              <Button
-                onClick={() => {
-                  onOpenChange(false)
-                  onDone(
-                    "End exception preview closed. Nothing was ended — this is a UI demo."
-                  )
-                }}
-              >
-                Done
-              </Button>
+              <OrganizationDayStatus day={day} />
+              <EndForm
+                exception={exception}
+                today={day.today}
+                blocked={dayBlocksSubmit(day)}
+                onSaving={setSaving}
+                onCancel={() => onOpenChange(false)}
+                onEnded={onEnded}
+              />
             </>
           ) : (
-            <>
-              <Button variant="outline" onClick={() => onOpenChange(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" form="fex-end-form" variant="destructive">
-                End exception (demo)
-              </Button>
-            </>
-          )}
-        </DialogFooter>
+            <OrganizationDayStatus day={day} />
+          )
+        ) : null}
       </DialogContent>
     </Dialog>
   )
 }
 
-function formatRange(from: string, to: string | null) {
-  return `${formatDisplayDate(from)} → ${to ? formatDisplayDate(to) : "open-ended"}`
+function EndForm({
+  exception,
+  today,
+  blocked,
+  onSaving,
+  onCancel,
+  onEnded,
+}: {
+  exception: FeeExceptionRow
+  today: string
+  blocked: boolean
+  onSaving: (saving: boolean) => void
+  onCancel: () => void
+  onEnded: (message: string) => void
+}) {
+  const [to, setTo] = useState(() => defaultEndDay(exception, today))
+  const [error, setError] = useState<string | undefined>()
+  const [serverError, setServerError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const inFlight = useRef(false)
+  const end = useEndFeeException()
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (inFlight.current) return
+    const problem = validateEndDay(to, exception)
+    if (problem) return setError(problem)
+    setError(undefined)
+    setServerError(null)
+    inFlight.current = true
+    setSaving(true)
+    onSaving(true)
+    try {
+      await end.mutateAsync({ id: exception.id, effectiveTo: to })
+      onEnded(
+        `Exception ended for ${exception.studentName}. It stops applying on ${formatDisplayDate(to)}.`
+      )
+    } catch (caught) {
+      setServerError(
+        caught instanceof Error ? caught.message : "Could not end the exception."
+      )
+    } finally {
+      inFlight.current = false
+      setSaving(false)
+      onSaving(false)
+    }
+  }
+
+  return (
+    <>
+      <form
+        id="fee-exception-end-form"
+        className="flex flex-col gap-4"
+        onSubmit={submit}
+        noValidate
+      >
+        <p className="text-sm">
+          {exception.studentName} · {effectText(exception)} · from{" "}
+          {formatDisplayDate(exception.effectiveFrom)}
+        </p>
+        <Field
+          id="fex-end"
+          label="Ends on"
+          required
+          error={error}
+          hint="The first day it no longer applies."
+        >
+          <Input
+            id="fex-end"
+            type="date"
+            value={to}
+            onChange={(event) => {
+              setTo(event.target.value)
+              setError(undefined)
+            }}
+            disabled={saving}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "fex-end-error" : undefined}
+          />
+        </Field>
+        <ServerError message={serverError} />
+      </form>
+      <DialogFooter className="gap-2">
+        <Button variant="outline" onClick={onCancel} disabled={saving}>
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          form="fee-exception-end-form"
+          disabled={saving || blocked}
+        >
+          {saving ? "Saving…" : "End exception"}
+        </Button>
+      </DialogFooter>
+    </>
+  )
 }
 
 function SectionHeading({
@@ -493,27 +409,14 @@ function SectionHeading({
   )
 }
 
-function DetailField({
-  label,
-  value,
-  mono,
-}: {
-  label: string
-  value: ReactNode
-  mono?: boolean
-}) {
+function DetailField({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
         {label}
       </dt>
-      <dd
-        className={
-          mono ? "truncate font-mono text-sm" : "text-sm [&>span]:truncate"
-        }
-      >
-        {value}
-      </dd>
+      <dd className="text-sm break-words">{value}</dd>
     </div>
   )
 }
+

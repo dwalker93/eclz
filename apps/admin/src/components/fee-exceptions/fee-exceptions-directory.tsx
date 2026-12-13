@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useState } from "react"
 import type { KeyboardEvent, ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
@@ -16,7 +16,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
@@ -34,7 +33,6 @@ import {
   SelectValue,
 } from "@workspace/ui/components/select"
 import { Skeleton } from "@workspace/ui/components/skeleton"
-import { Switch } from "@workspace/ui/components/switch"
 import {
   Table,
   TableBody,
@@ -48,7 +46,6 @@ import {
   CalendarClockIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  DownloadIcon,
   EllipsisVerticalIcon,
   InfoIcon,
   PercentIcon,
@@ -57,7 +54,6 @@ import {
   RefreshCwIcon,
   RepeatIcon,
   SearchIcon,
-  SquarePenIcon,
   StopCircleIcon,
   XIcon,
 } from "lucide-react"
@@ -68,23 +64,31 @@ import {
   FeeExceptionKindBadge,
   FeeExceptionStatusBadge,
 } from "@/components/fee-exceptions/fee-exception-status-badge"
-import { usePagination } from "@/hooks/use-pagination"
+import { useCourses } from "@/hooks/courses/use-courses"
 import {
-  FEE_EXCEPTIONS_MODULE_MOCK,
-  feeExceptionCourseFilterOptions,
-  feeExceptionKindFilterOptions,
-  feeExceptionStatusLabels,
-  feeExceptions,
-  formatExceptionEffect,
-  getFeeExceptionUsageCounts,
-  type FeeExceptionRecord,
-  type FeeExceptionStatus,
-} from "@/lib/fee-exceptions-data"
+  ALL,
+  clampPage,
+  courseFilterOptions,
+  effectText,
+  hasActiveFilters,
+  kindFilterOptions,
+  nextTab,
+  pageCount,
+  shownRange,
+  statusLabels,
+  statusTabs,
+  summaryCards,
+  tabCount,
+  tabLabel,
+} from "@/hooks/fee-exceptions/fee-exception-view"
+import type { FeeExceptionStatus } from "@/hooks/fee-exceptions/types"
+import {
+  useFeeExceptions,
+  useFeeExceptionSummary,
+} from "@/hooks/fee-exceptions/use-fee-exceptions"
+import { usePagination } from "@/hooks/use-pagination"
+import { ApiError } from "@/lib/api-client"
 import { formatDisplayDate } from "@/lib/students-data"
-
-const PAGE_SIZE = 8
-
-const statusOrder: FeeExceptionStatus[] = ["active", "scheduled", "ended"]
 
 const statusIcons: Record<FeeExceptionStatus, ReactNode> = {
   active: <BadgeCheckIcon aria-hidden="true" />,
@@ -92,73 +96,60 @@ const statusIcons: Record<FeeExceptionStatus, ReactNode> = {
   ended: <StopCircleIcon aria-hidden="true" />,
 }
 
+const cardIcons = {
+  active: <BadgeCheckIcon aria-hidden="true" />,
+  alternateOptions: <RepeatIcon aria-hidden="true" />,
+  discounts: <PercentIcon aria-hidden="true" />,
+  notApplying: <CalendarClockIcon aria-hidden="true" />,
+} as const
+
+/**
+ * Fee exceptions: the counts, a tab for each standing, a search and two filters, a paged table, the detail sheet with its End action, and the add dialog,
+ * all from the server. The standing is worked out by the server on the organization's day. Reading works with the module off; adding and ending need it.
+ */
 export function FeeExceptionsDirectory() {
-  const [moduleEnabled, setModuleEnabled] = useState(
-    FEE_EXCEPTIONS_MODULE_MOCK.enabled
-  )
   const [activeTab, setActiveTab] = useState<FeeExceptionStatus>("active")
+  const [input, setInput] = useState("")
   const [search, setSearch] = useState("")
-  const [courseFilter, setCourseFilter] = useState("all")
-  const [kindFilter, setKindFilter] = useState("all")
-  const [page, setPage] = useState(1)
-  const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
+  const [courseId, setCourseId] = useState(ALL)
+  const [kind, setKind] = useState(ALL)
+  const [page, setPage] = useState(0)
   const [formOpen, setFormOpen] = useState(false)
-  const [editingException, setEditingException] =
-    useState<FeeExceptionRecord | null>(null)
-  const [selectedException, setSelectedException] =
-    useState<FeeExceptionRecord | null>(null)
-  const [detailOpen, setDetailOpen] = useState(false)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
 
+  // Wait for a pause in typing before asking the server, and go back to the first page for a new search.
   useEffect(() => {
-    setPage(1)
-  }, [search, courseFilter, kindFilter, activeTab])
+    const t = window.setTimeout(() => {
+      setSearch(input.trim())
+      setPage(0)
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [input])
 
+  const query = useFeeExceptions({
+    page,
+    search,
+    status: activeTab,
+    courseId,
+    kind,
+  })
+  const summary = useFeeExceptionSummary()
+  const courses = useCourses()
+
+  const rows = query.data?.exceptions ?? null
+  const total = query.data?.total ?? 0
+  const totalPages = pageCount(total)
+  const currentPage = Math.min(page, totalPages - 1) + 1
+  const moduleOn = summary.data?.enabled === true
+  const moduleOff = summary.data?.enabled === false
+  const selected = rows?.find((r) => r.id === selectedId) ?? null
+
+  // A page past the end (a filter narrowed the list, or exceptions ended) falls back to the last one.
   useEffect(() => {
-    if (!isRefreshing) return
-
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Exceptions refreshed from local mock data. No server request was made."
-      )
-    }, 500)
-
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
-
-  const usage = getFeeExceptionUsageCounts()
-
-  const filteredExceptions = useMemo(() => {
-    const query = search.trim().toLowerCase()
-
-    return feeExceptions.filter((exception) => {
-      const matchesTab = exception.status === activeTab
-      const matchesSearch =
-        query.length === 0 ||
-        [
-          exception.studentName,
-          exception.studentNo,
-          exception.courseName,
-          exception.reason,
-        ].some((value) => value.toLowerCase().includes(query))
-
-      const matchesCourse =
-        courseFilter === "all" || exception.courseId === courseFilter
-      const matchesKind =
-        kindFilter === "all" || exception.kind === kindFilter
-
-      return matchesTab && matchesSearch && matchesCourse && matchesKind
-    })
-  }, [activeTab, search, courseFilter, kindFilter])
-
-  const totalPages = Math.max(1, Math.ceil(filteredExceptions.length / PAGE_SIZE))
-  const currentPage = Math.min(page, totalPages)
-  const startIndex = (currentPage - 1) * PAGE_SIZE
-  const visibleExceptions = filteredExceptions.slice(
-    startIndex,
-    startIndex + PAGE_SIZE
-  )
+    if (query.data && !query.isPlaceholderData && page > clampPage(page, total))
+      setPage(clampPage(page, total))
+  }, [query.data, query.isPlaceholderData, page, total])
 
   const { pages, showLeftEllipsis, showRightEllipsis } = usePagination({
     currentPage,
@@ -166,43 +157,42 @@ export function FeeExceptionsDirectory() {
     paginationItemsToDisplay: 5,
   })
 
-  const hasActiveFilters =
-    search.length > 0 || courseFilter !== "all" || kindFilter !== "all"
+  const anyFilter = hasActiveFilters({ search, courseId, kind })
+  const listError = query.error
+    ? query.error instanceof ApiError
+      ? query.error.message
+      : "Could not load the fee exceptions."
+    : null
+  const busy = query.isFetching && !query.isError
+  const range = rows ? shownRange(currentPage - 1, rows.length, total) : null
+  const courseOptions = courseFilterOptions(courses.data)
+
+  function changeTab(tab: FeeExceptionStatus) {
+    setActiveTab(tab)
+    setPage(0)
+  }
+
+  function changeFilter(set: (v: string) => void) {
+    return (value: string | null) => {
+      set(value ?? ALL)
+      setPage(0)
+    }
+  }
 
   function clearFilters() {
+    setInput("")
     setSearch("")
-    setCourseFilter("all")
-    setKindFilter("all")
-  }
-
-  function openCreate() {
-    setEditingException(null)
-    setFormOpen(true)
-  }
-
-  function openEdit(exception: FeeExceptionRecord) {
-    setEditingException(exception)
-    setDetailOpen(false)
-    setFormOpen(true)
-  }
-
-  function openDetail(exception: FeeExceptionRecord) {
-    setSelectedException(exception)
-    setDetailOpen(true)
+    setCourseId(ALL)
+    setKind(ALL)
+    setPage(0)
   }
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
-
+    const next = nextTab(activeTab, event.key)
+    if (!next) return
     event.preventDefault()
-    const currentIndex = statusOrder.indexOf(activeTab)
-    const direction = event.key === "ArrowRight" ? 1 : -1
-    const nextIndex =
-      (currentIndex + direction + statusOrder.length) % statusOrder.length
-    const nextTab = statusOrder[nextIndex] ?? activeTab
-
-    setActiveTab(nextTab)
-    document.getElementById(`fex-tab-${nextTab}`)?.focus()
+    changeTab(next)
+    document.getElementById(`fex-tab-${next}`)?.focus()
   }
 
   return (
@@ -219,28 +209,68 @@ export function FeeExceptionsDirectory() {
             </h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
               Discounts and alternate fee options attached to a student&apos;s
-              enrollment. All records on this page are sample data and nothing
-              is recalculated.
+              enrolment. The next billing run applies the ones that are active.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <Button
+            onClick={() => setFormOpen(true)}
+            disabled={!moduleOn}
+            title={
+              moduleOff
+                ? "The fee exceptions module is switched off."
+                : undefined
+            }
+          >
+            <PlusIcon data-icon="inline-start" />
+            Add exception
+          </Button>
+        </div>
+
+        {moduleOff ? (
+          <Card className="gap-0 py-0">
+            <CardHeader className="flex flex-row items-center gap-3 px-4 py-4 sm:px-6">
+              <PowerIcon
+                className="size-5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <div className="flex flex-col gap-0.5">
+                <CardTitle>The fee exceptions module is off</CardTitle>
+                <CardDescription>
+                  Exceptions that already exist keep applying to billing and
+                  stay listed here. Adding and ending exceptions are unavailable
+                  until the module is switched on.
+                </CardDescription>
+              </div>
+            </CardHeader>
+          </Card>
+        ) : null}
+
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {summaryCards(summary.data).map((card) => (
+            <SummaryCard
+              key={card.key}
+              icon={cardIcons[card.key]}
+              value={card.value}
+              label={card.label}
+              hint={card.hint}
+            />
+          ))}
+        </div>
+        {summary.isError && !summary.data ? (
+          <div
+            role="alert"
+            className="flex items-center gap-3 text-sm text-destructive"
+          >
+            <p>Could not load the counts.</p>
             <Button
               variant="outline"
-              onClick={() =>
-                setNotice(
-                  "Export is a placeholder in this UI demo. No file was generated."
-                )
-              }
+              size="sm"
+              onClick={() => void summary.refetch()}
             >
-              <DownloadIcon data-icon="inline-start" />
-              Export
-            </Button>
-            <Button onClick={openCreate} disabled={!moduleEnabled}>
-              <PlusIcon data-icon="inline-start" />
-              Add exception
+              Try again
             </Button>
           </div>
-        </div>
+        ) : null}
 
         {notice ? (
           <div
@@ -265,478 +295,401 @@ export function FeeExceptionsDirectory() {
           </div>
         ) : null}
 
-        <Card className="gap-0 py-0">
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
+        <div
+          role="tablist"
+          aria-label="Fee exception status"
+          onKeyDown={handleTabKeyDown}
+          className="inline-flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border bg-muted/40 p-1"
+        >
+          {statusTabs.map((status) => (
+            <TabButton
+              key={status}
+              id={`fex-tab-${status}`}
+              controls="fex-panel"
+              isActive={activeTab === status}
+              icon={statusIcons[status]}
+              label={tabLabel(status)}
+              count={tabCount(summary.data, status)}
+              onClick={() => changeTab(status)}
+            />
+          ))}
+        </div>
+
+        <Card
+          id="fex-panel"
+          role="tabpanel"
+          aria-labelledby={`fex-tab-${activeTab}`}
+          tabIndex={0}
+          className="gap-0 py-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6">
             <div className="flex flex-col gap-0.5">
-              <CardTitle className="flex items-center gap-2">
-                <PowerIcon className="size-4" aria-hidden="true" />
-                {FEE_EXCEPTIONS_MODULE_MOCK.label}
-              </CardTitle>
+              <CardTitle>{statusLabels[activeTab]} exceptions</CardTitle>
               <CardDescription>
-                {FEE_EXCEPTIONS_MODULE_MOCK.hint}
+                {query.data
+                  ? `${total} ${total === 1 ? "exception matches" : "exceptions match"} the current filters.`
+                  : "Loading exceptions…"}
               </CardDescription>
             </div>
-            <Switch
-              checked={moduleEnabled}
-              onCheckedChange={(checked) => {
-                setModuleEnabled(checked)
-                setNotice(
-                  checked
-                    ? "Module switched on in this preview. Existing exceptions still apply either way."
-                    : "Module switched off in this preview. Existing active exceptions keep applying — records are not deleted."
-                )
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                void query.refetch()
+                void summary.refetch()
               }}
-              aria-label="Enable the fee exceptions module"
-            />
+              disabled={busy}
+            >
+              <RefreshCwIcon
+                data-icon="inline-start"
+                className={busy ? "animate-spin" : undefined}
+              />
+              {busy ? "Refreshing" : "Refresh"}
+            </Button>
           </CardHeader>
-        </Card>
 
-        {!moduleEnabled ? (
-          <Card className="py-0">
-            <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
-              <div className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                <PercentIcon className="size-6" aria-hidden="true" />
+          <div className="border-b px-4 py-3 sm:px-6">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="relative lg:col-span-2">
+                <SearchIcon
+                  className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <Input
+                  type="search"
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                  placeholder="Search by student name or number"
+                  aria-label="Search fee exceptions"
+                  className="pl-8"
+                />
               </div>
-              <div className="flex flex-col gap-1">
-                <p className="text-base font-medium">
-                  Fee exceptions module is off
-                </p>
-                <p className="max-w-md text-sm text-muted-foreground">
-                  This optional module is disabled. Existing active exceptions
-                  still apply to billing — switching the module off only hides
-                  this screen and keeps all records.
-                </p>
+
+              <Select
+                items={courseOptions}
+                value={courseId}
+                onValueChange={changeFilter(setCourseId)}
+              >
+                <SelectTrigger className="w-full" aria-label="Filter by course">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {courseOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <div className="flex items-center gap-2">
+                <Select
+                  items={kindFilterOptions}
+                  value={kind}
+                  onValueChange={changeFilter(setKind)}
+                >
+                  <SelectTrigger className="w-full" aria-label="Filter by kind">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {kindFilterOptions.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  variant="outline"
+                  onClick={clearFilters}
+                  disabled={!anyFilter && input.length === 0}
+                >
+                  Reset
+                </Button>
               </div>
-              <Button variant="outline" onClick={() => setModuleEnabled(true)}>
-                <PowerIcon data-icon="inline-start" />
-                Enable module (demo)
+            </div>
+          </div>
+
+          {listError ? (
+            <div
+              role="alert"
+              className="flex items-center gap-3 border-b px-4 py-3 text-sm text-destructive sm:px-6"
+            >
+              <p>{listError}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void query.refetch()}
+              >
+                Try again
               </Button>
             </div>
-          </Card>
-        ) : (
-          <>
-            {isRefreshing ? null : (
-              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <SummaryCard
-                  icon={<BadgeCheckIcon aria-hidden="true" />}
-                  value={usage.active}
-                  label="Active"
-                  hint="Apply right now to enrollments"
-                />
-                <SummaryCard
-                  icon={<RepeatIcon aria-hidden="true" />}
-                  value={usage.alternates}
-                  label="Alternate options"
-                  hint="Alternate fee structures"
-                />
-                <SummaryCard
-                  icon={<PercentIcon aria-hidden="true" />}
-                  value={usage.discounts}
-                  label="Discounts"
-                  hint="Percent or fixed amounts"
-                />
-                <SummaryCard
-                  icon={<CalendarClockIcon aria-hidden="true" />}
-                  value={usage.scheduled + usage.ended}
-                  label="Scheduled / ended"
-                  hint="Not currently applying"
-                />
-              </div>
-            )}
+          ) : null}
 
-            <div
-              role="tablist"
-              aria-label="Fee exception status"
-              onKeyDown={handleTabKeyDown}
-              className="inline-flex w-fit items-center gap-1 rounded-lg border bg-muted/40 p-1"
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="h-11 pl-4 text-muted-foreground sm:pl-6">
+                  Student
+                </TableHead>
+                <TableHead className="text-muted-foreground">
+                  Course / branch
+                </TableHead>
+                <TableHead className="text-muted-foreground">Kind</TableHead>
+                <TableHead className="text-muted-foreground">Effect</TableHead>
+                <TableHead className="text-muted-foreground">
+                  Effective dates
+                </TableHead>
+                <TableHead className="text-muted-foreground">Reason</TableHead>
+                <TableHead className="text-muted-foreground">Status</TableHead>
+                <TableHead className="w-12 pr-4 text-right sm:pr-6">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody
+              aria-busy={busy}
+              className={query.isPlaceholderData ? "opacity-60" : undefined}
             >
-              {statusOrder.map((status) => (
-                <TabButton
-                  key={status}
-                  id={`fex-tab-${status}`}
-                  controls="fex-panel"
-                  isActive={activeTab === status}
-                  icon={statusIcons[status]}
-                  label={`${feeExceptionStatusLabels[status]} ${
-                    status === "active" ? "now" : ""
-                  }`.trim()}
-                  count={usage[status]}
-                  onClick={() => setActiveTab(status)}
-                />
-              ))}
-            </div>
+              {query.isPending ? (
+                <ExceptionTableSkeleton />
+              ) : rows && rows.length > 0 ? (
+                rows.map((exception) => (
+                  <TableRow key={exception.id}>
+                    <TableCell className="py-3 pl-4 sm:pl-6">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(exception.id)}
+                        className="flex flex-col text-left focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <span className="font-medium text-card-foreground hover:underline">
+                          {exception.studentName}
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {exception.studentNo}
+                        </span>
+                      </button>
+                    </TableCell>
 
-            <Card
-              id="fex-panel"
-              role="tabpanel"
-              aria-labelledby={`fex-tab-${activeTab}`}
-              tabIndex={0}
-              className="gap-0 py-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-            >
-              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6">
-                <div className="flex flex-col gap-0.5">
-                  <CardTitle>{feeExceptionStatusLabels[activeTab]} exceptions</CardTitle>
-                  <CardDescription>
-                    {filteredExceptions.length}{" "}
-                    {filteredExceptions.length === 1
-                      ? "exception"
-                      : "exceptions"}{" "}
-                    match the current filters.
-                  </CardDescription>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setIsRefreshing(true)}
-                  disabled={isRefreshing}
-                >
-                  <RefreshCwIcon
-                    data-icon="inline-start"
-                    className={isRefreshing ? "animate-spin" : undefined}
-                  />
-                  {isRefreshing ? "Refreshing" : "Refresh"}
-                </Button>
-              </CardHeader>
+                    <TableCell>
+                      <div className="flex max-w-[240px] flex-col">
+                        <span className="truncate">{exception.courseName}</span>
+                        <span className="truncate text-xs text-muted-foreground">
+                          {exception.branchName}
+                        </span>
+                      </div>
+                    </TableCell>
 
-              <div className="border-b px-4 py-3 sm:px-6">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="relative lg:col-span-2">
-                    <SearchIcon
-                      className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <Input
-                      type="search"
-                      value={search}
-                      onChange={(event) => setSearch(event.target.value)}
-                      placeholder="Search students, courses or reasons"
-                      aria-label="Search fee exceptions"
-                      className="pl-8"
-                    />
-                  </div>
+                    <TableCell>
+                      <FeeExceptionKindBadge kind={exception.kind} />
+                    </TableCell>
 
-                  <Select
-                    items={feeExceptionCourseFilterOptions}
-                    value={courseFilter}
-                    onValueChange={(value) => setCourseFilter(value ?? "all")}
-                  >
-                    <SelectTrigger className="w-full" aria-label="Filter by course">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {feeExceptionCourseFilterOptions.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    <TableCell>
+                      <span className="text-sm">{effectText(exception)}</span>
+                    </TableCell>
 
-                  <div className="flex items-center gap-2">
-                    <Select
-                      items={feeExceptionKindFilterOptions}
-                      value={kindFilter}
-                      onValueChange={(value) => setKindFilter(value ?? "all")}
-                    >
-                      <SelectTrigger className="w-full" aria-label="Filter by kind">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {feeExceptionKindFilterOptions.map((option) => (
-                          <SelectItem key={option.value} value={option.value}>
-                            {option.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Button
-                      variant="outline"
-                      onClick={clearFilters}
-                      disabled={!hasActiveFilters}
-                    >
-                      Reset
-                    </Button>
-                  </div>
-                </div>
-              </div>
+                    <TableCell className="text-muted-foreground">
+                      <div className="flex flex-col">
+                        <span>{formatDisplayDate(exception.effectiveFrom)}</span>
+                        <span className="text-xs">
+                          to{" "}
+                          {exception.effectiveTo
+                            ? formatDisplayDate(exception.effectiveTo)
+                            : "open-ended"}
+                        </span>
+                      </div>
+                    </TableCell>
 
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="h-11 pl-4 text-muted-foreground sm:pl-6">
-                      Student
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">
-                      Enrollment / course
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">Kind</TableHead>
-                    <TableHead className="text-muted-foreground">
-                      Amount / type
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">
-                      Effective dates
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">Reason</TableHead>
-                    <TableHead className="text-muted-foreground">Status</TableHead>
-                    <TableHead className="w-12 pr-4 text-right sm:pr-6">
-                      <span className="sr-only">Actions</span>
-                    </TableHead>
+                    <TableCell>
+                      <span
+                        className="line-clamp-2 max-w-[220px] text-sm text-muted-foreground"
+                        title={exception.reason}
+                      >
+                        {exception.reason}
+                      </span>
+                    </TableCell>
+
+                    <TableCell>
+                      <FeeExceptionStatusBadge status={exception.status} />
+                    </TableCell>
+
+                    <TableCell className="pr-4 text-right sm:pr-6">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`Actions for ${exception.studentName}`}
+                            />
+                          }
+                        >
+                          <EllipsisVerticalIcon
+                            className="size-4"
+                            aria-hidden="true"
+                          />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-52">
+                          <DropdownMenuLabel className="truncate">
+                            {exception.studentName}
+                          </DropdownMenuLabel>
+                          <DropdownMenuItem
+                            onClick={() => setSelectedId(exception.id)}
+                          >
+                            <InfoIcon aria-hidden="true" />
+                            View details
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </TableCell>
                   </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {isRefreshing ? (
-                    <ExceptionTableSkeleton />
-                  ) : visibleExceptions.length > 0 ? (
-                    visibleExceptions.map((exception) => (
-                      <TableRow key={exception.id}>
-                        <TableCell className="py-3 pl-4 sm:pl-6">
-                          <button
-                            type="button"
-                            onClick={() => openDetail(exception)}
-                            className="flex flex-col text-left focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                          >
-                            <span className="font-medium text-card-foreground hover:underline">
-                              {exception.studentName}
-                            </span>
-                            <span className="text-xs text-muted-foreground">
-                              {exception.studentNo}
-                            </span>
-                          </button>
-                        </TableCell>
+                ))
+              ) : (
+                <TableRow>
+                  <TableCell colSpan={8} className="h-64 text-center">
+                    <div className="flex flex-col items-center gap-3">
+                      <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                        <PercentIcon className="size-5" aria-hidden="true" />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <p className="text-sm font-medium">
+                          {listError
+                            ? "The exceptions could not be loaded"
+                            : `No ${statusLabels[activeTab].toLowerCase()} exceptions`}
+                        </p>
+                        <p className="text-sm text-muted-foreground">
+                          {listError
+                            ? "Use Try again above once the problem is fixed."
+                            : anyFilter
+                              ? "Try a different search term, course or kind."
+                              : activeTab === "active"
+                                ? "Add an exception to give a student a discount or another fee option."
+                                : "Nothing here."}
+                        </p>
+                      </div>
+                      {anyFilter && !listError ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={clearFilters}
+                        >
+                          Clear filters
+                        </Button>
+                      ) : null}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
 
-                        <TableCell>
-                          <div className="flex max-w-[240px] flex-col">
-                            <span className="truncate">
-                              {exception.courseName}
-                            </span>
-                            <span className="truncate font-mono text-xs text-muted-foreground">
-                              {exception.enrollmentId} · {exception.branchName}
-                            </span>
-                          </div>
-                        </TableCell>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:px-6">
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {range ? (
+                <>
+                  Showing{" "}
+                  <span className="tabular-nums">
+                    {range.from}–{range.to}
+                  </span>{" "}
+                  of <span className="tabular-nums">{range.total}</span>{" "}
+                  exceptions
+                </>
+              ) : (
+                "No exceptions to show"
+              )}
+            </p>
 
-                        <TableCell>
-                          <FeeExceptionKindBadge kind={exception.kind} />
-                        </TableCell>
+            <Pagination className="mx-0 w-auto justify-start sm:justify-end">
+              <PaginationContent>
+                <PaginationItem>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setPage(Math.max(0, currentPage - 2))}
+                    disabled={currentPage === 1 || busy}
+                    aria-label="Go to previous page"
+                  >
+                    <ChevronLeftIcon aria-hidden="true" />
+                    Previous
+                  </Button>
+                </PaginationItem>
 
-                        <TableCell>
-                          <span className="text-sm">
-                            {formatExceptionEffect(exception)}
-                          </span>
-                        </TableCell>
+                {showLeftEllipsis ? (
+                  <PaginationItem>
+                    <PaginationEllipsis />
+                  </PaginationItem>
+                ) : null}
 
-                        <TableCell className="text-muted-foreground">
-                          <div className="flex flex-col">
-                            <span>{formatDisplayDate(exception.effectiveFrom)}</span>
-                            <span className="text-xs">
-                              to{" "}
-                              {exception.effectiveTo
-                                ? formatDisplayDate(exception.effectiveTo)
-                                : "open-ended"}
-                            </span>
-                          </div>
-                        </TableCell>
+                {pages.map((pageNumber) => {
+                  const isActive = pageNumber === currentPage
 
-                        <TableCell>
-                          <span
-                            className="line-clamp-2 max-w-[220px] text-sm text-muted-foreground"
-                            title={exception.reason}
-                          >
-                            {exception.reason}
-                          </span>
-                        </TableCell>
-
-                        <TableCell>
-                          <FeeExceptionStatusBadge status={exception.status} />
-                        </TableCell>
-
-                        <TableCell className="pr-4 text-right sm:pr-6">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger
-                              render={
-                                <Button
-                                  variant="ghost"
-                                  size="icon-sm"
-                                  aria-label={`Actions for ${exception.studentName}`}
-                                />
-                              }
-                            >
-                              <EllipsisVerticalIcon
-                                className="size-4"
-                                aria-hidden="true"
-                              />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-52">
-                              <DropdownMenuLabel className="truncate">
-                                {exception.studentName}
-                              </DropdownMenuLabel>
-                              <DropdownMenuItem
-                                onClick={() => openDetail(exception)}
-                              >
-                                <InfoIcon aria-hidden="true" />
-                                View details
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onClick={() => openEdit(exception)}
-                              >
-                                <SquarePenIcon aria-hidden="true" />
-                                Edit (demo)
-                              </DropdownMenuItem>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem
-                                disabled
-                                title="End an exception from its detail view"
-                              >
-                                <StopCircleIcon aria-hidden="true" />
-                                End exception
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </TableCell>
-                      </TableRow>
-                    ))
-                  ) : (
-                    <TableRow>
-                      <TableCell colSpan={8} className="h-64 text-center">
-                        <div className="flex flex-col items-center gap-3">
-                          <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                            <PercentIcon className="size-5" aria-hidden="true" />
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <p className="text-sm font-medium">
-                              No {feeExceptionStatusLabels[activeTab].toLowerCase()} exceptions
-                            </p>
-                            <p className="text-sm text-muted-foreground">
-                              Try a different search term, course or kind.
-                            </p>
-                          </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={clearFilters}
-                            disabled={!hasActiveFilters}
-                          >
-                            Clear filters
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:px-6">
-                <p className="text-sm text-muted-foreground" aria-live="polite">
-                  {filteredExceptions.length > 0 ? (
-                    <>
-                      Showing{" "}
-                      <span className="tabular-nums">
-                        {startIndex + 1}–
-                        {Math.min(
-                          startIndex + PAGE_SIZE,
-                          filteredExceptions.length
-                        )}
-                      </span>{" "}
-                      of <span className="tabular-nums">{filteredExceptions.length}</span>{" "}
-                      exceptions
-                    </>
-                  ) : (
-                    "No exceptions to show"
-                  )}
-                </p>
-
-                <Pagination className="mx-0 w-auto justify-start sm:justify-end">
-                  <PaginationContent>
-                    <PaginationItem>
+                  return (
+                    <PaginationItem key={pageNumber}>
                       <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setPage(Math.max(1, currentPage - 1))}
-                        disabled={currentPage === 1}
-                        aria-label="Go to previous page"
+                        variant={isActive ? "outline" : "ghost"}
+                        size="icon-sm"
+                        onClick={() => setPage(pageNumber - 1)}
+                        disabled={busy}
+                        aria-current={isActive ? "page" : undefined}
+                        aria-label={`Go to page ${pageNumber}`}
+                        className="tabular-nums"
                       >
-                        <ChevronLeftIcon aria-hidden="true" />
-                        Previous
+                        {pageNumber}
                       </Button>
                     </PaginationItem>
+                  )
+                })}
 
-                    {showLeftEllipsis ? (
-                      <PaginationItem>
-                        <PaginationEllipsis />
-                      </PaginationItem>
-                    ) : null}
+                {showRightEllipsis ? (
+                  <PaginationItem>
+                    <PaginationEllipsis />
+                  </PaginationItem>
+                ) : null}
 
-                    {pages.map((pageNumber) => {
-                      const isActive = pageNumber === currentPage
+                <PaginationItem>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setPage(currentPage)}
+                    disabled={currentPage === totalPages || busy}
+                    aria-label="Go to next page"
+                  >
+                    Next
+                    <ChevronRightIcon aria-hidden="true" />
+                  </Button>
+                </PaginationItem>
+              </PaginationContent>
+            </Pagination>
+          </div>
+        </Card>
 
-                      return (
-                        <PaginationItem key={pageNumber}>
-                          <Button
-                            variant={isActive ? "outline" : "ghost"}
-                            size="icon-sm"
-                            onClick={() => setPage(pageNumber)}
-                            aria-current={isActive ? "page" : undefined}
-                            aria-label={`Go to page ${pageNumber}`}
-                            className="tabular-nums"
-                          >
-                            {pageNumber}
-                          </Button>
-                        </PaginationItem>
-                      )
-                    })}
-
-                    {showRightEllipsis ? (
-                      <PaginationItem>
-                        <PaginationEllipsis />
-                      </PaginationItem>
-                    ) : null}
-
-                    <PaginationItem>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          setPage(Math.min(totalPages, currentPage + 1))
-                        }
-                        disabled={currentPage === totalPages}
-                        aria-label="Go to next page"
-                      >
-                        Next
-                        <ChevronRightIcon aria-hidden="true" />
-                      </Button>
-                    </PaginationItem>
-                  </PaginationContent>
-                </Pagination>
-              </div>
-            </Card>
-
-            <div className="flex items-start gap-2 rounded-lg border border-dashed px-4 py-3 text-xs text-muted-foreground">
-              <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                Exceptions attach to an enrollment, and an alternate fee option
-                must belong to the same course. Existing active exceptions keep
-                applying if the module is switched off. Resulting amounts are
-                illustrative only; nothing on this page is saved or
-                recalculated.
-              </span>
-            </div>
-          </>
-        )}
+        <div className="flex items-start gap-2 rounded-lg border border-dashed px-4 py-3 text-xs text-muted-foreground">
+          <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            Exceptions attach to an enrolment, and an alternate fee option must
+            be another recurring option of the same class on the same billing
+            cycle. An exception&apos;s standing is worked out on the
+            organization&apos;s day; the end date is the first day it no longer
+            applies. You see the exceptions of the branches you can override
+            fees in.
+          </span>
+        </div>
       </div>
 
       <FeeExceptionFormDialog
         open={formOpen}
         onOpenChange={setFormOpen}
-        exception={editingException}
         onSaved={(message) => setNotice(message)}
       />
 
       <FeeExceptionDetailSheet
-        exception={selectedException}
-        open={detailOpen}
-        onOpenChange={setDetailOpen}
+        exception={selected}
+        open={selected !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedId(null)
+        }}
+        canEnd={moduleOn}
         onNotice={(message) => setNotice(message)}
-        onEdit={openEdit}
       />
     </main>
   )
@@ -756,7 +709,7 @@ function TabButton({
   isActive: boolean
   icon: ReactNode
   label: string
-  count: number
+  count: number | null
   onClick: () => void
 }) {
   return (
@@ -777,7 +730,7 @@ function TabButton({
       {icon}
       {label}
       <span className="rounded-full bg-muted px-1.5 text-xs text-muted-foreground tabular-nums">
-        {count}
+        {count ?? "–"}
       </span>
     </button>
   )
@@ -790,7 +743,7 @@ function SummaryCard({
   hint,
 }: {
   icon: ReactNode
-  value: number
+  value: number | null
   label: string
   hint: string
 }) {
@@ -800,9 +753,13 @@ function SummaryCard({
         <div className="flex size-8 shrink-0 items-center justify-center rounded-sm bg-primary/10 text-primary [&>svg]:size-4">
           {icon}
         </div>
-        <span className="truncate text-2xl font-semibold tabular-nums">
-          {value}
-        </span>
+        {value === null ? (
+          <Skeleton className="h-7 w-10" />
+        ) : (
+          <span className="truncate text-2xl font-semibold tabular-nums">
+            {value}
+          </span>
+        )}
       </CardHeader>
       <div className="flex flex-col gap-0.5 px-4">
         <span className="text-sm font-medium">{label}</span>

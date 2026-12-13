@@ -156,6 +156,11 @@ describe("filters", () => {
     eq(await names({ scope: [bA], search: "Dir" }), ["Ana Dir", "Ben Dir"])
     eq(await names({ scope: [], search: "Dir" }), [])
     eq((await students.list({ scope: [], search: "Dir" })).total, 0)
+    // The same branch spelled another way still matches its own scope, and a different branch still does not.
+    const spelled = (id: string) => `{${id.toUpperCase()}}`
+    eq(await names({ scope: [bA], search: "Dir", branchId: spelled(bA) }), ["Ana Dir", "Ben Dir"])
+    eq(await names({ scope: [spelled(bA)], search: "Dir", branchId: bA }), ["Ana Dir", "Ben Dir"])
+    eq(await names({ scope: [bA], search: "Dir", branchId: spelled(bB) }), [])
   })
 
   test("the total counts every match, whatever the page", async () => {

@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test"
 import {
   accessLabel,
   dayBefore,
+  paidAccessNotice,
   enrollableCourses,
   feeChoice,
   feeOptionsFor,
@@ -188,5 +189,19 @@ describe("the access badge", () => {
     expect(accessLabel(e({ accessStatus: "restricted" }), "2027-03-10")).toBe("Restricted")
     expect(accessLabel(e({ accessStatus: "restricted", status: "dropped" }), "2027-03-10")).toBe("No access")
     expect(accessLabel(e({ accessStatus: "restricted", accessEndsOn: "2027-03-01" }), "2027-03-10")).toBe("No access")
+  })
+})
+
+describe("the paid access line in the drop dialog", () => {
+  test("names the last day with access in the display format, the day before the exclusive end", () => {
+    expect(paidAccessNotice({ accessEndsOn: "2027-06-11" })).toBe(
+      "Paid access already runs only until 10 Jun 2027; it will not be extended."
+    )
+    expect(paidAccessNotice({ accessEndsOn: "2027-03-01" })).toContain("28 Feb 2027")
+    expect(paidAccessNotice({ accessEndsOn: "2028-03-01" })).toContain("29 Feb 2028")
+    expect(paidAccessNotice({ accessEndsOn: "2027-01-01" })).toContain("31 Dec 2026")
+  })
+  test("says nothing when access has no end", () => {
+    expect(paidAccessNotice({ accessEndsOn: null })).toBeNull()
   })
 })
