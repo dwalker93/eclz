@@ -6,6 +6,7 @@ import {
   discountText,
   effectText,
   FEE_EXCEPTION_PAGE_SIZE,
+  FEE_EXCEPTION_SEARCH_MAX,
   feeExceptionListQuery,
   hasActiveFilters,
   nextTab,
@@ -23,6 +24,13 @@ describe("the list request", () => {
   test("asks for one page and the standing, and leaves out a filter that is all or empty", () => {
     expect(feeExceptionListQuery(base).toString()).toBe("limit=20&offset=0&status=active")
     expect(feeExceptionListQuery({ ...base, status: "all", courseId: "", kind: "all" }).toString()).toBe("limit=20&offset=0")
+  })
+  test("a search is at most 100 characters, the most the server accepts, and exactly 100 is sent whole", () => {
+    expect(FEE_EXCEPTION_SEARCH_MAX).toBe(100)
+    expect(feeExceptionListQuery({ ...base, search: "x".repeat(100) }).get("q")).toBe("x".repeat(100))
+    expect(feeExceptionListQuery({ ...base, search: `  ${"y".repeat(100)}  ` }).get("q")).toBe("y".repeat(100))
+    expect(feeExceptionListQuery({ ...base, search: "z".repeat(150) }).get("q")).toBe("z".repeat(100))
+    expect(feeExceptionListQuery({ ...base, search: "   " }).has("q")).toBe(false)
   })
   test("sends the search trimmed, the filters, and the offset of the page", () => {
     const qs = feeExceptionListQuery({ search: "  alice ", page: 2, status: "ended", courseId: "c1", kind: "discount" })

@@ -40,6 +40,7 @@ import {
 import { OrganizationDayStatus } from "@/components/organization/organization-day-gate"
 import {
   defaultEndDay,
+  hasEndDay,
   validateEndDay,
 } from "@/hooks/fee-exceptions/fee-exception-form"
 import { effectText } from "@/hooks/fee-exceptions/fee-exception-view"
@@ -197,16 +198,18 @@ export function FeeExceptionDetailSheet({
                       <Button
                         variant="outline"
                         onClick={() => setEnding(true)}
-                        disabled={!canEnd}
+                        disabled={!canEnd || !hasEndDay(exception)}
                       >
                         <StopCircleIcon data-icon="inline-start" />
                         End exception
                       </Button>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      {canEnd
-                        ? "Ending keeps the record and stops the exception applying from the day you choose. Invoices already issued never change."
-                        : "The fee exceptions module is off, so exceptions cannot be ended until it is switched on."}
+                      {!canEnd
+                        ? "The fee exceptions module is off, so exceptions cannot be ended until it is switched on."
+                        : !hasEndDay(exception)
+                          ? "This exception lasts a single day, so there is no earlier day to end it on."
+                          : "Ending keeps the record and stops the exception applying from the day you choose. Invoices already issued never change."}
                     </p>
                   </div>
                 ) : null}
@@ -365,6 +368,7 @@ function EndForm({
             onChange={(event) => {
               setTo(event.target.value)
               setError(undefined)
+              setServerError(null)
             }}
             disabled={saving}
             aria-invalid={error ? true : undefined}

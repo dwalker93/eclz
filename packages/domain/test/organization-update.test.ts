@@ -140,6 +140,14 @@ describe("validation", () => {
     await bad({ name: 5 })
     eq((await save({ name: "x".repeat(120) }, { name: "Academy" })).name.length, 120)
   })
+  test("the name cannot hold a NUL character, and is refused as invalid input rather than failing at the write", async () => {
+    await reset()
+    await bad({ name: "Ab\u0000c" })
+    await bad({ name: "\u0000" })
+    eq((await row()).name, "Academy")
+    eq((await save({ name: "AB" }, { name: "Academy" })).name, "AB")
+    await reset()
+  })
   test("the guardian age is a whole number from 0 to 25", async () => {
     await reset()
     for (const v of [-1, 26, 1.5, "14", null, Number.NaN]) await bad({ guardianRequiredBelowAge: v })
@@ -158,6 +166,11 @@ describe("validation", () => {
     await bad({ discountCommissionBasis: "net" })
     await bad({ timezone: "Mars/Olympus" })
     await bad({ timezone: "" })
+    // a signed offset is not a zone name: Intl accepts it, but PostgreSQL reads the sign the other way round
+    for (const offset of ["+05:30", "-08:00", "+0530", "-08"]) await bad({ timezone: offset })
+    eq((await row()).timezone, "Asia/Colombo")
+    eq((await save({ timezone: "UTC" }, { timezone: "Asia/Colombo" })).timezone, "UTC")
+    await reset()
     await bad({ enabledModules: { telepathy: true } })
     await bad({ enabledModules: { sms: "yes" } })
     await bad({ enabledModules: [] })
@@ -189,8 +202,54 @@ describe("a save made from an old copy", () => {
     await fails("settings_changed", () => save({ name: "Other" }, { name: "Stale name" }))
     await fails("settings_changed", () => save({ name: "Other" }, {}))
     await q(`UPDATE organization SET enabled_modules = '{"fee_exceptions": true, "sms": true}'::jsonb`)
-    await fails("settings_changed", () => save({ enabledModules: { sms: false } }, { enabledModules: { sms: false } }))
+    // sent as loaded (off) it is not an edit, so the stored value is not consulted: nothing to change
+    await fails("invalid_input", () => save({ enabledModules: { sms: false } }, { enabledModules: { sms: false } }))
     await fails("settings_changed", () => save({ enabledModules: { sms: false } }, {}))
+  })
+
+  test("a field edited from an old copy is refused even when the stored value now equals the requested one", async () => {
+    await reset()
+    // someone else already saved 12; this save asked for 12 from a copy that said 7
+    await q(`UPDATE organization SET overdue_grace_days = 12, name = 'Other', timezone = 'UTC', overdue_action = 'restrict'`)
+    const before = (await audits()).length
+    await fails("settings_changed", () => save({ overdueGraceDays: 12 }, { overdueGraceDays: 7 }))
+    await fails("settings_changed", () => save({ name: "Other" }, { name: "Academy" }))
+    await fails("settings_changed", () => save({ timezone: "UTC" }, { timezone: "Asia/Colombo" }))
+    await fails("settings_changed", () => save({ overdueAction: "restrict" }, { overdueAction: "notify" }))
+    await q(`UPDATE organization SET enabled_modules = '{"fee_exceptions": true, "sms": true}'::jsonb`)
+    await fails("settings_changed", () => save({ enabledModules: { sms: true } }, { enabledModules: { sms: false } }))
+    eq((await audits()).length, before)
+    await reset()
+  })
+
+  test("a field the caller did not edit is not checked against the stored value, and a save that edits nothing else changes nothing", async () => {
+    await reset()
+    await q(`UPDATE organization SET overdue_grace_days = 9`)
+    // grace days is sent as loaded (7) and unedited; the guardian age is the real edit
+    const o = await save({ overdueGraceDays: 7, guardianRequiredBelowAge: 15 }, { overdueGraceDays: 7, guardianRequiredBelowAge: 16 })
+    eq([o.guardianRequiredBelowAge, o.overdueGraceDays], [15, 9])
+    // only the unedited field: nothing to change, not a stale refusal
+    await fails("invalid_input", () => save({ overdueGraceDays: 7 }, { overdueGraceDays: 7 }))
+    await reset()
+  })
+
+  test("a switch the caller's loaded map leaves out was off; a missing or malformed map is refused", async () => {
+    await reset()
+    // fee_exceptions is on; qr_attendance is off and absent from the stored map
+    const turned = await save({ enabledModules: { qr_attendance: true } }, { enabledModules: {} })
+    eq(turned.enabledModules.qr_attendance, true)
+    await reset()
+    for (const loaded of [undefined, null, [], "off", 5]) {
+      await fails("settings_changed", () => save({ enabledModules: { qr_attendance: true } }, { enabledModules: loaded }))
+    }
+    await fails("settings_changed", () => save({ enabledModules: { qr_attendance: true } }, { enabledModules: { qr_attendance: "no" } }))
+    // a loaded map that says on for a switch that is off is a stale copy
+    await fails("settings_changed", () => save({ enabledModules: { qr_attendance: false } }, { enabledModules: { qr_attendance: true } }))
+    // a loaded map that omits a switch says it was off, so asking for off is no edit (the stored switch is not consulted), and asking for on is stale
+    await fails("invalid_input", () => save({ enabledModules: { fee_exceptions: false } }, { enabledModules: {} }))
+    await fails("settings_changed", () => save({ enabledModules: { fee_exceptions: true } }, { enabledModules: {} }))
+    eq((await row()).enabled_modules, { fee_exceptions: true })
+    await reset()
   })
 })
 

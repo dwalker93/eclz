@@ -23,8 +23,6 @@ import {
   ServerError,
 } from "@/components/fee-structures/fee-structure-form-dialog"
 import { OrganizationDayGate } from "@/components/organization/organization-day-gate"
-import { enrollmentKeys } from "@/hooks/enrollments/keys"
-import type { EnrollmentRow } from "@/hooks/enrollments/types"
 import {
   alternateOptions,
   eligibleEnrollments,
@@ -40,11 +38,14 @@ import {
   discountTypeLabels,
   kindLabels,
 } from "@/hooks/fee-exceptions/fee-exception-view"
+import { feeExceptionKeys } from "@/hooks/fee-exceptions/keys"
+import type {
+  FeeExceptionPickerEnrollment,
+  FeeExceptionPickerStudent,
+} from "@/hooks/fee-exceptions/types"
 import { useCreateFeeException } from "@/hooks/fee-exceptions/use-fee-exception-mutations"
 import { useFeeStructures } from "@/hooks/fee-structures/use-fee-structures"
 import { useDaySubmitBlocked } from "@/hooks/organization/use-organization-day"
-import { studentKeys } from "@/hooks/students/keys"
-import type { StudentList } from "@/hooks/students/types"
 import { api, ApiError } from "@/lib/api-client"
 
 type FeeExceptionFormDialogProps = {
@@ -102,27 +103,30 @@ export function FeeExceptionFormDialog({
   )
 }
 
-/** Students whose name or number matches, for the picker: asked only once there is something to look for. */
+/**
+ * Students whose name or number matches and who have an active enrolment in a branch the caller may override fees in: asked only once there is something
+ * to look for. This is the fee exceptions' own lookup, so it needs `fees.override` and nothing else (not `students.read`).
+ */
 function useStudentSearch(term: string) {
   return useQuery({
-    queryKey: [...studentKeys.lists(), "exception-picker", term],
+    queryKey: feeExceptionKeys.pickStudents(term),
     enabled: term.length >= 2,
     queryFn: ({ signal }) =>
-      api<StudentList>(
-        `/admin/students?${new URLSearchParams({ q: term, limit: "8", offset: "0" })}`,
+      api<{ students: FeeExceptionPickerStudent[] }>(
+        `/admin/fee-exceptions/students?${new URLSearchParams({ q: term, limit: "8" })}`,
         { signal }
       ),
   })
 }
 
-/** The student's enrolments, asked only once a student is chosen. */
+/** The student's active enrolments in those branches, asked only once a student is chosen. */
 function useEnrollmentsOf(studentId: string) {
   return useQuery({
-    queryKey: enrollmentKeys.ofStudent(studentId),
+    queryKey: feeExceptionKeys.pickEnrollments(studentId),
     enabled: studentId !== "",
     queryFn: ({ signal }) =>
-      api<{ enrollments: EnrollmentRow[] }>(
-        `/admin/enrollments?studentId=${studentId}`,
+      api<{ enrollments: FeeExceptionPickerEnrollment[] }>(
+        `/admin/fee-exceptions/enrollments?${new URLSearchParams({ studentId })}`,
         { signal }
       ).then((r) => r.enrollments),
   })
@@ -176,11 +180,13 @@ function ExceptionForm({
     value: FeeExceptionForm[K]
   ) {
     setForm((p) => ({ ...p, [key]: value }))
+    setServerError(null)
     setErrors((p) => (p[key as keyof FeeExceptionFormErrors] ? { ...p, [key]: undefined } : p))
   }
 
   function chooseStudent(id: string, name: string) {
     setStudentName(name)
+    setServerError(null)
     setForm((p) => ({ ...p, studentId: id, enrollmentId: "", alternateFeeStructureId: "" }))
     setErrors((p) => ({ ...p, studentId: undefined, enrollmentId: undefined }))
     setInput("")
@@ -189,19 +195,20 @@ function ExceptionForm({
 
   function clearStudent() {
     setStudentName("")
+    setServerError(null)
     setForm((p) => ({ ...p, studentId: "", enrollmentId: "", alternateFeeStructureId: "" }))
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (inFlight.current) return
+    setServerError(null)
     const found = validateForm(form)
     if (Object.keys(found).length > 0) {
       setErrors(found)
       return
     }
     setErrors({})
-    setServerError(null)
     inFlight.current = true
     setSaving(true)
     onSaving(true)
@@ -221,7 +228,9 @@ function ExceptionForm({
     }
   }
 
-  const searching = !form.studentId && term.length >= 2
+  // The results belong to `term`, which trails what is typed by the debounce: until they match, nothing from the last search is offered.
+  const searching = !form.studentId && input.trim().length >= 2
+  const resultsCurrent = input.trim() === term
   const found = students.data?.students ?? []
 
   return (
@@ -273,7 +282,11 @@ function ExceptionForm({
                 />
               </div>
               {searching ? (
-                students.isError ? (
+                !resultsCurrent ? (
+                  <p role="status" className="text-xs text-muted-foreground">
+                    Searching…
+                  </p>
+                ) : students.isError ? (
                   <p role="alert" className="text-xs text-destructive">
                     Could not search students. {students.error.message}
                   </p>
@@ -367,8 +380,10 @@ function ExceptionForm({
             required
             error={errors.alternateFeeStructureId}
             hint={
-              alternateReason ??
-              "Another active recurring option of the same class on the same billing cycle."
+              structures.isPending
+                ? undefined
+                : (alternateReason ??
+                  "Another active recurring option of the same class on the same billing cycle.")
             }
           >
             {structures.isError ? (
@@ -378,6 +393,10 @@ function ExceptionForm({
                   Try again
                 </Button>
               </div>
+            ) : structures.isPending ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                Loading the fee options…
+              </p>
             ) : (
               <SelectField
                 id="fex-alternate"

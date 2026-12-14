@@ -67,6 +67,7 @@ import {
 import { useCourses } from "@/hooks/courses/use-courses"
 import {
   ALL,
+  FEE_EXCEPTION_SEARCH_MAX,
   clampPage,
   courseFilterOptions,
   effectText,
@@ -137,13 +138,22 @@ export function FeeExceptionsDirectory() {
   const summary = useFeeExceptionSummary()
   const courses = useCourses()
 
-  const rows = query.data?.exceptions ?? null
+  // While the answer for a new tab, search or filter is on its way, the query keeps the previous answer for the page count only. Its rows, count and range
+  // belong to another question, so none of them is shown or can be opened as if it were this one's.
+  const settled = query.data !== undefined && !query.isPlaceholderData
+  const rows = settled ? query.data!.exceptions : null
   const total = query.data?.total ?? 0
   const totalPages = pageCount(total)
   const currentPage = Math.min(page, totalPages - 1) + 1
   const moduleOn = summary.data?.enabled === true
   const moduleOff = summary.data?.enabled === false
   const selected = rows?.find((r) => r.id === selectedId) ?? null
+
+  // A selected exception that a settled answer no longer holds (ended out of the tab, removed) is forgotten, so it cannot reopen later.
+  useEffect(() => {
+    if (settled && selectedId !== null && !rows?.some((r) => r.id === selectedId))
+      setSelectedId(null)
+  }, [settled, rows, selectedId])
 
   // A page past the end (a filter narrowed the list, or exceptions ended) falls back to the last one.
   useEffect(() => {
@@ -166,6 +176,11 @@ export function FeeExceptionsDirectory() {
   const busy = query.isFetching && !query.isError
   const range = rows ? shownRange(currentPage - 1, rows.length, total) : null
   const courseOptions = courseFilterOptions(courses.data)
+  const coursesError = courses.isError
+    ? courses.error instanceof ApiError
+      ? courses.error.message
+      : "Could not load the courses."
+    : null
 
   function changeTab(tab: FeeExceptionStatus) {
     setActiveTab(tab)
@@ -326,7 +341,7 @@ export function FeeExceptionsDirectory() {
             <div className="flex flex-col gap-0.5">
               <CardTitle>{statusLabels[activeTab]} exceptions</CardTitle>
               <CardDescription>
-                {query.data
+                {settled
                   ? `${total} ${total === 1 ? "exception matches" : "exceptions match"} the current filters.`
                   : "Loading exceptions…"}
               </CardDescription>
@@ -359,6 +374,7 @@ export function FeeExceptionsDirectory() {
                   type="search"
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
+                  maxLength={FEE_EXCEPTION_SEARCH_MAX}
                   placeholder="Search by student name or number"
                   aria-label="Search fee exceptions"
                   className="pl-8"
@@ -410,6 +426,29 @@ export function FeeExceptionsDirectory() {
             </div>
           </div>
 
+          {coursesError ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-3 border-b px-4 py-3 text-sm text-destructive sm:px-6"
+            >
+              <p>
+                Could not load the courses for the course filter.{" "}
+                {coursesError}
+                {courseOptions.length > 1
+                  ? " The list shown may be out of date."
+                  : ""}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void courses.refetch()}
+                disabled={courses.isFetching}
+              >
+                {courses.isFetching ? "Retrying" : "Try again"}
+              </Button>
+            </div>
+          ) : null}
+
           {listError ? (
             <div
               role="alert"
@@ -449,9 +488,8 @@ export function FeeExceptionsDirectory() {
             </TableHeader>
             <TableBody
               aria-busy={busy}
-              className={query.isPlaceholderData ? "opacity-60" : undefined}
             >
-              {query.isPending ? (
+              {query.isPending || query.isPlaceholderData ? (
                 <ExceptionTableSkeleton />
               ) : rows && rows.length > 0 ? (
                 rows.map((exception) => (
@@ -594,8 +632,10 @@ export function FeeExceptionsDirectory() {
                   of <span className="tabular-nums">{range.total}</span>{" "}
                   exceptions
                 </>
-              ) : (
+              ) : settled ? (
                 "No exceptions to show"
+              ) : (
+                "Loading exceptions…"
               )}
             </p>
 

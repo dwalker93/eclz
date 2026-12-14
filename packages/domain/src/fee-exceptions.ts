@@ -287,6 +287,70 @@ export function createFeeExceptionService(
     },
 
     /**
+     * The picker's first step: students who have at least one ACTIVE enrolment in a course of `scope` (the caller's `fees.override` branches), found by name
+     * or student number, by name. This is the only student lookup the add form needs, so it does not depend on `students.read`, and it reveals nothing about a
+     * student with no active enrolment in those branches. At most `limit` (default 8, at most 20); `search` of fewer than two characters finds nothing.
+     */
+    async pickStudents(input: { scope: "all" | string[]; search: string; limit?: number }) {
+      const term = input.search.trim()
+      if (term.length < 2 || (input.scope !== "all" && input.scope.length === 0)) return { students: [] }
+      const like = `%${likeEscape(term)}%`
+      const conds: SQL[] = [
+        eq(enrollment.status, "active"),
+        sql`(${student.fullName} ILIKE ${like} OR ${student.studentNo} ILIKE ${like})`,
+      ]
+      if (input.scope !== "all") conds.push(inArray(course.branchId, input.scope))
+      const students = await db
+        .selectDistinct({ id: student.id, fullName: student.fullName, studentNo: student.studentNo })
+        .from(enrollment)
+        .innerJoin(student, eq(student.id, enrollment.studentId))
+        .innerJoin(course, eq(course.id, enrollment.courseId))
+        .where(and(...conds))
+        .orderBy(asc(student.fullName), asc(student.studentNo), asc(student.id))
+        .limit(Math.min(Math.max(input.limit ?? 8, 1), 20))
+      return { students }
+    },
+
+    /**
+     * The picker's second step: the ACTIVE enrolments of one student in a course of `scope`, with the fee option each is on. An enrolment in a branch outside
+     * `scope`, or one that is not active, is not listed: an exception cannot attach to it.
+     */
+    async pickEnrollments(input: { scope: "all" | string[]; studentId: string }) {
+      if (input.scope !== "all" && input.scope.length === 0) return { enrollments: [] }
+      const conds: SQL[] = [eq(enrollment.studentId, input.studentId), eq(enrollment.status, "active")]
+      if (input.scope !== "all") conds.push(inArray(course.branchId, input.scope))
+      const rows = await db
+        .select({
+          id: enrollment.id,
+          studentId: student.id,
+          studentNo: student.studentNo,
+          fullName: student.fullName,
+          courseId: course.id,
+          courseName: course.name,
+          branchId: branch.id,
+          branchName: branch.name,
+          feeStructureId: feeStructure.id,
+          feeStructureName: feeStructure.name,
+        })
+        .from(enrollment)
+        .innerJoin(student, eq(student.id, enrollment.studentId))
+        .innerJoin(course, eq(course.id, enrollment.courseId))
+        .innerJoin(branch, eq(branch.id, course.branchId))
+        .leftJoin(feeStructure, eq(feeStructure.id, enrollment.feeStructureId))
+        .where(and(...conds))
+        .orderBy(asc(course.name), asc(enrollment.id))
+      return {
+        enrollments: rows.map((r) => ({
+          id: r.id,
+          status: "active" as const,
+          student: { id: r.studentId, studentNo: r.studentNo, fullName: r.fullName },
+          course: { id: r.courseId, name: r.courseName, branch: { id: r.branchId, name: r.branchName } },
+          feeStructure: r.feeStructureId ? { id: r.feeStructureId, name: r.feeStructureName ?? "" } : null,
+        })),
+      }
+    },
+
+    /**
      * The directory's cards for the same `scope`, not narrowed by any filter: how many exceptions in all, by status on the organization's day, and by kind (every
      * status). `enabled` says whether the module is on, so the screen can hide "Add" while old exceptions stay visible (D22).
      */

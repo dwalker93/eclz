@@ -21,7 +21,7 @@ import { accessState } from "./access";
 import { isConstraintError } from "./audit";
 import { addDays } from "./dates";
 import { insertInvoice } from "./invoicing";
-import { todayFor } from "./lookups";
+import { todayFor, todayForBilling } from "./lookups";
 import { gateModule, requireContentWide } from "./authorization";
 import { ServiceError } from "./errors";
 import { type VerifiedEvent, type VoidedEvent } from "./payments";
@@ -367,7 +367,7 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
             if (!branchId) throw new ServiceError("content_invalid", "Choose the branch to buy from.");
           }
 
-          const today = await todayFor(tx, now());
+          const today = await todayForBilling(tx, now());
           const channel = item.kind === "physical_book" ? "physical" : "online";
           const [p] = await tx.insert(contentPurchase).values({ contentId: item.id, studentId: stu.id, branchId, channel, price: item.price!, purchasedAt: now() }).returning();
           const { invoice: inv } = await insertInvoice(tx, {

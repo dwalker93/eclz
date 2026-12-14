@@ -1,18 +1,18 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
-import type { ReactNode } from "react"
+import { useRef, useState } from "react"
+import type { FormEvent, ReactNode } from "react"
 
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
-import { Label } from "@workspace/ui/components/label"
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@workspace/ui/components/dialog"
+import { Input } from "@workspace/ui/components/input"
 import {
   Sheet,
   SheetContent,
@@ -21,15 +21,13 @@ import {
   SheetTitle,
 } from "@workspace/ui/components/sheet"
 import {
-  ArrowDownIcon,
+  CalendarRangeIcon,
   CoinsIcon,
-  InfoIcon,
-  ListOrderedIcon,
-  ScaleIcon,
-  SparklesIcon,
-  SquarePenIcon,
+  HistoryIcon,
+  PlusIcon,
+  StopCircleIcon,
   TargetIcon,
-  TriangleAlertIcon,
+  Trash2Icon,
   UserRoundIcon,
 } from "lucide-react"
 
@@ -39,387 +37,469 @@ import {
   CommissionStatusBadge,
 } from "@/components/commission-rules/commission-rule-badge"
 import {
-  commissionBasisHints,
-  commissionBasisLabels,
-  commissionBasisMock,
-  commissionCalcTypeLabels,
-  commissionScopeHints,
-  commissionScopeLabels,
-  commissionScopePrecedence,
-  estimateCommission,
-  findOverlappingRules,
-  formatCommissionPeriod,
-  formatCommissionRate,
-  formatCommissionRateShort,
-  getCommissionRuleStatus,
-  getCommissionScope,
-  type CommissionRuleRecord,
-} from "@/lib/commissions-data"
-import { formatLkr } from "@/lib/courses-data"
-import { MOCK_TODAY } from "@/lib/students-data"
-
-type CommissionBasis = keyof typeof commissionBasisLabels
+  Field,
+  ServerError,
+} from "@/components/fee-structures/fee-structure-form-dialog"
+import { OrganizationDayStatus } from "@/components/organization/organization-day-gate"
+import {
+  defaultEndDay,
+  validateEndDay,
+} from "@/hooks/commission-rules/commission-rule-form"
+import {
+  calcTypeHints,
+  rateText,
+  scopeKindOf,
+  scopeText,
+} from "@/hooks/commission-rules/commission-rule-view"
+import type { CommissionRuleRow } from "@/hooks/commission-rules/types"
+import {
+  useDeleteCommissionRule,
+  useEndCommissionRule,
+} from "@/hooks/commission-rules/use-commission-rule-mutations"
+import {
+  dayBlocksSubmit,
+  useOrganizationDay,
+} from "@/hooks/organization/use-organization-day"
+import { useOrganization } from "@/hooks/organization/use-organization"
+import { createdOn } from "@/hooks/students/student-directory"
+import { formatDisplayDate } from "@/lib/students-data"
 
 type CommissionRuleDetailSheetProps = {
-  rule: CommissionRuleRecord | null
+  rule: CommissionRuleRow | null
   open: boolean
   onOpenChange: (open: boolean) => void
-  onEdit: (rule: CommissionRuleRecord) => void
+  /** Whether the commissions module is on: ending, deleting and adding need it (reading does not). */
+  canChange: boolean
   onNotice: (message: string) => void
+  /** Opens the add dialog filled in from this rule. */
+  onAddRate: (rule: CommissionRuleRow) => void
 }
 
+/**
+ * One rule in full, from the row the list already holds, with End, Delete and "Add a new rate". Nothing here can be edited: a rate is never changed, so past
+ * earnings keep the rule they were calculated with.
+ */
 export function CommissionRuleDetailSheet({
   rule,
   open,
   onOpenChange,
-  onEdit,
+  canChange,
   onNotice,
+  onAddRate,
 }: CommissionRuleDetailSheetProps) {
   const headerRef = useRef<HTMLDivElement>(null)
-  const [basis, setBasis] = useState<CommissionBasis>(commissionBasisMock)
-
-  useEffect(() => {
-    if (open) setBasis(commissionBasisMock)
-  }, [open, rule])
-
-  const scope = rule ? getCommissionScope(rule) : null
-  const status = rule ? getCommissionRuleStatus(rule) : null
-  const overlaps = rule ? findOverlappingRules(rule) : []
-  const estimate = rule ? estimateCommission(rule, 25000, 12) : null
+  const [ending, setEnding] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const organization = useOrganization()
+  const timeZone = organization.data?.timezone ?? null
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="right"
-        initialFocus={headerRef}
-        className="w-full gap-0 overflow-y-auto p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
-      >
-        {rule && scope && status && estimate ? (
-          <>
-            <SheetHeader
-              ref={headerRef}
-              tabIndex={-1}
-              className="border-b p-6 pr-14 outline-none"
-            >
-              <SheetTitle className="flex flex-wrap items-center gap-2 text-lg">
-                <ScaleIcon className="size-5" aria-hidden="true" />
-                {rule.lecturerName}
-              </SheetTitle>
-              <SheetDescription className="flex flex-wrap items-center gap-2">
-                <CommissionScopeBadge rule={rule} />
-                <CommissionCalcTypeBadge calcType={rule.calcType} />
-                <CommissionStatusBadge status={status} />
-                <span className="tabular-nums">
-                  {formatCommissionRate(rule)}
-                </span>
-              </SheetDescription>
-            </SheetHeader>
+    <>
+      <Sheet open={open} onOpenChange={onOpenChange}>
+        <SheetContent
+          side="right"
+          initialFocus={headerRef}
+          className="w-full gap-0 overflow-y-auto p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
+        >
+          {rule ? (
+            <>
+              <SheetHeader
+                ref={headerRef}
+                tabIndex={-1}
+                className="border-b p-6 pr-14 outline-none"
+              >
+                <SheetTitle className="flex flex-wrap items-center gap-2 text-lg">
+                  <CoinsIcon className="size-5" aria-hidden="true" />
+                  Commission rule
+                  <CommissionStatusBadge status={rule.status} />
+                </SheetTitle>
+                <SheetDescription>
+                  {rule.lecturerName} · {scopeText(rule)} ·{" "}
+                  {rateText(rule.calcType, rule.commissionRate)}
+                </SheetDescription>
+              </SheetHeader>
 
-            <div className="flex flex-col gap-6 p-6">
-              {overlaps.length > 0 ? (
-                <div className="flex items-start gap-2 rounded-lg border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-                  <TriangleAlertIcon
-                    className="mt-0.5 size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <div className="flex flex-col gap-0.5">
-                    <span className="font-medium">Possible overlap</span>
-                    <span>
-                      This rule shares a scope and dates with{" "}
-                      {overlaps.length}{" "}
-                      {overlaps.length === 1 ? "other rule" : "other rules"} for
-                      the same lecturer. The schema blocks this with an exclusion
-                      constraint.
-                    </span>
-                  </div>
-                </div>
-              ) : null}
+              <div className="flex flex-col gap-6 p-6">
+                <section className="flex flex-col gap-3">
+                  <SectionHeading icon={<UserRoundIcon />} title="Lecturer" />
+                  <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
+                    <DetailField label="Name" value={rule.lecturerName} />
+                  </dl>
+                </section>
 
-              <section className="flex flex-col gap-3">
-                <SectionHeading icon={<InfoIcon />} title="Overview" />
-                <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
-                  <DetailField
-                    label="Lecturer"
-                    value={
-                      <span className="flex items-center gap-1.5">
-                        <UserRoundIcon
-                          className="size-3.5 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        {rule.lecturerName}
-                      </span>
-                    }
-                  />
-                  <DetailField
-                    label="Scope"
-                    value={<CommissionScopeBadge rule={rule} />}
-                  />
-                  <DetailField
-                    label="Applies to"
-                    value={scope.detail}
-                  />
-                  <DetailField
-                    label="Calculation"
-                    value={commissionCalcTypeLabels[rule.calcType]}
-                  />
-                  <DetailField
-                    label="Rate"
-                    value={formatCommissionRate(rule)}
-                  />
-                  <DetailField
-                    label="Status as of today"
-                    value={<CommissionStatusBadge status={status} />}
-                  />
-                  <DetailField
-                    label="Effective period"
-                    value={formatCommissionPeriod(rule)}
-                  />
-                  <DetailField
-                    label="Created on"
-                    value={rule.createdAt}
-                  />
-                </dl>
-                <p className="text-xs text-muted-foreground">
-                  Status is measured against the mock date {MOCK_TODAY}. The end
-                  date is exclusive, so a rule ending on a date stops applying
-                  from that date.
-                </p>
-              </section>
-
-              <section className="flex flex-col gap-3">
-                <SectionHeading
-                  icon={<ListOrderedIcon />}
-                  title="Specificity precedence"
-                  aside={
-                    <Badge variant="outline" className="rounded-full">
-                      Most specific wins
-                    </Badge>
-                  }
-                />
-                <ol className="flex flex-col divide-y rounded-lg border">
-                  {commissionScopePrecedence.map((kind, index) => {
-                    const isCurrent = kind === scope.kind
-
-                    return (
-                      <li
-                        key={kind}
-                        className={
-                          isCurrent
-                            ? "flex items-start gap-3 bg-primary/5 p-3"
-                            : "flex items-start gap-3 p-3"
-                        }
-                      >
-                        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium tabular-nums">
-                          {index + 1}
-                        </span>
-                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                            {commissionScopeLabels[kind]}
-                            {isCurrent ? (
-                              <Badge
-                                variant="outline"
-                                className="rounded-full border-primary/30 bg-primary/10 text-primary"
-                              >
-                                This rule
-                              </Badge>
-                            ) : null}
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            {commissionScopeHints[kind]}
-                          </span>
-                        </div>
-                        {index < commissionScopePrecedence.length - 1 ? (
-                          <ArrowDownIcon
-                            className="mt-1 size-3.5 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
-                        ) : null}
-                      </li>
-                    )
-                  })}
-                </ol>
-                <p className="text-xs text-muted-foreground">
-                  Resolution is course → subject + grade → subject → lecturer
-                  default. A rule at a higher step overrides the ones below it
-                  for the courses it covers.
-                </p>
-              </section>
-
-              {overlaps.length > 0 ? (
                 <section className="flex flex-col gap-3">
                   <SectionHeading
-                    icon={<TriangleAlertIcon />}
-                    title="Overlapping rules"
-                    aside={
-                      <span className="text-xs text-muted-foreground">
-                        {overlaps.length}{" "}
-                        {overlaps.length === 1 ? "rule" : "rules"}
-                      </span>
-                    }
+                    icon={<TargetIcon />}
+                    title="Applies to"
+                    aside={<CommissionScopeBadge kind={scopeKindOf(rule)} />}
                   />
-                  <ul className="flex flex-col divide-y rounded-lg border">
-                    {overlaps.map((item) => (
-                      <li
-                        key={item.id}
-                        className="flex flex-wrap items-center justify-between gap-2 p-3"
-                      >
-                        <div className="flex min-w-0 flex-col">
-                          <span className="text-sm font-medium tabular-nums">
-                            {formatCommissionRateShort(item)}
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            {formatCommissionPeriod(item)}
-                          </span>
-                        </div>
-                        <CommissionCalcTypeBadge calcType={item.calcType} />
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="text-xs text-muted-foreground">
-                    Two rules for the same lecturer and scope may not be in effect
-                    at the same time. Resolve by adjusting one rule&apos;s scope
-                    or end date.
-                  </p>
-                </section>
-              ) : (
-                <section className="flex flex-col gap-3">
-                  <SectionHeading icon={<TargetIcon />} title="Overlap check" />
-                  <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2.5 text-sm text-muted-foreground">
-                    <InfoIcon className="size-4 shrink-0" aria-hidden="true" />
-                    No other rule for this lecturer targets the same scope with
-                    overlapping dates.
-                  </div>
-                </section>
-              )}
-
-              <section className="flex flex-col gap-3">
-                <SectionHeading
-                  icon={<CoinsIcon />}
-                  title="Commission basis"
-                  aside={
-                    <Badge variant="outline" className="rounded-full">
-                      Organization setting
-                    </Badge>
-                  }
-                />
-                <div className="flex flex-col gap-3 rounded-lg border p-4">
-                  <p className="text-sm text-muted-foreground">
-                    The base a commission is calculated on is a single
-                    organization-wide setting. It is shown here for context and is
-                    shared by every rule.
-                  </p>
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="commission-basis">Basis</Label>
-                    <Select
-                      items={[
-                        {
-                          value: "paid",
-                          label: commissionBasisLabels.paid,
-                        },
-                        {
-                          value: "list",
-                          label: commissionBasisLabels.list,
-                        },
-                      ]}
-                      value={basis}
-                      onValueChange={(value) => {
-                        const next = (value ?? "paid") as CommissionBasis
-                        setBasis(next)
-                        onNotice(
-                          `Basis switched to “${commissionBasisLabels[next]}” in this preview. The organization setting is not saved.`
-                        )
-                      }}
-                    >
-                      <SelectTrigger id="commission-basis" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="paid">
-                          {commissionBasisLabels.paid}
-                        </SelectItem>
-                        <SelectItem value="list">
-                          {commissionBasisLabels.list}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <p className="text-xs text-muted-foreground">
-                      {commissionBasisHints[basis]}
-                    </p>
-                  </div>
-                </div>
-              </section>
-
-              <section className="flex flex-col gap-3">
-                <SectionHeading
-                  icon={<SparklesIcon />}
-                  title="Illustrative estimate"
-                  aside={
-                    <Badge
-                      variant="outline"
-                      className="rounded-full border-amber-600/20 bg-amber-500/10 text-amber-700 dark:border-amber-400/20 dark:text-amber-400"
-                    >
-                      Not a calculation
-                    </Badge>
-                  }
-                />
-                <div className="flex flex-col gap-3 rounded-lg border border-dashed p-4">
-                  <p className="text-sm text-muted-foreground">
-                    A sample of a {formatLkr(estimate.base)} base with 12
-                    students, only to show how the rate behaves.
-                  </p>
-                  <dl className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-3">
-                    <div className="flex flex-col gap-0.5">
-                      <span className="text-xs text-muted-foreground">
-                        Institute keeps
-                      </span>
-                      <span className="text-sm font-semibold tabular-nums">
-                        {formatLkr(estimate.commission)}
-                      </span>
-                    </div>
-                    <div className="flex flex-col gap-0.5">
-                      <span className="text-xs text-muted-foreground">
-                        Teacher receives
-                      </span>
-                      <span className="text-sm font-semibold tabular-nums">
-                        {formatLkr(estimate.teacher)}
-                      </span>
-                    </div>
-                    <div className="flex flex-col gap-0.5">
-                      <span className="text-xs text-muted-foreground">
-                        Capped at base
-                      </span>
-                      <span className="text-sm font-semibold">
-                        {estimate.capped ? "Yes" : "No"}
-                      </span>
-                    </div>
+                  <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
+                    <DetailField label="Scope" value={scopeText(rule)} />
                   </dl>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  Real commission entries snapshot the rule, rate, share and
-                  basis at accrual time, so later rule edits never change past
-                  earnings. No accrual or payout is computed on this page.
-                </p>
-              </section>
-            </div>
+                </section>
 
-            <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 border-t bg-popover p-4">
-              <span className="text-xs text-muted-foreground">
-                Sample rule · no changes are saved
-              </span>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button variant="outline" onClick={() => onEdit(rule)}>
-                  <SquarePenIcon data-icon="inline-start" />
-                  Edit rule (demo)
-                </Button>
-                <Button variant="outline" onClick={() => onOpenChange(false)}>
-                  Close
-                </Button>
+                <section className="flex flex-col gap-3">
+                  <SectionHeading
+                    icon={<CoinsIcon />}
+                    title="Rate"
+                    aside={<CommissionCalcTypeBadge calcType={rule.calcType} />}
+                  />
+                  <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
+                    <DetailField
+                      label="The institute keeps"
+                      value={rateText(rule.calcType, rule.commissionRate)}
+                    />
+                  </dl>
+                  <p className="text-xs text-muted-foreground">
+                    {calcTypeHints[rule.calcType]} The most specific rule that
+                    is active on the day of a charge applies: course, then
+                    subject and grade, then subject, then the lecturer&apos;s
+                    default.
+                  </p>
+                </section>
+
+                <section className="flex flex-col gap-3">
+                  <SectionHeading
+                    icon={<CalendarRangeIcon />}
+                    title="Effective dates"
+                  />
+                  <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
+                    <DetailField
+                      label="From"
+                      value={formatDisplayDate(rule.effectiveFrom)}
+                    />
+                    <DetailField
+                      label="To (first day it no longer applies)"
+                      value={
+                        rule.effectiveTo
+                          ? formatDisplayDate(rule.effectiveTo)
+                          : "Open-ended"
+                      }
+                    />
+                  </dl>
+                </section>
+
+                <section className="flex flex-col gap-3">
+                  <SectionHeading icon={<HistoryIcon />} title="History" />
+                  <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
+                    <DetailField
+                      label="Added"
+                      value={
+                        createdOn(rule.createdAt, timeZone)
+                          ? formatDisplayDate(createdOn(rule.createdAt, timeZone)!)
+                          : "—"
+                      }
+                    />
+                  </dl>
+                </section>
+
+                <div className="flex flex-col gap-3 border-t pt-4">
+                  <div className="flex flex-wrap gap-2">
+                    {rule.status !== "ended" ? (
+                      <Button
+                        variant="outline"
+                        onClick={() => setEnding(true)}
+                        disabled={!canChange}
+                      >
+                        <StopCircleIcon data-icon="inline-start" />
+                        End rule
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="outline"
+                      onClick={() => onAddRate(rule)}
+                      disabled={!canChange}
+                    >
+                      <PlusIcon data-icon="inline-start" />
+                      Add a new rate for this scope
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => setDeleting(true)}
+                      disabled={!canChange}
+                      className="text-destructive"
+                    >
+                      <Trash2Icon data-icon="inline-start" />
+                      Delete rule
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {canChange
+                      ? "A rate is never edited. End the rule from the day the new rate should start, then add the new rate. Ending keeps the record, and earnings already calculated keep the rule they used. Deleting only works for a rule no earning has used."
+                      : "The commissions module is off, so rules cannot be changed until it is switched on."}
+                  </p>
+                </div>
               </div>
-            </div>
-          </>
+            </>
+          ) : null}
+        </SheetContent>
+      </Sheet>
+
+      <EndRuleDialog
+        rule={rule}
+        open={ending && rule !== null}
+        onOpenChange={setEnding}
+        onEnded={(message) => {
+          setEnding(false)
+          onNotice(message)
+        }}
+      />
+      <DeleteRuleDialog
+        rule={rule}
+        open={deleting && rule !== null}
+        onOpenChange={setDeleting}
+        onDeleted={(message) => {
+          setDeleting(false)
+          onOpenChange(false)
+          onNotice(message)
+        }}
+      />
+    </>
+  )
+}
+
+function EndRuleDialog({
+  rule,
+  open,
+  onOpenChange,
+  onEnded,
+}: {
+  rule: CommissionRuleRow | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onEnded: (message: string) => void
+}) {
+  const [saving, setSaving] = useState(false)
+  const day = useOrganizationDay()
+  const scheduled =
+    rule !== null && day.today !== null ? rule.effectiveFrom > day.today : false
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent
+        showCloseButton={!saving}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <StopCircleIcon className="size-4" aria-hidden="true" />
+            End rule
+          </DialogTitle>
+          <DialogDescription>
+            {scheduled
+              ? "This rule has not started. The earliest it can end is the day after it starts, so it will still apply for that one day."
+              : "Choose the first day it no longer applies. The record stays, and earnings already calculated keep the rule they used."}
+          </DialogDescription>
+        </DialogHeader>
+        {open && rule ? (
+          day.today !== null ? (
+            <>
+              <OrganizationDayStatus day={day} />
+              <EndForm
+                rule={rule}
+                today={day.today}
+                blocked={dayBlocksSubmit(day)}
+                onSaving={setSaving}
+                onCancel={() => onOpenChange(false)}
+                onEnded={onEnded}
+              />
+            </>
+          ) : (
+            <OrganizationDayStatus day={day} />
+          )
         ) : null}
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function EndForm({
+  rule,
+  today,
+  blocked,
+  onSaving,
+  onCancel,
+  onEnded,
+}: {
+  rule: CommissionRuleRow
+  today: string
+  blocked: boolean
+  onSaving: (saving: boolean) => void
+  onCancel: () => void
+  onEnded: (message: string) => void
+}) {
+  const [to, setTo] = useState(() => defaultEndDay(rule, today))
+  const [error, setError] = useState<string | undefined>()
+  const [serverError, setServerError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const inFlight = useRef(false)
+  const end = useEndCommissionRule()
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (inFlight.current) return
+    const problem = validateEndDay(to, rule)
+    if (problem) return setError(problem)
+    setError(undefined)
+    setServerError(null)
+    inFlight.current = true
+    setSaving(true)
+    onSaving(true)
+    try {
+      await end.mutateAsync({ id: rule.id, effectiveTo: to })
+      onEnded(
+        `Rule ended for ${rule.lecturerName}. It stops applying on ${formatDisplayDate(to)}.`
+      )
+    } catch (caught) {
+      setServerError(
+        caught instanceof Error ? caught.message : "Could not end the rule."
+      )
+    } finally {
+      inFlight.current = false
+      setSaving(false)
+      onSaving(false)
+    }
+  }
+
+  return (
+    <>
+      <form
+        id="commission-rule-end-form"
+        className="flex flex-col gap-4"
+        onSubmit={submit}
+        noValidate
+      >
+        <p className="text-sm">
+          {rule.lecturerName} · {scopeText(rule)} ·{" "}
+          {rateText(rule.calcType, rule.commissionRate)} · from{" "}
+          {formatDisplayDate(rule.effectiveFrom)}
+        </p>
+        <Field
+          id="cr-end"
+          label="Ends on"
+          required
+          error={error}
+          hint="The first day it no longer applies."
+        >
+          <Input
+            id="cr-end"
+            type="date"
+            value={to}
+            onChange={(event) => {
+              setTo(event.target.value)
+              setError(undefined)
+            }}
+            disabled={saving}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "cr-end-error" : undefined}
+          />
+        </Field>
+        <ServerError message={serverError} />
+      </form>
+      <DialogFooter className="gap-2">
+        <Button variant="outline" onClick={onCancel} disabled={saving}>
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          form="commission-rule-end-form"
+          disabled={saving || blocked}
+        >
+          {saving ? "Saving…" : "End rule"}
+        </Button>
+      </DialogFooter>
+    </>
+  )
+}
+
+function DeleteRuleDialog({
+  rule,
+  open,
+  onOpenChange,
+  onDeleted,
+}: {
+  rule: CommissionRuleRow | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onDeleted: (message: string) => void
+}) {
+  const [saving, setSaving] = useState(false)
+  const [serverError, setServerError] = useState<string | null>(null)
+  const inFlight = useRef(false)
+  const remove = useDeleteCommissionRule()
+
+  async function confirm() {
+    if (inFlight.current || !rule) return
+    setServerError(null)
+    inFlight.current = true
+    setSaving(true)
+    try {
+      await remove.mutateAsync(rule.id)
+      onDeleted(`Rule deleted for ${rule.lecturerName}.`)
+    } catch (caught) {
+      setServerError(
+        caught instanceof Error ? caught.message : "Could not delete the rule."
+      )
+    } finally {
+      inFlight.current = false
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && saving) return
+        if (!next) setServerError(null)
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent
+        showCloseButton={!saving}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Trash2Icon className="size-4" aria-hidden="true" />
+            Delete rule
+          </DialogTitle>
+          <DialogDescription>
+            This removes the rule for good. It only works for a rule no earning
+            has used; for any other, end the rule instead.
+          </DialogDescription>
+        </DialogHeader>
+        {rule ? (
+          <p className="text-sm">
+            {rule.lecturerName} · {scopeText(rule)} ·{" "}
+            {rateText(rule.calcType, rule.commissionRate)} · from{" "}
+            {formatDisplayDate(rule.effectiveFrom)}
+          </p>
+        ) : null}
+        <ServerError message={serverError} />
+        <DialogFooter className="gap-2">
+          <Button
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+            disabled={saving}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            onClick={() => void confirm()}
+            disabled={saving}
+          >
+            {saving ? "Deleting…" : "Delete rule"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -443,19 +523,13 @@ function SectionHeading({
   )
 }
 
-function DetailField({
-  label,
-  value,
-}: {
-  label: string
-  value: ReactNode
-}) {
+function DetailField({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
         {label}
       </dt>
-      <dd className="text-sm">{value}</dd>
+      <dd className="text-sm break-words">{value}</dd>
     </div>
   )
 }

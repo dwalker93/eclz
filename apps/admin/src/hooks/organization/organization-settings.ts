@@ -138,3 +138,14 @@ export function timeZoneOptions(current: string): { value: string; label: string
 export function enabledCount(form: SettingsForm, moduleNames: readonly string[]): number {
   return moduleNames.filter((n) => form.enabledModules[n] === true).length
 }
+
+/**
+ * What the settings page shows for the state of its query. A first load that fails blocks, and so does a refusal (401 or 403) at any time, because the
+ * person may no longer see these settings. Any other failure of a refresh keeps the form (and the edits in it) and is shown beside it.
+ */
+export function settingsView(q: { isPending: boolean; isError: boolean; hasData: boolean; status?: number }): "loading" | "blocked" | "form" | "form_with_error" {
+  if (q.isPending) return "loading"
+  if (!q.hasData) return "blocked"
+  if (!q.isError) return "form"
+  return q.status === 401 || q.status === 403 ? "blocked" : "form_with_error"
+}

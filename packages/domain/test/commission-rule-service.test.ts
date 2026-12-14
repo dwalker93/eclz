@@ -118,9 +118,9 @@ describe("ending, removing and listing", () => {
     // now the same scope can start again after it
     eq((await rules.create({ ...ls, scope: { subjectId: mat }, effectiveFrom: "2035-06-01" })).rule.effectiveTo, null);
 
-    const mine = await rules.list({ actor: root, lecturerId: lecLs });
+    const { rules: mine } = await rules.list({ actor: root, lecturerId: lecLs });
     eq([mine.length, mine.every((x) => x.lecturerId === lecLs)], [3, true], "the lecturer's three rules, nobody else's");
-    const on = await rules.list({ actor: root, lecturerId: lecLs, activeOn: "2026-06-01" });
+    const { rules: on } = await rules.list({ actor: root, lecturerId: lecLs, activeOn: "2026-06-01" });
     eq(on.map((x) => x.effectiveFrom), ["2026-01-01"]);
     await fails("invalid_input", () => rules.list({ actor: root, activeOn: "tomorrow" }));
     eq((await q(`SELECT action FROM audit_log WHERE entity_id = $1 ORDER BY created_at, id`, [r.id])).map((a) => a.action).filter((a) => a === "commission_rule.end").length, 2);
@@ -259,21 +259,23 @@ describe("rule changes under contention", () => {
 });
 
 describe("module gate", () => {
-  test("every rule method answers module_disabled while commissions is off, and works again when it is on", async () => {
+  test("create, end and remove answer module_disabled while commissions is off and work again when it is on; reading stays open", async () => {
     const lecG = await id(`INSERT INTO lecturer (full_name) VALUES ('Gate Teacher')`);
     const made = await rules.create({ actor: root, lecturerId: lecG, calcType: "percent", rate: "10", effectiveFrom: "2030-01-01" });
     const before = Number((await q(`SELECT count(*)::int AS c FROM commission_rule`))[0]!.c);
     await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"commissions": false}'::jsonb`);
     try {
       await fails("module_disabled", () => rules.create({ actor: root, lecturerId: lecG, calcType: "percent", rate: "10", effectiveFrom: "2031-01-01" }));
-      await fails("module_disabled", () => rules.list({ actor: root }));
+      eq((await rules.list({ actor: root, lecturerId: lecG })).total, 1, "a rule that exists stays listed while the module is off");
+      eq((await rules.summary({ actor: root })).enabled, false);
       await fails("module_disabled", () => rules.end({ actor: root, ruleId: made.rule.id, effectiveTo: "2030-06-01" }));
       await fails("module_disabled", () => rules.remove({ actor: root, ruleId: made.rule.id }));
       eq(Number((await q(`SELECT count(*)::int AS c FROM commission_rule`))[0]!.c), before, "nothing written while off");
     } finally {
       await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"commissions": true}'::jsonb`);
     }
-    eq((await rules.list({ actor: root, lecturerId: lecG })).length, 1);
+    eq((await rules.list({ actor: root, lecturerId: lecG })).total, 1);
+    eq((await rules.summary({ actor: root })).enabled, true);
     await rules.remove({ actor: root, ruleId: made.rule.id });
   });
 });

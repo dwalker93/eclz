@@ -8,15 +8,15 @@ import {
 } from "lucide-react"
 
 import {
-  commissionCalcTypeLabels,
-  commissionRuleStatusLabels,
-  commissionScopeLabels,
-  getCommissionScope,
-  type CommissionCalcType,
-  type CommissionRuleRecord,
-  type CommissionRuleStatus,
-  type CommissionScopeKind,
-} from "@/lib/commissions-data"
+  calcTypeLabels,
+  scopeLabels,
+  statusLabels,
+} from "@/hooks/commission-rules/commission-rule-view"
+import type {
+  CommissionCalcType,
+  CommissionRuleStatus,
+  CommissionScopeKind,
+} from "@/hooks/commission-rules/types"
 
 const calcTypeConfig: Record<
   CommissionCalcType,
@@ -49,7 +49,7 @@ export function CommissionCalcTypeBadge({
       className={cn("gap-1.5 rounded-full", typeClassName, className)}
     >
       <Icon aria-hidden="true" />
-      {commissionCalcTypeLabels[calcType]}
+      {calcTypeLabels[calcType]}
     </Badge>
   )
 }
@@ -64,42 +64,29 @@ const scopeClassName: Record<CommissionScopeKind, string> = {
 }
 
 export function CommissionScopeBadge({
-  rule,
-  showDetail = false,
+  kind,
   className,
 }: {
-  rule: CommissionRuleRecord
-  showDetail?: boolean
+  kind: CommissionScopeKind
   className?: string
 }) {
-  const scope = getCommissionScope(rule)
-
   return (
     <Badge
       variant="outline"
-      className={cn("gap-1.5 rounded-full", scopeClassName[scope.kind], className)}
+      className={cn("gap-1.5 rounded-full", scopeClassName[kind], className)}
     >
       <TargetIcon aria-hidden="true" />
-      {showDetail ? scope.detail : commissionScopeLabels[scope.kind]}
+      {scopeLabels[kind]}
     </Badge>
   )
 }
 
-const statusConfig: Record<
-  CommissionRuleStatus,
-  { className: string }
-> = {
-  active: {
-    className:
-      "border-emerald-600/20 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/20 dark:text-emerald-400",
-  },
-  scheduled: {
-    className:
-      "border-sky-600/20 bg-sky-500/10 text-sky-700 dark:border-sky-400/20 dark:text-sky-400",
-  },
-  ended: {
-    className: "border-border bg-muted text-muted-foreground",
-  },
+const statusClassName: Record<CommissionRuleStatus, string> = {
+  active:
+    "border-emerald-600/20 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/20 dark:text-emerald-400",
+  scheduled:
+    "border-sky-600/20 bg-sky-500/10 text-sky-700 dark:border-sky-400/20 dark:text-sky-400",
+  ended: "border-border bg-muted text-muted-foreground",
 }
 
 export function CommissionStatusBadge({
@@ -112,9 +99,9 @@ export function CommissionStatusBadge({
   return (
     <Badge
       variant="outline"
-      className={cn("rounded-full", statusConfig[status].className, className)}
+      className={cn("rounded-full", statusClassName[status], className)}
     >
-      {commissionRuleStatusLabels[status]}
+      {statusLabels[status]}
     </Badge>
   )
 }

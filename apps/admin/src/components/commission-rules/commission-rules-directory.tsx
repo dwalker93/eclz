@@ -1,7 +1,7 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
-import type { ReactNode } from "react"
+import { useEffect, useState } from "react"
+import type { KeyboardEvent, ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
@@ -14,9 +14,9 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
@@ -34,7 +34,6 @@ import {
   SelectValue,
 } from "@workspace/ui/components/select"
 import { Skeleton } from "@workspace/ui/components/skeleton"
-import { Switch } from "@workspace/ui/components/switch"
 import {
   Table,
   TableBody,
@@ -45,19 +44,19 @@ import {
 } from "@workspace/ui/components/table"
 import {
   BadgeCheckIcon,
+  CalendarClockIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CoinsIcon,
-  DownloadIcon,
   EllipsisVerticalIcon,
   InfoIcon,
+  ListIcon,
   PercentIcon,
   PlusIcon,
   PowerIcon,
   RefreshCwIcon,
-  ScaleIcon,
   SearchIcon,
-  SquarePenIcon,
+  StopCircleIcon,
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react"
@@ -69,112 +68,103 @@ import {
 } from "@/components/commission-rules/commission-rule-badge"
 import { CommissionRuleDetailSheet } from "@/components/commission-rules/commission-rule-detail-sheet"
 import { CommissionRuleFormDialog } from "@/components/commission-rules/commission-rule-form-dialog"
-import { usePagination } from "@/hooks/use-pagination"
 import {
-  commissionBasisHints,
-  commissionBasisLabels,
-  commissionBasisMock,
-  commissionRuleCalcTypeFilterOptions,
-  commissionRuleLecturerFilterOptions,
-  commissionRuleScopeFilterOptions,
-  commissionRuleStatusFilterOptions,
-  commissionRules,
-  commissionRulesModuleMock,
-  findOverlappingRules,
-  formatCommissionPeriod,
-  formatCommissionRateShort,
-  getCommissionRuleStatus,
-  getCommissionScope,
-  getCommissionRuleUsageCounts,
-  type CommissionRuleRecord,
-} from "@/lib/commissions-data"
+  ALL,
+  calcTypeFilterOptions,
+  clampPage,
+  hasActiveFilters,
+  lecturerFilterOptions,
+  nextTab,
+  pageCount,
+  rateText,
+  ruleTabs,
+  scopeFilterOptions,
+  scopeKindOf,
+  scopeText,
+  shownRange,
+  statusLabels,
+  summaryCards,
+  tabCount,
+  tabLabel,
+} from "@/hooks/commission-rules/commission-rule-view"
+import type {
+  CommissionRuleRow,
+  CommissionRuleTab,
+} from "@/hooks/commission-rules/types"
+import {
+  useCommissionRules,
+  useCommissionRuleSummary,
+} from "@/hooks/commission-rules/use-commission-rules"
+import { useLecturers } from "@/hooks/lecturers/use-lecturers"
+import { usePagination } from "@/hooks/use-pagination"
+import { ApiError } from "@/lib/api-client"
+import { formatDisplayDate } from "@/lib/students-data"
 
-const PAGE_SIZE = 8
+const tabIcons: Record<CommissionRuleTab, ReactNode> = {
+  active: <BadgeCheckIcon aria-hidden="true" />,
+  scheduled: <CalendarClockIcon aria-hidden="true" />,
+  ended: <StopCircleIcon aria-hidden="true" />,
+  all: <ListIcon aria-hidden="true" />,
+}
 
+const cardIcons = {
+  active: <BadgeCheckIcon aria-hidden="true" />,
+  percent: <PercentIcon aria-hidden="true" />,
+  fixed: <CoinsIcon aria-hidden="true" />,
+  withoutRule: <TriangleAlertIcon aria-hidden="true" />,
+} as const
+
+/**
+ * Commission rules: the counts, a tab for each standing, a search and three filters, a paged table, the detail sheet with its End, Delete and "Add a new rate"
+ * actions, and the add dialog, all from the server. The standing is worked out by the server on the organization's day. Reading works with the module off;
+ * adding, ending and deleting need it.
+ */
 export function CommissionRulesDirectory() {
-  const [moduleEnabled, setModuleEnabled] = useState(
-    commissionRulesModuleMock.enabled
-  )
+  const [activeTab, setActiveTab] = useState<CommissionRuleTab>("active")
+  const [input, setInput] = useState("")
   const [search, setSearch] = useState("")
-  const [lecturerFilter, setLecturerFilter] = useState("all")
-  const [scopeFilter, setScopeFilter] = useState("all")
-  const [calcTypeFilter, setCalcTypeFilter] = useState("all")
-  const [statusFilter, setStatusFilter] = useState("all")
-  const [page, setPage] = useState(1)
-  const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
+  const [lecturerId, setLecturerId] = useState(ALL)
+  const [scope, setScope] = useState(ALL)
+  const [calcType, setCalcType] = useState(ALL)
+  const [page, setPage] = useState(0)
   const [formOpen, setFormOpen] = useState(false)
-  const [editingRule, setEditingRule] = useState<CommissionRuleRecord | null>(
-    null
-  )
-  const [selectedRule, setSelectedRule] = useState<CommissionRuleRecord | null>(
-    null
-  )
-  const [detailOpen, setDetailOpen] = useState(false)
+  const [basedOn, setBasedOn] = useState<CommissionRuleRow | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
 
+  // Wait for a pause in typing before asking the server, and go back to the first page for a new search.
   useEffect(() => {
-    setPage(1)
-  }, [search, lecturerFilter, scopeFilter, calcTypeFilter, statusFilter])
+    const t = window.setTimeout(() => {
+      setSearch(input.trim())
+      setPage(0)
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [input])
 
-  useEffect(() => {
-    if (!isRefreshing) return
-
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Commission rules refreshed from local mock data. No server request was made."
-      )
-    }, 500)
-
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
-
-  const usage = getCommissionRuleUsageCounts()
-
-  const filteredRules = useMemo(() => {
-    const query = search.trim().toLowerCase()
-
-    return commissionRules.filter((rule) => {
-      const scope = getCommissionScope(rule)
-      const matchesSearch =
-        query.length === 0 ||
-        [
-          rule.lecturerName,
-          scope.detail,
-          scope.label,
-          formatCommissionRateShort(rule),
-        ].some((value) => value.toLowerCase().includes(query))
-
-      const matchesLecturer =
-        lecturerFilter === "all" || rule.lecturerId === lecturerFilter
-      const matchesScope =
-        scopeFilter === "all" || scope.kind === scopeFilter
-      const matchesCalcType =
-        calcTypeFilter === "all" || rule.calcType === calcTypeFilter
-      const matchesStatus =
-        statusFilter === "all" ||
-        getCommissionRuleStatus(rule) === statusFilter
-
-      return (
-        matchesSearch &&
-        matchesLecturer &&
-        matchesScope &&
-        matchesCalcType &&
-        matchesStatus
-      )
-    })
-  }, [
+  const query = useCommissionRules({
+    page,
     search,
-    lecturerFilter,
-    scopeFilter,
-    calcTypeFilter,
-    statusFilter,
-  ])
+    tab: activeTab,
+    lecturerId,
+    scope,
+    calcType,
+  })
+  const summary = useCommissionRuleSummary()
+  const lecturers = useLecturers()
 
-  const totalPages = Math.max(1, Math.ceil(filteredRules.length / PAGE_SIZE))
-  const currentPage = Math.min(page, totalPages)
-  const startIndex = (currentPage - 1) * PAGE_SIZE
-  const visibleRules = filteredRules.slice(startIndex, startIndex + PAGE_SIZE)
+  const rows = query.data?.rules ?? null
+  const total = query.data?.total ?? 0
+  const totalPages = pageCount(total)
+  const currentPage = Math.min(page, totalPages - 1) + 1
+  const moduleOn = summary.data?.enabled === true
+  const moduleOff = summary.data?.enabled === false
+  const selected = rows?.find((r) => r.id === selectedId) ?? null
+
+  // A page past the end (a filter narrowed the list, or rules ended) falls back to the last one.
+  useEffect(() => {
+    if (query.data && !query.isPlaceholderData && page > clampPage(page, total))
+      setPage(clampPage(page, total))
+  }, [query.data, query.isPlaceholderData, page, total])
 
   const { pages, showLeftEllipsis, showRightEllipsis } = usePagination({
     currentPage,
@@ -182,35 +172,48 @@ export function CommissionRulesDirectory() {
     paginationItemsToDisplay: 5,
   })
 
-  const hasActiveFilters =
-    search.length > 0 ||
-    lecturerFilter !== "all" ||
-    scopeFilter !== "all" ||
-    calcTypeFilter !== "all" ||
-    statusFilter !== "all"
+  const anyFilter = hasActiveFilters({ search, lecturerId, scope, calcType })
+  const listError = query.error
+    ? query.error instanceof ApiError
+      ? query.error.message
+      : "Could not load the commission rules."
+    : null
+  const busy = query.isFetching && !query.isError
+  const range = rows ? shownRange(currentPage - 1, rows.length, total) : null
+  const lecturerOptions = lecturerFilterOptions(lecturers.data?.lecturers)
+
+  function changeTab(tab: CommissionRuleTab) {
+    setActiveTab(tab)
+    setPage(0)
+  }
+
+  function changeFilter(set: (v: string) => void) {
+    return (value: string | null) => {
+      set(value ?? ALL)
+      setPage(0)
+    }
+  }
 
   function clearFilters() {
+    setInput("")
     setSearch("")
-    setLecturerFilter("all")
-    setScopeFilter("all")
-    setCalcTypeFilter("all")
-    setStatusFilter("all")
+    setLecturerId(ALL)
+    setScope(ALL)
+    setCalcType(ALL)
+    setPage(0)
   }
 
-  function openCreate() {
-    setEditingRule(null)
+  function openAdd(from: CommissionRuleRow | null) {
+    setBasedOn(from)
     setFormOpen(true)
   }
 
-  function openEdit(rule: CommissionRuleRecord) {
-    setEditingRule(rule)
-    setDetailOpen(false)
-    setFormOpen(true)
-  }
-
-  function openDetail(rule: CommissionRuleRecord) {
-    setSelectedRule(rule)
-    setDetailOpen(true)
+  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const next = nextTab(activeTab, event.key)
+    if (!next) return
+    event.preventDefault()
+    changeTab(next)
+    document.getElementById(`cr-tab-${next}`)?.focus()
   }
 
   return (
@@ -221,34 +224,75 @@ export function CommissionRulesDirectory() {
             <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
               Commission Rules
               <Badge variant="outline" className="rounded-full">
-                <ScaleIcon aria-hidden="true" />
+                <CoinsIcon aria-hidden="true" />
                 Optional module
               </Badge>
             </h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
-              What the institute keeps from each lecturer&apos;s fees, resolved by
-              specificity. Rates are illustrative sample values and nothing is
-              accrued or paid on this page.
+              What the institute keeps from each lecturer&apos;s fees. The most
+              specific rule active on the day of a charge applies: course, then
+              subject and grade, then subject, then the lecturer&apos;s default.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <Button
+            onClick={() => openAdd(null)}
+            disabled={!moduleOn}
+            title={
+              moduleOff ? "The commissions module is switched off." : undefined
+            }
+          >
+            <PlusIcon data-icon="inline-start" />
+            Add rule
+          </Button>
+        </div>
+
+        {moduleOff ? (
+          <Card className="gap-0 py-0">
+            <CardHeader className="flex flex-row items-center gap-3 px-4 py-4 sm:px-6">
+              <PowerIcon
+                className="size-5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <div className="flex flex-col gap-0.5">
+                <CardTitle>The commissions module is off</CardTitle>
+                <CardDescription>
+                  Rules that already exist stay listed here. No commission is
+                  accrued while the module is off, and adding, ending and
+                  deleting rules are unavailable until it is switched on in the
+                  organization settings.
+                </CardDescription>
+              </div>
+            </CardHeader>
+          </Card>
+        ) : null}
+
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {summaryCards(summary.data).map((card) => (
+            <SummaryCard
+              key={card.key}
+              icon={cardIcons[card.key]}
+              value={card.value}
+              label={card.label}
+              hint={card.hint}
+              warn={card.warn}
+            />
+          ))}
+        </div>
+        {summary.isError && !summary.data ? (
+          <div
+            role="alert"
+            className="flex items-center gap-3 text-sm text-destructive"
+          >
+            <p>Could not load the counts.</p>
             <Button
               variant="outline"
-              onClick={() =>
-                setNotice(
-                  "Export is a placeholder in this UI demo. No file was generated."
-                )
-              }
+              size="sm"
+              onClick={() => void summary.refetch()}
             >
-              <DownloadIcon data-icon="inline-start" />
-              Export
-            </Button>
-            <Button onClick={openCreate} disabled={!moduleEnabled}>
-              <PlusIcon data-icon="inline-start" />
-              Add rule
+              Try again
             </Button>
           </div>
-        </div>
+        ) : null}
 
         {notice ? (
           <div
@@ -273,523 +317,490 @@ export function CommissionRulesDirectory() {
           </div>
         ) : null}
 
-        <Card className="gap-0 py-0">
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
-            <div className="flex flex-col gap-0.5">
-              <CardTitle className="flex items-center gap-2">
-                <PowerIcon className="size-4" aria-hidden="true" />
-                {commissionRulesModuleMock.label}
-              </CardTitle>
-              <CardDescription>{commissionRulesModuleMock.hint}</CardDescription>
-            </div>
-            <div className="flex items-center gap-3">
-              <Badge variant="outline" className="rounded-full">
-                Organization fixture:{" "}
-                {commissionRulesModuleMock.organizationEnabled
-                  ? "on"
-                  : "off"}
-              </Badge>
-              <Switch
-                checked={moduleEnabled}
-                onCheckedChange={(checked) => {
-                  setModuleEnabled(checked)
-                  setNotice(
-                    checked
-                      ? "Commissions module switched on in this preview. Rules and payouts are available."
-                      : "Commissions module switched off in this preview. The screens are hidden, but no rule or payout is deleted."
-                  )
-                }}
-                aria-label="Enable the commissions module"
-              />
-            </div>
-          </CardHeader>
-        </Card>
+        <div
+          role="tablist"
+          aria-label="Commission rule status"
+          onKeyDown={handleTabKeyDown}
+          className="inline-flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border bg-muted/40 p-1"
+        >
+          {ruleTabs.map((tab) => (
+            <TabButton
+              key={tab}
+              id={`cr-tab-${tab}`}
+              controls="cr-panel"
+              isActive={activeTab === tab}
+              icon={tabIcons[tab]}
+              label={tabLabel(tab)}
+              count={tabCount(summary.data, tab)}
+              onClick={() => changeTab(tab)}
+            />
+          ))}
+        </div>
 
-        {!moduleEnabled ? (
-          <Card className="py-0">
-            <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
-              <div className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                <ScaleIcon className="size-6" aria-hidden="true" />
+        <Card
+          id="cr-panel"
+          role="tabpanel"
+          aria-labelledby={`cr-tab-${activeTab}`}
+          tabIndex={0}
+          className="gap-0 py-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6">
+            <div className="flex flex-col gap-0.5">
+              <CardTitle>
+                {activeTab === "all" ? "All" : statusLabels[activeTab]} rules
+              </CardTitle>
+              <CardDescription>
+                {query.data
+                  ? `${total} ${total === 1 ? "rule matches" : "rules match"} the current filters.`
+                  : "Loading rules…"}
+              </CardDescription>
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                void query.refetch()
+                void summary.refetch()
+              }}
+              disabled={busy}
+            >
+              <RefreshCwIcon
+                data-icon="inline-start"
+                className={busy ? "animate-spin" : undefined}
+              />
+              {busy ? "Refreshing" : "Refresh"}
+            </Button>
+          </CardHeader>
+
+          <div className="border-b px-4 py-3 sm:px-6">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="relative">
+                <SearchIcon
+                  className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <Input
+                  type="search"
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                  placeholder="Search by lecturer name"
+                  aria-label="Search commission rules"
+                  className="pl-8"
+                />
               </div>
-              <div className="flex flex-col gap-1">
-                <p className="text-base font-medium">
-                  Commissions module is off
-                </p>
-                <p className="max-w-md text-sm text-muted-foreground">
-                  Commission rules and teacher payouts are optional. Switching
-                  the module off hides these screens; sample rules are kept
-                  as-is and no data is deleted.
-                </p>
+
+              <Select
+                items={lecturerOptions}
+                value={lecturerId}
+                onValueChange={changeFilter(setLecturerId)}
+              >
+                <SelectTrigger
+                  className="w-full"
+                  aria-label="Filter by lecturer"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {lecturerOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select
+                items={scopeFilterOptions}
+                value={scope}
+                onValueChange={changeFilter(setScope)}
+              >
+                <SelectTrigger className="w-full" aria-label="Filter by scope">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {scopeFilterOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <div className="flex items-center gap-2">
+                <Select
+                  items={calcTypeFilterOptions}
+                  value={calcType}
+                  onValueChange={changeFilter(setCalcType)}
+                >
+                  <SelectTrigger
+                    className="w-full"
+                    aria-label="Filter by calculation"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {calcTypeFilterOptions.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  variant="outline"
+                  onClick={clearFilters}
+                  disabled={!anyFilter && input.length === 0}
+                >
+                  Reset
+                </Button>
               </div>
-              <Button variant="outline" onClick={() => setModuleEnabled(true)}>
-                <PowerIcon data-icon="inline-start" />
-                Turn module back on
+            </div>
+            {lecturers.isError ? (
+              <div
+                role="alert"
+                className="mt-2 flex items-center gap-3 text-xs text-destructive"
+              >
+                <p>Could not load the lecturers for the filter.</p>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => void lecturers.refetch()}
+                >
+                  Try again
+                </Button>
+              </div>
+            ) : null}
+          </div>
+
+          {listError ? (
+            <div
+              role="alert"
+              className="flex items-center gap-3 border-b px-4 py-3 text-sm text-destructive sm:px-6"
+            >
+              <p>{listError}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void query.refetch()}
+              >
+                Try again
               </Button>
             </div>
-          </Card>
-        ) : (
-          <>
-            {isRefreshing ? null : (
-              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <SummaryCard
-                  icon={<BadgeCheckIcon aria-hidden="true" />}
-                  value={usage.active}
-                  label="Active now"
-                  hint={`Of ${usage.total} total rules`}
-                />
-                <SummaryCard
-                  icon={<PercentIcon aria-hidden="true" />}
-                  value={usage.percent}
-                  label="Percent rules"
-                  hint="Rate is a share of the base"
-                />
-                <SummaryCard
-                  icon={<CoinsIcon aria-hidden="true" />}
-                  value={usage.fixed}
-                  label="Fixed rules"
-                  hint="Amount per student per month"
-                />
-                <SummaryCard
-                  icon={<TriangleAlertIcon aria-hidden="true" />}
-                  value={usage.overlappingLecturers}
-                  label="Overlap warnings"
-                  hint="Lecturers with a possible clash"
-                />
-              </div>
-            )}
+          ) : null}
 
-            <Card className="gap-0 py-0">
-              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6">
-                <div className="flex flex-col gap-0.5">
-                  <CardTitle>Rules</CardTitle>
-                  <CardDescription>
-                    {filteredRules.length}{" "}
-                    {filteredRules.length === 1 ? "rule" : "rules"} match the
-                    current filters. Basis:{" "}
-                    {commissionBasisLabels[commissionBasisMock].toLowerCase()}.
-                  </CardDescription>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setIsRefreshing(true)}
-                  disabled={isRefreshing}
-                >
-                  <RefreshCwIcon
-                    data-icon="inline-start"
-                    className={isRefreshing ? "animate-spin" : undefined}
-                  />
-                  {isRefreshing ? "Refreshing" : "Refresh"}
-                </Button>
-              </CardHeader>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="h-11 pl-4 text-muted-foreground sm:pl-6">
+                  Lecturer
+                </TableHead>
+                <TableHead className="text-muted-foreground">
+                  Applies to
+                </TableHead>
+                <TableHead className="text-muted-foreground">
+                  Calculation
+                </TableHead>
+                <TableHead className="text-muted-foreground">Rate</TableHead>
+                <TableHead className="text-muted-foreground">
+                  Effective dates
+                </TableHead>
+                <TableHead className="text-muted-foreground">Status</TableHead>
+                <TableHead className="w-12 pr-4 text-right sm:pr-6">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody
+              aria-busy={busy}
+              className={query.isPlaceholderData ? "opacity-60" : undefined}
+            >
+              {query.isPending ? (
+                <RuleTableSkeleton />
+              ) : rows && rows.length > 0 ? (
+                rows.map((rule) => (
+                  <TableRow key={rule.id}>
+                    <TableCell className="py-3 pl-4 sm:pl-6">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(rule.id)}
+                        className="flex flex-col text-left focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <span className="font-medium text-card-foreground hover:underline">
+                          {rule.lecturerName}
+                        </span>
+                      </button>
+                    </TableCell>
 
-              <div className="border-b px-4 py-3 sm:px-6">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-                  <div className="relative lg:col-span-2">
-                    <SearchIcon
-                      className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <Input
-                      type="search"
-                      value={search}
-                      onChange={(event) => setSearch(event.target.value)}
-                      placeholder="Search lecturer, scope or rate"
-                      aria-label="Search commission rules"
-                      className="pl-8"
-                    />
-                  </div>
+                    <TableCell>
+                      <div className="flex max-w-65 flex-col gap-1">
+                        <CommissionScopeBadge
+                          kind={scopeKindOf(rule)}
+                          className="w-fit"
+                        />
+                        <span
+                          className="truncate text-xs text-muted-foreground"
+                          title={scopeText(rule)}
+                        >
+                          {scopeText(rule)}
+                        </span>
+                      </div>
+                    </TableCell>
 
-                  <Select
-                    items={commissionRuleLecturerFilterOptions}
-                    value={lecturerFilter}
-                    onValueChange={(value) => setLecturerFilter(value ?? "all")}
-                  >
-                    <SelectTrigger
-                      className="w-full"
-                      aria-label="Filter by lecturer"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {commissionRuleLecturerFilterOptions.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    <TableCell>
+                      <CommissionCalcTypeBadge calcType={rule.calcType} />
+                    </TableCell>
 
-                  <Select
-                    items={commissionRuleScopeFilterOptions}
-                    value={scopeFilter}
-                    onValueChange={(value) => setScopeFilter(value ?? "all")}
-                  >
-                    <SelectTrigger
-                      className="w-full"
-                      aria-label="Filter by scope"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {commissionRuleScopeFilterOptions.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    <TableCell>
+                      <span className="text-sm font-medium tabular-nums">
+                        {rateText(rule.calcType, rule.commissionRate)}
+                      </span>
+                    </TableCell>
 
-                  <Select
-                    items={commissionRuleCalcTypeFilterOptions}
-                    value={calcTypeFilter}
-                    onValueChange={(value) => setCalcTypeFilter(value ?? "all")}
-                  >
-                    <SelectTrigger
-                      className="w-full"
-                      aria-label="Filter by calculation type"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {commissionRuleCalcTypeFilterOptions.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    <TableCell className="text-muted-foreground">
+                      <div className="flex flex-col">
+                        <span>{formatDisplayDate(rule.effectiveFrom)}</span>
+                        <span className="text-xs">
+                          to{" "}
+                          {rule.effectiveTo
+                            ? formatDisplayDate(rule.effectiveTo)
+                            : "open-ended"}
+                        </span>
+                      </div>
+                    </TableCell>
 
-                  <Select
-                    items={commissionRuleStatusFilterOptions}
-                    value={statusFilter}
-                    onValueChange={(value) => setStatusFilter(value ?? "all")}
-                  >
-                    <SelectTrigger
-                      className="w-full"
-                      aria-label="Filter by status"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {commissionRuleStatusFilterOptions.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    <TableCell>
+                      <CommissionStatusBadge status={rule.status} />
+                    </TableCell>
 
-                  <Button
-                    variant="outline"
-                    onClick={clearFilters}
-                    disabled={!hasActiveFilters}
-                    className="justify-self-start"
-                  >
-                    Reset
-                  </Button>
-                </div>
-              </div>
-
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="h-11 pl-4 text-muted-foreground sm:pl-6">
-                      Lecturer
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">Scope</TableHead>
-                    <TableHead className="text-muted-foreground">
-                      Calculation
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">Rate</TableHead>
-                    <TableHead className="text-muted-foreground">
-                      Effective period
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">Status</TableHead>
-                    <TableHead className="w-12 pr-4 text-right sm:pr-6">
-                      <span className="sr-only">Actions</span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {isRefreshing ? (
-                    <CommissionTableSkeleton />
-                  ) : visibleRules.length > 0 ? (
-                    visibleRules.map((rule) => {
-                      const scope = getCommissionScope(rule)
-                      const status = getCommissionRuleStatus(rule)
-                      const overlaps = findOverlappingRules(rule)
-
-                      return (
-                        <TableRow key={rule.id}>
-                          <TableCell className="py-3 pl-4 sm:pl-6">
-                            <button
-                              type="button"
-                              onClick={() => openDetail(rule)}
-                              className="flex max-w-[220px] flex-col text-left focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    <TableCell className="pr-4 text-right sm:pr-6">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`Actions for ${rule.lecturerName}, ${scopeText(rule)}`}
+                            />
+                          }
+                        >
+                          <EllipsisVerticalIcon
+                            className="size-4"
+                            aria-hidden="true"
+                          />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-52">
+                          <DropdownMenuGroup>
+                            <DropdownMenuLabel className="truncate">
+                              {rule.lecturerName}
+                            </DropdownMenuLabel>
+                            <DropdownMenuItem
+                              onClick={() => setSelectedId(rule.id)}
                             >
-                              <span className="font-medium text-card-foreground hover:underline">
-                                {rule.lecturerName}
-                              </span>
-                              <span className="truncate text-xs text-muted-foreground">
-                                {scope.label}
-                              </span>
-                            </button>
-                          </TableCell>
+                              <InfoIcon aria-hidden="true" />
+                              View details
+                            </DropdownMenuItem>
+                          </DropdownMenuGroup>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </TableCell>
+                  </TableRow>
+                ))
+              ) : (
+                <TableRow>
+                  <TableCell colSpan={7} className="h-64 text-center">
+                    <div className="flex flex-col items-center gap-3">
+                      <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                        <CoinsIcon className="size-5" aria-hidden="true" />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <p className="text-sm font-medium">
+                          {listError
+                            ? "The rules could not be loaded"
+                            : activeTab === "all"
+                              ? "No commission rules"
+                              : `No ${statusLabels[activeTab].toLowerCase()} rules`}
+                        </p>
+                        <p className="text-sm text-muted-foreground">
+                          {listError
+                            ? "Use Try again above once the problem is fixed."
+                            : anyFilter
+                              ? "Try a different search term, lecturer, scope or calculation."
+                              : activeTab === "active" || activeTab === "all"
+                                ? "Add a rule to say what the institute keeps from a lecturer's fees."
+                                : "Nothing here."}
+                        </p>
+                      </div>
+                      {anyFilter && !listError ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={clearFilters}
+                        >
+                          Clear filters
+                        </Button>
+                      ) : null}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
 
-                          <TableCell>
-                            <div className="flex max-w-[220px] flex-col gap-0.5">
-                              <CommissionScopeBadge rule={rule} />
-                              <span className="truncate text-xs text-muted-foreground">
-                                {scope.detail}
-                              </span>
-                            </div>
-                          </TableCell>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:px-6">
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {range ? (
+                <>
+                  Showing{" "}
+                  <span className="tabular-nums">
+                    {range.from}–{range.to}
+                  </span>{" "}
+                  of <span className="tabular-nums">{range.total}</span> rules
+                </>
+              ) : (
+                "No rules to show"
+              )}
+            </p>
 
-                          <TableCell>
-                            <CommissionCalcTypeBadge calcType={rule.calcType} />
-                          </TableCell>
+            <Pagination className="mx-0 w-auto justify-start sm:justify-end">
+              <PaginationContent>
+                <PaginationItem>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setPage(Math.max(0, currentPage - 2))}
+                    disabled={currentPage === 1 || busy}
+                    aria-label="Go to previous page"
+                  >
+                    <ChevronLeftIcon aria-hidden="true" />
+                    Previous
+                  </Button>
+                </PaginationItem>
 
-                          <TableCell className="text-muted-foreground tabular-nums">
-                            {formatCommissionRateShort(rule)}
-                          </TableCell>
+                {showLeftEllipsis ? (
+                  <PaginationItem>
+                    <PaginationEllipsis />
+                  </PaginationItem>
+                ) : null}
 
-                          <TableCell className="text-muted-foreground">
-                            {formatCommissionPeriod(rule)}
-                          </TableCell>
+                {pages.map((pageNumber) => {
+                  const isActive = pageNumber === currentPage
 
-                          <TableCell>
-                            <div className="flex items-center gap-1.5">
-                              <CommissionStatusBadge status={status} />
-                              {overlaps.length > 0 ? (
-                                <span
-                                  className="text-amber-600 dark:text-amber-400"
-                                  title={`Overlaps ${overlaps.length} rule(s)`}
-                                >
-                                  <TriangleAlertIcon
-                                    className="size-4"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="sr-only">
-                                    Possible overlap
-                                  </span>
-                                </span>
-                              ) : null}
-                            </div>
-                          </TableCell>
-
-                          <TableCell className="pr-4 text-right sm:pr-6">
-                            <DropdownMenu>
-                              <DropdownMenuTrigger
-                                render={
-                                  <Button
-                                    variant="ghost"
-                                    size="icon-sm"
-                                    aria-label={`Actions for ${rule.lecturerName} rule`}
-                                  />
-                                }
-                              >
-                                <EllipsisVerticalIcon
-                                  className="size-4"
-                                  aria-hidden="true"
-                                />
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent
-                                align="end"
-                                className="w-56"
-                              >
-                                <DropdownMenuLabel className="truncate">
-                                  {rule.lecturerName} · {scope.label}
-                                </DropdownMenuLabel>
-                                <DropdownMenuItem
-                                  onClick={() => openDetail(rule)}
-                                >
-                                  <InfoIcon aria-hidden="true" />
-                                  View details
-                                </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  onClick={() => openEdit(rule)}
-                                >
-                                  <SquarePenIcon aria-hidden="true" />
-                                  Edit rule (demo)
-                                </DropdownMenuItem>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem onClick={() => openDetail(rule)}>
-                                  <TriangleAlertIcon aria-hidden="true" />
-                                  {overlaps.length > 0
-                                    ? `${overlaps.length} overlap warning${
-                                        overlaps.length === 1 ? "" : "s"
-                                      }`
-                                    : "No overlap"}
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })
-                  ) : (
-                    <TableRow>
-                      <TableCell colSpan={7} className="h-64 text-center">
-                        <div className="flex flex-col items-center gap-3">
-                          <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                            <ScaleIcon className="size-5" aria-hidden="true" />
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <p className="text-sm font-medium">
-                              No rules match
-                            </p>
-                            <p className="text-sm text-muted-foreground">
-                              Try a different search term, lecturer, scope,
-                              calculation or status.
-                            </p>
-                          </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={clearFilters}
-                            disabled={!hasActiveFilters}
-                          >
-                            Clear filters
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:px-6">
-                <p className="text-sm text-muted-foreground" aria-live="polite">
-                  {filteredRules.length > 0 ? (
-                    <>
-                      Showing{" "}
-                      <span className="tabular-nums">
-                        {startIndex + 1}–
-                        {Math.min(startIndex + PAGE_SIZE, filteredRules.length)}
-                      </span>{" "}
-                      of{" "}
-                      <span className="tabular-nums">
-                        {filteredRules.length}
-                      </span>{" "}
-                      rules
-                    </>
-                  ) : (
-                    "No rules to show"
-                  )}
-                </p>
-
-                <Pagination className="mx-0 w-auto justify-start sm:justify-end">
-                  <PaginationContent>
-                    <PaginationItem>
+                  return (
+                    <PaginationItem key={pageNumber}>
                       <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setPage(Math.max(1, currentPage - 1))}
-                        disabled={currentPage === 1}
-                        aria-label="Go to previous page"
+                        variant={isActive ? "outline" : "ghost"}
+                        size="icon-sm"
+                        onClick={() => setPage(pageNumber - 1)}
+                        disabled={busy}
+                        aria-current={isActive ? "page" : undefined}
+                        aria-label={`Go to page ${pageNumber}`}
+                        className="tabular-nums"
                       >
-                        <ChevronLeftIcon aria-hidden="true" />
-                        Previous
+                        {pageNumber}
                       </Button>
                     </PaginationItem>
+                  )
+                })}
 
-                    {showLeftEllipsis ? (
-                      <PaginationItem>
-                        <PaginationEllipsis />
-                      </PaginationItem>
-                    ) : null}
+                {showRightEllipsis ? (
+                  <PaginationItem>
+                    <PaginationEllipsis />
+                  </PaginationItem>
+                ) : null}
 
-                    {pages.map((pageNumber) => {
-                      const isActive = pageNumber === currentPage
+                <PaginationItem>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setPage(currentPage)}
+                    disabled={currentPage === totalPages || busy}
+                    aria-label="Go to next page"
+                  >
+                    Next
+                    <ChevronRightIcon aria-hidden="true" />
+                  </Button>
+                </PaginationItem>
+              </PaginationContent>
+            </Pagination>
+          </div>
+        </Card>
 
-                      return (
-                        <PaginationItem key={pageNumber}>
-                          <Button
-                            variant={isActive ? "outline" : "ghost"}
-                            size="icon-sm"
-                            onClick={() => setPage(pageNumber)}
-                            aria-current={isActive ? "page" : undefined}
-                            aria-label={`Go to page ${pageNumber}`}
-                            className="tabular-nums"
-                          >
-                            {pageNumber}
-                          </Button>
-                        </PaginationItem>
-                      )
-                    })}
-
-                    {showRightEllipsis ? (
-                      <PaginationItem>
-                        <PaginationEllipsis />
-                      </PaginationItem>
-                    ) : null}
-
-                    <PaginationItem>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          setPage(Math.min(totalPages, currentPage + 1))
-                        }
-                        disabled={currentPage === totalPages}
-                        aria-label="Go to next page"
-                      >
-                        Next
-                        <ChevronRightIcon aria-hidden="true" />
-                      </Button>
-                    </PaginationItem>
-                  </PaginationContent>
-                </Pagination>
-              </div>
-            </Card>
-
-            <div className="flex flex-col gap-3 lg:flex-row">
-              <div className="flex flex-1 items-start gap-2 rounded-lg border border-dashed px-4 py-3 text-xs text-muted-foreground">
-                <ScaleIcon
-                  className="mt-0.5 size-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>
-                  The most specific rule in effect wins: course, then subject +
-                  grade, then subject, then the lecturer default. Each commission
-                  entry snapshots its own rule and rate, so later edits never
-                  change past earnings. No commission is accrued or paid here.
-                </span>
-              </div>
-              <div className="flex items-start gap-2 rounded-lg border bg-muted/30 px-4 py-3 text-xs text-muted-foreground lg:max-w-sm">
-                <CoinsIcon
-                  className="mt-0.5 size-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>
-                  Commission basis is an organization setting:{" "}
-                  <span className="font-medium text-foreground">
-                    {commissionBasisLabels[commissionBasisMock]}
-                  </span>
-                  . {commissionBasisHints[commissionBasisMock]}
-                </span>
-              </div>
-            </div>
-          </>
-        )}
+        <div className="flex items-start gap-2 rounded-lg border border-dashed px-4 py-3 text-xs text-muted-foreground">
+          <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            A rate is never edited: end the rule from the day the new rate
+            should start, then add the new one, so earnings already calculated
+            keep the rule they used. Two rules of the same lecturer and scope
+            cannot cover the same day. A lecturer with no rule active on a
+            charge&apos;s day earns the institute nothing from it. A rule&apos;s
+            standing is worked out on the organization&apos;s day; the end date
+            is the first day it no longer applies.
+          </span>
+        </div>
       </div>
 
       <CommissionRuleFormDialog
         open={formOpen}
         onOpenChange={setFormOpen}
-        rule={editingRule}
+        basedOn={basedOn}
         onSaved={(message) => setNotice(message)}
       />
 
       <CommissionRuleDetailSheet
-        rule={selectedRule}
-        open={detailOpen}
-        onOpenChange={setDetailOpen}
-        onEdit={openEdit}
+        rule={selected}
+        open={selected !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedId(null)
+        }}
+        canChange={moduleOn}
         onNotice={(message) => setNotice(message)}
+        onAddRate={(rule) => {
+          setSelectedId(null)
+          openAdd(rule)
+        }}
       />
     </main>
+  )
+}
+
+function TabButton({
+  id,
+  controls,
+  isActive,
+  icon,
+  label,
+  count,
+  onClick,
+}: {
+  id: string
+  controls: string
+  isActive: boolean
+  icon: ReactNode
+  label: string
+  count: number | null
+  onClick: () => void
+}) {
+  return (
+    <button
+      id={id}
+      type="button"
+      role="tab"
+      aria-selected={isActive}
+      aria-controls={controls}
+      tabIndex={isActive ? 0 : -1}
+      onClick={onClick}
+      className={
+        isActive
+          ? "inline-flex items-center gap-1.5 rounded-md bg-background px-3 py-1.5 text-sm font-medium text-foreground shadow-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [&>svg]:size-4"
+          : "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [&>svg]:size-4"
+      }
+    >
+      {icon}
+      {label}
+      <span className="rounded-full bg-muted px-1.5 text-xs text-muted-foreground tabular-nums">
+        {count ?? "–"}
+      </span>
+    </button>
   )
 }
 
@@ -798,21 +809,33 @@ function SummaryCard({
   value,
   label,
   hint,
+  warn,
 }: {
   icon: ReactNode
-  value: number
+  value: number | null
   label: string
   hint: string
+  warn?: boolean
 }) {
   return (
     <Card size="sm" className="gap-1.5">
       <CardHeader className="flex flex-row items-center gap-2">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-sm bg-primary/10 text-primary [&>svg]:size-4">
+        <div
+          className={
+            warn
+              ? "flex size-8 shrink-0 items-center justify-center rounded-sm bg-amber-500/15 text-amber-700 dark:text-amber-400 [&>svg]:size-4"
+              : "flex size-8 shrink-0 items-center justify-center rounded-sm bg-primary/10 text-primary [&>svg]:size-4"
+          }
+        >
           {icon}
         </div>
-        <span className="truncate text-2xl font-semibold tabular-nums">
-          {value}
-        </span>
+        {value === null ? (
+          <Skeleton className="h-7 w-10" />
+        ) : (
+          <span className="truncate text-2xl font-semibold tabular-nums">
+            {value}
+          </span>
+        )}
       </CardHeader>
       <div className="flex flex-col gap-0.5 px-4">
         <span className="text-sm font-medium">{label}</span>
@@ -822,28 +845,31 @@ function SummaryCard({
   )
 }
 
-function CommissionTableSkeleton() {
+function RuleTableSkeleton() {
   return (
     <>
       {Array.from({ length: 6 }).map((_, index) => (
         <TableRow key={index}>
           <TableCell className="py-3 pl-4 sm:pl-6">
+            <Skeleton className="h-3.5 w-32" />
+          </TableCell>
+          <TableCell>
             <div className="flex flex-col gap-1.5">
-              <Skeleton className="h-3.5 w-36" />
-              <Skeleton className="h-3 w-24" />
+              <Skeleton className="h-5 w-24 rounded-full" />
+              <Skeleton className="h-3 w-32" />
             </div>
           </TableCell>
           <TableCell>
-            <Skeleton className="h-5 w-28 rounded-full" />
+            <Skeleton className="h-5 w-32 rounded-full" />
           </TableCell>
           <TableCell>
-            <Skeleton className="h-5 w-28 rounded-full" />
+            <Skeleton className="h-3.5 w-24" />
           </TableCell>
           <TableCell>
-            <Skeleton className="h-3.5 w-20" />
-          </TableCell>
-          <TableCell>
-            <Skeleton className="h-3.5 w-32" />
+            <div className="flex flex-col gap-1.5">
+              <Skeleton className="h-3.5 w-20" />
+              <Skeleton className="h-3 w-16" />
+            </div>
           </TableCell>
           <TableCell>
             <Skeleton className="h-5 w-20 rounded-full" />

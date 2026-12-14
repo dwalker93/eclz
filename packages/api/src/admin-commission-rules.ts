@@ -1,5 +1,5 @@
 import { COMMISSION_CALC_TYPES } from "@workspace/db/schema";
-import type { CommissionRuleService } from "@workspace/domain";
+import { COMMISSION_RULE_SCOPES, COMMISSION_RULE_STATUSES, type CommissionRuleService } from "@workspace/domain";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { jsonBody } from "./http";
@@ -13,9 +13,23 @@ const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
  * never edited: end the old rule and add a new one.
  */
 export function addCommissionRuleRoutes(app: Hono<Env>, { commissionRules }: { commissionRules: CommissionRuleService }) {
+  // Registered before anything with a path parameter, so "summary" is never read as an id. Reading works with the commissions module off.
+  app.get("/commission-rules/summary", async (c) => c.json(await commissionRules.summary({ actor: c.get("principal").userId })));
   app.get("/commission-rules", async (c) => {
-    const q = z.object({ lecturerId: uuid.optional(), activeOn: day.optional() }).strict().parse(c.req.query());
-    return c.json({ rules: await commissionRules.list({ actor: c.get("principal").userId, ...q }) });
+    const { q: search, ...filters } = z
+      .object({
+        lecturerId: uuid.optional(),
+        activeOn: day.optional(),
+        q: z.string().max(100).optional(),
+        scope: z.enum(COMMISSION_RULE_SCOPES).optional(),
+        calcType: z.enum(COMMISSION_CALC_TYPES).optional(),
+        status: z.enum(COMMISSION_RULE_STATUSES).optional(),
+        limit: z.coerce.number().int().min(1).max(200).optional(),
+        offset: z.coerce.number().int().min(0).optional(),
+      })
+      .strict()
+      .parse(c.req.query());
+    return c.json(await commissionRules.list({ actor: c.get("principal").userId, search, ...filters }));
   });
   app.post("/commission-rules", async (c) => {
     const b = await jsonBody(

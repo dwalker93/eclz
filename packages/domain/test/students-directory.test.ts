@@ -224,6 +224,34 @@ describe("the summary", () => {
     eq([none.total, none.active, none.newThisMonth, none.belowGuardianAge, none.portalLinked, none.guardianRequiredBelowAge], [0, 0, 0, 0, 0, 14])
   })
 
+  test("the month the cards count is the organization's month on the organization's day, not UTC's", async () => {
+    // 20:00 UTC on 31 March is 01:30 on 1 April in Colombo
+    clock.now = new Date("2027-03-31T20:00:00Z")
+    const before = await students.summary({ scope: "all" })
+    await make("Month March", { created: "2027-03-15T05:00:00Z" })
+    await make("Month April", { created: "2027-03-31T19:00:00Z" }) // 00:30 on 1 April in Colombo
+    const after = await students.summary({ scope: "all" })
+    eq([after.total - before.total, after.newThisMonth - before.newThisMonth], [2, 1])
+    clock.now = new Date("2027-03-10T10:00:00Z")
+  })
+
+  test("the summary reads the organization once: its day and its counts share one zone snapshot", async () => {
+    let selects = 0
+    const counting = new Proxy(db, {
+      get(target, key, receiver) {
+        const value = Reflect.get(target, key, receiver)
+        if (key !== "select") return typeof value === "function" ? value.bind(target) : value
+        return (...args: unknown[]) => {
+          selects++
+          return (value as (...a: unknown[]) => unknown).apply(target, args)
+        }
+      },
+    }) as typeof db
+    await createStudentService(counting, { now: () => clock.now }).summary({ scope: "all" })
+    // the organization row, then the counts
+    eq(selects, 2)
+  })
+
   test("below the guardian age agrees with ageOn around the birthday, including 29 February", async () => {
     for (const today of ["2028-02-29", "2027-03-01", "2027-02-28", "2028-03-01", "2027-12-31"]) {
       const edge = new Date(`${today}T00:00:00Z`)

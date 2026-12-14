@@ -230,3 +230,74 @@ describe("the fee exception directory", () => {
     eq(feeExceptionStatus(e("2027-01-01", "2027-03-09"), TODAY), "ended")
   })
 })
+
+describe("the add form's picker", () => {
+  const names = (r: { students: { fullName: string }[] }) => r.students.map((s) => s.fullName)
+
+  test("finds students with an active enrolment by name or number, inside the caller's branches only", async () => {
+    eq(names(await svc.pickStudents({ scope: "all", search: "alice" })), ["Alice Perera"])
+    eq(names(await svc.pickStudents({ scope: "all", search: "FX-4" })), ["Dinesh Bandara"])
+    eq(names(await svc.pickStudents({ scope: "all", search: "  an " })), ["Chamari Fernando", "Dinesh Bandara", "Eshani Jayasinghe"])
+    // Dinesh and Eshani are in branch B only
+    eq(names(await svc.pickStudents({ scope: [bA], search: "Dinesh" })), [])
+    eq(names(await svc.pickStudents({ scope: [bB], search: "Dinesh" })), ["Dinesh Bandara"])
+    eq(names(await svc.pickStudents({ scope: [], search: "Alice" })), [])
+    const row = (await svc.pickStudents({ scope: "all", search: "alice" })).students[0]!
+    eq(Object.keys(row).sort(), ["fullName", "id", "studentNo"])
+  })
+
+  test("a search shorter than two characters finds nothing, and wildcards are plain characters", async () => {
+    eq(names(await svc.pickStudents({ scope: "all", search: "a" })), [])
+    eq(names(await svc.pickStudents({ scope: "all", search: " " })), [])
+    eq(names(await svc.pickStudents({ scope: "all", search: "%%" })), [])
+    eq(names(await svc.pickStudents({ scope: "all", search: "__" })), [])
+  })
+
+  test("a student whose only enrolment is not active is not offered, and one with several enrolments appears once", async () => {
+    const s = await id(`INSERT INTO student (student_no, full_name, date_of_birth, status) VALUES ('FX-9', 'Zed Dropped', '2012-01-01', 'active')`)
+    await q(`INSERT INTO enrollment (course_id, student_id, fee_structure_id, status) VALUES ($1, $2, $3, 'dropped')`, [c1, s, f1])
+    eq(names(await svc.pickStudents({ scope: "all", search: "Zed" })), [])
+    await q(`INSERT INTO enrollment (course_id, student_id, fee_structure_id, status) VALUES ($1, $2, $3, 'active')`, [c1, s, f1])
+    await q(`INSERT INTO enrollment (course_id, student_id, fee_structure_id, status) VALUES ($1, $2, $3, 'active')`, [c2, s, f2])
+    eq(names(await svc.pickStudents({ scope: "all", search: "Zed" })), ["Zed Dropped"])
+    // in branch A the student has the one active enrolment; the branch B one does not count there
+    eq(names(await svc.pickStudents({ scope: [bA], search: "Zed" })), ["Zed Dropped"])
+    await q(`DELETE FROM enrollment WHERE student_id = $1 AND course_id = $2`, [s, c1])
+    eq(names(await svc.pickStudents({ scope: [bA], search: "Zed" })), [])
+    const many = await svc.pickStudents({ scope: "all", search: "Zed", limit: 1 })
+    eq(many.students.length, 1)
+  })
+
+  test("the number of students is held to 20, and at least 1", async () => {
+    for (let i = 0; i < 25; i++) {
+      const s = await id(`INSERT INTO student (student_no, full_name, date_of_birth, status) VALUES ($1, $2, '2012-01-01', 'active')`, [`PK-${i}`, `Pickable ${String(i).padStart(2, "0")}`])
+      await q(`INSERT INTO enrollment (course_id, student_id, fee_structure_id, status) VALUES ($1, $2, $3, 'active')`, [c1, s, f1])
+    }
+    eq((await svc.pickStudents({ scope: "all", search: "Pickable" })).students.length, 8)
+    eq((await svc.pickStudents({ scope: "all", search: "Pickable", limit: 100 })).students.length, 20)
+    eq((await svc.pickStudents({ scope: "all", search: "Pickable", limit: 0 })).students.length, 1)
+    eq(names(await svc.pickStudents({ scope: "all", search: "Pickable", limit: 3 })), ["Pickable 00", "Pickable 01", "Pickable 02"])
+  })
+
+  test("a student's enrolments: only active ones in the caller's branches, with the fee option, the class and the branch", async () => {
+    const stu = String((await q(`SELECT id FROM student WHERE student_no = 'FX-1'`))[0]!.id)
+    const all = (await svc.pickEnrollments({ scope: "all", studentId: stu })).enrollments
+    eq(all.length, 1)
+    eq(all[0]!.id, eA)
+    eq(all[0]!.status, "active")
+    eq(all[0]!.student, { id: stu, studentNo: "FX-1", fullName: "Alice Perera" })
+    eq(all[0]!.course, { id: c1, name: "Fx Maths", branch: { id: bA, name: "Fx A" } })
+    eq(all[0]!.feeStructure, { id: f1, name: "Maths monthly" })
+    eq((await svc.pickEnrollments({ scope: [bB], studentId: stu })).enrollments, [])
+    eq((await svc.pickEnrollments({ scope: [], studentId: stu })).enrollments, [])
+    eq((await svc.pickEnrollments({ scope: [bA], studentId: stu })).enrollments.length, 1)
+    // an enrolment with no fee option has none to show; a dropped one is not listed
+    const s2 = await id(`INSERT INTO student (student_no, full_name, date_of_birth, status) VALUES ('FX-10', 'Nia NoFee', '2012-01-01', 'active')`)
+    await q(`INSERT INTO enrollment (course_id, student_id, fee_structure_id, status) VALUES ($1, $2, NULL, 'active')`, [c1, s2])
+    await q(`INSERT INTO enrollment (course_id, student_id, fee_structure_id, status) VALUES ($1, $2, $3, 'dropped')`, [c2, s2, f2])
+    const nia = (await svc.pickEnrollments({ scope: "all", studentId: s2 })).enrollments
+    eq(nia.length, 1)
+    eq(nia[0]!.feeStructure, null)
+    eq(nia[0]!.course.name, "Fx Maths")
+  })
+})

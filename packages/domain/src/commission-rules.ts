@@ -1,17 +1,47 @@
-import { and, asc, eq, inArray, isNull, gt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, gt, lte, ne, notExists, or, sql, type SQL } from "drizzle-orm";
 import { COMMISSION_CALC_TYPES, commissionEntry, commissionRule, course, courseLecturer, feeRate, feeStructure, gradeLevel, lecturer, subject } from "@workspace/db/schema";
 import { fromCents, toCents } from "@workspace/db/money";
 import { writeAudit } from "./audit";
 import { isCalendarDay } from "./dates";
 import { gateModule, requirePermission } from "./authorization";
 import { ServiceError } from "./errors";
-import { todayFor } from "./lookups";
+import { loadOrganization, todayFor } from "./lookups";
 import { type Db, type Tx } from "./types";
 
 /** The largest amount the numeric(12,2) rate column holds, in cents. */
 const MAX_RATE_CENTS = 999_999_999_999;
 const DATE_MESSAGE = "Dates look like 2027-01-31 and must be real calendar days.";
 const MONEY = /^\d+(\.\d{1,2})?$/;
+
+export const COMMISSION_RULE_STATUSES = ["active", "scheduled", "ended"] as const;
+export type CommissionRuleStatus = (typeof COMMISSION_RULE_STATUSES)[number];
+/** The four scopes a rule can have (H4), most specific first. */
+export const COMMISSION_RULE_SCOPES = ["course", "subject_grade", "subject", "default"] as const;
+export type CommissionRuleScopeKind = (typeof COMMISSION_RULE_SCOPES)[number];
+
+/**
+ * Where a rule stands on a day (the organization's): `scheduled` before it starts, `ended` once its exclusive end day has come, else `active`.
+ * The directory's filter and the cards use the same rule in SQL (`statusSql`), so a row, a filter and a card never disagree.
+ */
+export function commissionRuleStatus(r: { effectiveFrom: string; effectiveTo: string | null }, today: string): CommissionRuleStatus {
+  if (r.effectiveFrom > today) return "scheduled";
+  if (r.effectiveTo !== null && r.effectiveTo <= today) return "ended";
+  return "active";
+}
+
+const statusSql = (today: string): SQL<CommissionRuleStatus> =>
+  sql<CommissionRuleStatus>`CASE WHEN ${commissionRule.effectiveFrom} > ${today}::date THEN 'scheduled' WHEN ${commissionRule.effectiveTo} IS NOT NULL AND ${commissionRule.effectiveTo} <= ${today}::date THEN 'ended' ELSE 'active' END`;
+
+const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+const scopeSql = (kind: CommissionRuleScopeKind): SQL =>
+  kind === "course"
+    ? sql`${commissionRule.courseId} IS NOT NULL`
+    : kind === "subject_grade"
+      ? sql`${commissionRule.courseId} IS NULL AND ${commissionRule.subjectId} IS NOT NULL AND ${commissionRule.gradeLevelId} IS NOT NULL`
+      : kind === "subject"
+        ? sql`${commissionRule.courseId} IS NULL AND ${commissionRule.subjectId} IS NOT NULL AND ${commissionRule.gradeLevelId} IS NULL`
+        : sql`${commissionRule.courseId} IS NULL AND ${commissionRule.subjectId} IS NULL`;
 
 export type CommissionRuleScope = { courseId: string } | { subjectId: string; gradeLevelId?: string } | Record<string, never>;
 
@@ -29,7 +59,7 @@ function isExclusionViolation(err: unknown): boolean {
  * What the institute keeps from each lecturer (H1, H4). Rules are institute-wide, so every change needs `commissions.manage` as an all-branches
  * role. A rule has one of four scopes (course; subject and grade; subject; the lecturer's default), and rules of the same scope never overlap in
  * dates. A rate is never edited: end the old rule and add a new one, so past earnings keep the rule they were calculated with (H6).
- * Rules can be prepared while the commissions module is off; only accrual and payouts need it (H9).
+ * Changing rules needs the commissions module to be on (K); reading them does not, so rules that exist stay visible while it is off.
  */
 function buildCommissionRuleService(db: Db, opts: { now?: () => Date } = {}) {
   const now = () => (opts.now ?? (() => new Date()))();
@@ -150,26 +180,117 @@ function buildCommissionRuleService(db: Db, opts: { now?: () => Date } = {}) {
       }
     },
 
-    /** Rules, newest first. `activeOn` keeps only those that apply on that day. */
-    async list(input: { actor: string; lecturerId?: string; activeOn?: string }) {
+    /**
+     * Rules, newest start first: one page and how many match in all, each with the names of its lecturer, course, subject and grade and where it stands on the
+     * organization's day. Filters: `lecturerId`, `activeOn` (rules that apply on that day), `search` (lecturer name, wildcards taken literally), `scope`,
+     * `calcType` and `status`. Reading does not need the module to be on: rules that exist stay visible while it is off (only create, end and remove need it).
+     */
+    async list(input: {
+      actor: string;
+      lecturerId?: string;
+      activeOn?: string;
+      search?: string;
+      scope?: CommissionRuleScopeKind;
+      calcType?: (typeof COMMISSION_CALC_TYPES)[number];
+      status?: CommissionRuleStatus;
+      limit?: number;
+      offset?: number;
+    }) {
       await requirePermission(db, input.actor, "commissions.manage", { branchId: null });
       if (input.activeOn && !isCalendarDay(input.activeOn)) throw new ServiceError("invalid_input", DATE_MESSAGE);
-      return db
-        .select()
+      const today = await todayFor(db, now());
+      const status = statusSql(today);
+      const term = input.search?.trim();
+      const where = and(
+        input.lecturerId ? eq(commissionRule.lecturerId, input.lecturerId) : undefined,
+        input.activeOn ? and(lte(commissionRule.effectiveFrom, input.activeOn), or(isNull(commissionRule.effectiveTo), gt(commissionRule.effectiveTo, input.activeOn))) : undefined,
+        term ? sql`${lecturer.fullName} ILIKE ${`%${likeEscape(term)}%`}` : undefined,
+        input.scope ? scopeSql(input.scope) : undefined,
+        input.calcType ? eq(commissionRule.calcType, input.calcType) : undefined,
+        input.status ? sql`${status} = ${input.status}` : undefined,
+      );
+      const [counted] = await db
+        .select({ n: sql<number>`count(*)::int` })
         .from(commissionRule)
+        .innerJoin(lecturer, eq(lecturer.id, commissionRule.lecturerId))
+        .where(where);
+      const rules = await db
+        .select({
+          id: commissionRule.id,
+          lecturerId: commissionRule.lecturerId,
+          lecturerName: lecturer.fullName,
+          courseId: commissionRule.courseId,
+          courseName: course.name,
+          subjectId: commissionRule.subjectId,
+          subjectName: subject.name,
+          gradeLevelId: commissionRule.gradeLevelId,
+          gradeLevelName: gradeLevel.name,
+          calcType: commissionRule.calcType,
+          commissionRate: commissionRule.commissionRate,
+          effectiveFrom: commissionRule.effectiveFrom,
+          effectiveTo: commissionRule.effectiveTo,
+          createdAt: commissionRule.createdAt,
+          status,
+        })
+        .from(commissionRule)
+        .innerJoin(lecturer, eq(lecturer.id, commissionRule.lecturerId))
+        .leftJoin(course, eq(course.id, commissionRule.courseId))
+        .leftJoin(subject, eq(subject.id, commissionRule.subjectId))
+        .leftJoin(gradeLevel, eq(gradeLevel.id, commissionRule.gradeLevelId))
+        .where(where)
+        .orderBy(desc(commissionRule.effectiveFrom), desc(commissionRule.createdAt), asc(commissionRule.id))
+        .limit(Math.min(Math.max(input.limit ?? 50, 1), 200))
+        .offset(Math.max(input.offset ?? 0, 0));
+      return { rules, total: counted!.n };
+    },
+
+    /**
+     * The directory's cards, not narrowed by any filter: rules in all, by standing on the organization's day, and by calculation type (every standing).
+     * `lecturersWithoutRule` counts lecturers on a course that is not archived who have no rule active today, in any scope: they accrue nothing (H4).
+     * `enabled` says whether the commissions module is on, so the screen can disable the changes while old rules stay visible.
+     */
+    async summary(input: { actor: string }) {
+      await requirePermission(db, input.actor, "commissions.manage", { branchId: null });
+      const org = await loadOrganization(db);
+      const enabled = (org.enabledModules as Record<string, boolean> | null)?.commissions === true;
+      const today = await todayFor(db, now());
+      const status = statusSql(today);
+      const [r] = await db
+        .select({
+          total: sql<number>`count(*)::int`,
+          active: sql<number>`(count(*) FILTER (WHERE ${status} = 'active'))::int`,
+          scheduled: sql<number>`(count(*) FILTER (WHERE ${status} = 'scheduled'))::int`,
+          ended: sql<number>`(count(*) FILTER (WHERE ${status} = 'ended'))::int`,
+          percent: sql<number>`(count(*) FILTER (WHERE ${commissionRule.calcType} = 'percent'))::int`,
+          fixed: sql<number>`(count(*) FILTER (WHERE ${commissionRule.calcType} = 'fixed_per_student_month'))::int`,
+        })
+        .from(commissionRule);
+      const [uncovered] = await db
+        .select({ n: sql<number>`count(DISTINCT ${courseLecturer.lecturerId})::int` })
+        .from(courseLecturer)
+        .innerJoin(course, eq(course.id, courseLecturer.courseId))
         .where(
           and(
-            input.lecturerId ? eq(commissionRule.lecturerId, input.lecturerId) : undefined,
-            input.activeOn ? and(lte(commissionRule.effectiveFrom, input.activeOn), or(isNull(commissionRule.effectiveTo), gt(commissionRule.effectiveTo, input.activeOn))) : undefined,
+            ne(course.status, "archived"),
+            notExists(
+              db
+                .select({ one: sql`1` })
+                .from(commissionRule)
+                .where(and(eq(commissionRule.lecturerId, courseLecturer.lecturerId), sql`${status} = 'active'`)),
+            ),
           ),
-        )
-        .orderBy(asc(commissionRule.lecturerId), sql`${commissionRule.effectiveFrom} desc`, asc(commissionRule.id));
+        );
+      return { ...r!, lecturersWithoutRule: uncovered!.n, enabled };
     },
   };
 }
 
-/** K: commission rules belong to the commissions module: create, list, end and remove all answer `module_disabled` while it is off. */
+/**
+ * K: writing commission rules needs the commissions module: create, end and remove answer `module_disabled` while it is off. Reading (list and the cards) does
+ * not, so rules that exist stay visible with the module off, as fee exceptions do (D22).
+ */
 export function createCommissionRuleService(db: Db, opts: { now?: () => Date } = {}) {
-  return gateModule(db, "commissions", buildCommissionRuleService(db, opts));
+  const { list, summary, ...writes } = buildCommissionRuleService(db, opts);
+  return { ...gateModule(db, "commissions", writes), list, summary };
 }
 export type CommissionRuleService = ReturnType<typeof buildCommissionRuleService>;

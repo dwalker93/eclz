@@ -82,7 +82,6 @@ import {
   shownRange,
   statusOptions,
   summaryCards,
-  type FilterOption,
   type SummaryCard as SummaryCardData,
 } from "@/hooks/students/student-directory"
 import { useStudentSummary } from "@/hooks/students/use-student-summary"
@@ -90,6 +89,7 @@ import { useStudents } from "@/hooks/students/use-students"
 import { usePagination } from "@/hooks/use-pagination"
 import { ApiError } from "@/lib/api-client"
 import { formatDisplayDate, getInitials } from "@/lib/students-data"
+import { FilterOption } from "../blocks/filter-select"
 
 const cardIcons: Record<SummaryCardData["key"], ReactNode> = {
   active: <GraduationCapIcon aria-hidden="true" />,
@@ -481,7 +481,7 @@ export function StudentDirectory() {
                       </TableCell>
 
                       <TableCell>
-                        <div className="flex max-w-[220px] flex-col">
+                        <div className="flex max-w-55 flex-col">
                           <span>
                             {student.contactPhone ?? "No phone recorded"}
                           </span>

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
-import type { EnrollmentRow } from "@/hooks/enrollments/types"
+
+import type { FeeExceptionPickerEnrollment } from "./types"
 import type { FeeStructureRow } from "@/hooks/fee-structures/types"
 import {
   alternateOptions,
@@ -8,6 +9,9 @@ import {
   eligibleEnrollments,
   emptyForm,
   enrollmentLabel,
+  hasEndDay,
+  REASON_MAX,
+  REASON_MIN,
   noAlternateReason,
   toCreateInput,
   validateEndDay,
@@ -17,16 +21,15 @@ import {
 
 const TODAY = "2027-03-10"
 
-const enrol = (over: Partial<EnrollmentRow> = {}): EnrollmentRow =>
+const enrol = (over: Partial<FeeExceptionPickerEnrollment> = {}): FeeExceptionPickerEnrollment =>
   ({
     id: "e1",
     student: { id: "s1", studentNo: "S-1", fullName: "Alice" },
-    course: { id: "c1", name: "Maths", kind: "class", status: "active", branch: { id: "b1", name: "Main" } },
-    intake: null,
-    feeStructure: { id: "f1", name: "Monthly", billingType: "recurring" },
+    course: { id: "c1", name: "Maths", branch: { id: "b1", name: "Main" } },
+    feeStructure: { id: "f1", name: "Monthly" },
     status: "active",
     ...over,
-  }) as EnrollmentRow
+  }) as FeeExceptionPickerEnrollment
 
 const fee = (id: string, over: Partial<FeeStructureRow> = {}): FeeStructureRow =>
   ({
@@ -79,7 +82,7 @@ describe("which enrolments and alternate options are offered", () => {
   test("nothing to replace: no fee option, an unknown one, or a package", () => {
     const structures = [fee("f1"), fee("f2")]
     expect(alternateOptions(structures, enrol({ feeStructure: null }))).toEqual([])
-    expect(alternateOptions(structures, enrol({ feeStructure: { id: "gone", name: "x", billingType: "recurring" } }))).toEqual([])
+    expect(alternateOptions(structures, enrol({ feeStructure: { id: "gone", name: "x" } }))).toEqual([])
     expect(alternateOptions([fee("f1", { billingType: "one_time_package", frequency: null }), fee("f2")], enrol())).toEqual([])
     expect(alternateOptions(undefined, enrol())).toEqual([])
   })
@@ -127,6 +130,15 @@ describe("what the form checks before sending", () => {
   test("a reason is required, and spaces alone are not one", () => {
     expect(validateForm({ ...good, reason: "   " }).reason).toBeDefined()
   })
+  test("a reason is 3 to 500 characters after trimming, as the server reads it", () => {
+    expect([REASON_MIN, REASON_MAX]).toEqual([3, 500])
+    expect(validateForm({ ...good, reason: "" }).reason).toBe("A reason is required.")
+    expect(validateForm({ ...good, reason: "ab" }).reason).toContain("at least 3")
+    expect(validateForm({ ...good, reason: "  ab  " }).reason).toContain("at least 3")
+    expect(validateForm({ ...good, reason: "abc" }).reason).toBeUndefined()
+    expect(validateForm({ ...good, reason: `  ${"x".repeat(500)}  ` }).reason).toBeUndefined()
+    expect(validateForm({ ...good, reason: "x".repeat(501) }).reason).toContain("500 characters or fewer")
+  })
 })
 
 describe("the request", () => {
@@ -156,6 +168,13 @@ describe("the request", () => {
 })
 
 describe("ending an exception", () => {
+  test("an exception that lasts a single day has no day to end on; an open-ended or longer one has", () => {
+    expect(hasEndDay({ effectiveFrom: "2027-03-01", effectiveTo: null })).toBe(true)
+    expect(hasEndDay({ effectiveFrom: "2027-03-01", effectiveTo: "2027-03-03" })).toBe(true)
+    expect(hasEndDay({ effectiveFrom: "2027-03-01", effectiveTo: "2027-03-02" })).toBe(false)
+    expect(hasEndDay({ effectiveFrom: "2027-02-28", effectiveTo: "2027-03-01" })).toBe(false)
+    expect(hasEndDay({ effectiveFrom: "2027-02-28", effectiveTo: "2027-03-02" })).toBe(true)
+  })
   test("it is offered today, or for one not started yet the day after it starts", () => {
     expect(defaultEndDay({ effectiveFrom: "2027-03-01" }, TODAY)).toBe("2027-03-10")
     expect(defaultEndDay({ effectiveFrom: TODAY }, TODAY)).toBe("2027-03-11")

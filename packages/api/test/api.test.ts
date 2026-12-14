@@ -2566,6 +2566,70 @@ describe("fee exceptions, promotion and payouts", () => {
     await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
   })
 
+  test("the add form's picker needs only fees.override: students and enrolments of the caller's branches, active ones, nothing else", async () => {
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Picker Subject')`)
+    const mk = async (branchId: string, no: string, name: string, status = "active") => {
+      const courseId = await id(
+        `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,$3,'program','self_paced',false)`,
+        [subj, branchId, `Picker ${no}`]
+      )
+      const fee = await id(
+        `INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type) VALUES ($1,$2,'Pkg',true,'one_time_package')`,
+        [branchId, courseId]
+      )
+      const sid = await id(
+        `INSERT INTO student (student_no, full_name, date_of_birth, status) VALUES ($1,$2,'2012-01-01','active')`,
+        [no, name]
+      )
+      const enrol = await id(
+        `INSERT INTO enrollment (course_id, student_id, fee_structure_id, status) VALUES ($1,$2,$3,$4)`,
+        [courseId, sid, fee, status]
+      )
+      return { sid, enrol }
+    }
+    const here = await mk(b1, "PK-HERE", "Pickerson Here")
+    const there = await mk(b2, "PK-THERE", "Pickerson There")
+    const gone = await mk(b1, "PK-GONE", "Pickerson Gone", "dropped")
+    const feeOnly = await withRole("picker_fee_only", ["fees.override"], b1)
+    const feeAll = await withRole("picker_fee_all", ["fees.override"], null)
+    const readOnly = await withRole("picker_read_only", ["students.read"], b1)
+
+    // Without fees.override (even with students.read): refused. Not signed in: 401.
+    eq((await get("/admin/fee-exceptions/students?q=Pickerson", readOnly)).status, 403)
+    eq((await get(`/admin/fee-exceptions/enrollments?studentId=${here.sid}`, readOnly)).status, 403)
+    eq((await get("/admin/fee-exceptions/students?q=Pickerson")).status, 401)
+    eq((await get(`/admin/fee-exceptions/enrollments?studentId=${here.sid}`)).status, 401)
+
+    // fees.override alone is enough, and only this branch's active enrolments are found.
+    const mine = await get("/admin/fee-exceptions/students?q=Pickerson", feeOnly)
+    eq(mine.status, 200)
+    eq(mine.json.students.map((s: { id: string }) => s.id), [here.sid])
+    const theirs = await get(`/admin/fee-exceptions/enrollments?studentId=${here.sid}`, feeOnly)
+    eq([theirs.status, theirs.json.enrollments.map((e: { id: string }) => e.id)], [200, [here.enrol]])
+    eq((await get(`/admin/fee-exceptions/enrollments?studentId=${there.sid}`, feeOnly)).json.enrollments, [])
+    eq((await get(`/admin/fee-exceptions/enrollments?studentId=${gone.sid}`, feeOnly)).json.enrollments, [])
+
+    // An all-branches role finds both.
+    const both = await get("/admin/fee-exceptions/students?q=Pickerson", feeAll)
+    eq(both.json.students.map((s: { id: string }) => s.id).sort(), [here.sid, there.sid].sort())
+    eq((await get("/admin/fee-exceptions/students?q=Pickerson&limit=1", feeAll)).json.students.length, 1)
+
+    // A short search finds nothing; malformed requests are 400, not 500.
+    eq((await get("/admin/fee-exceptions/students?q=P", feeAll)).json.students, [])
+    eq((await get("/admin/fee-exceptions/students?q=Pickerson&limit=0", feeAll)).status, 400)
+    eq((await get("/admin/fee-exceptions/students?q=Pickerson&limit=21", feeAll)).status, 400)
+    eq((await get(`/admin/fee-exceptions/students?q=${"x".repeat(101)}`, feeAll)).status, 400)
+    eq((await get("/admin/fee-exceptions/students?q=Pickerson&x=1", feeAll)).status, 400)
+    eq((await get("/admin/fee-exceptions/enrollments?studentId=nope", feeAll)).status, 400)
+    eq((await get("/admin/fee-exceptions/enrollments", feeAll)).status, 400)
+
+    // Reading works with the module off, as the directory does.
+    await q(`UPDATE organization SET enabled_modules = '{"parent_portal": true}'::jsonb`)
+    eq((await get("/admin/fee-exceptions/students?q=Pickerson", feeAll)).status, 200)
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+  })
+
   test("payouts: preview and carry-forward over HTTP; a lecturer sees only their own approved statements", async () => {
     await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
     const lu1 = await newUser()
@@ -6211,7 +6275,7 @@ describe("guardians and commission rules", () => {
       200
     )
 
-    // K: with the commissions switch off every rule route answers module_disabled and nothing is written
+    // K: with the commissions switch off the writing routes answer module_disabled and nothing is written; reading stays open
     const count0 = (
       await q(`SELECT count(*)::int AS c FROM commission_rule`)
     )[0]!.c
@@ -6225,7 +6289,6 @@ describe("guardians and commission rules", () => {
           { ...body, effectiveFrom: "2040-01-01" },
           rootC
         ),
-        await get("/admin/commission-rules", rootC),
         await post(
           `/admin/commission-rules/${rid}/end`,
           { effectiveTo: "2027-12-01" },
@@ -6241,6 +6304,10 @@ describe("guardians and commission rules", () => {
         (await q(`SELECT count(*)::int AS c FROM commission_rule`))[0]!.c,
         count0
       )
+      const read = await get("/admin/commission-rules", rootC)
+      eq([read.status, Array.isArray(read.json.rules)], [200, true])
+      const cards = await get("/admin/commission-rules/summary", rootC)
+      eq([cards.status, cards.json.enabled], [200, false])
     } finally {
       await q(
         `UPDATE organization SET enabled_modules = enabled_modules || '{"commissions": true}'::jsonb`
@@ -6254,6 +6321,70 @@ describe("guardians and commission rules", () => {
       ).status,
       404
     )
+  })
+
+  test("commission rule directory: names, standing, filters, paging, cards and who may read", async () => {
+    await q(
+      `INSERT INTO role (name, description) VALUES ('rules_b2', 'custom') ON CONFLICT DO NOTHING`
+    )
+    await q(
+      `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'rules_b2' AND p.code = 'commissions.manage' ON CONFLICT DO NOTHING`
+    )
+    const bu = await newUser()
+    await acl.assignRole({ userId: bu, roleName: "rules_b2", branchId: b1, actor: root })
+    const branchOnly = await staffCookie(bu)
+    const rootC = await staffCookie(root)
+    const nobody = await staffCookie(await newUser())
+    const lec = await id(`INSERT INTO lecturer (full_name) VALUES ('Directory Teacher')`)
+    const sub = await id(`INSERT INTO subject (name) VALUES ('Directory Subject')`)
+    const mk = (extra: Record<string, unknown>) =>
+      post("/admin/commission-rules", { lecturerId: lec, calcType: "percent", rate: "10", ...extra }, rootC)
+    const open = await mk({ effectiveFrom: "2020-01-01" })
+    const bySubject = await mk({ scope: { subjectId: sub }, calcType: "fixed_per_student_month", rate: "300", effectiveFrom: "2020-01-01", effectiveTo: "2020-06-01" })
+    const later = await mk({ scope: { subjectId: sub }, effectiveFrom: "2060-01-01" })
+    eq([open.status, bySubject.status, later.status], [201, 201, 201])
+
+    // who may read
+    eq((await get("/admin/commission-rules", nobody)).status, 403)
+    eq((await get("/admin/commission-rules", branchOnly)).status, 403)
+    eq((await get("/admin/commission-rules/summary", nobody)).status, 403)
+    eq((await get("/admin/commission-rules/summary", branchOnly)).status, 403)
+    eq((await get("/admin/commission-rules", "sms_session=bogus")).status, 401)
+    eq((await get("/admin/commission-rules/summary", "sms_session=bogus")).status, 401)
+
+    // contents, standing and the total
+    const all = await get(`/admin/commission-rules?lecturerId=${lec}`, rootC)
+    eq([all.status, all.json.total, all.json.rules.length], [200, 3, 3])
+    const byId = new Map((all.json.rules as { id: string }[]).map((r) => [r.id, r as Record<string, unknown>]))
+    const s = byId.get(bySubject.json.rule.id)!
+    eq([s.lecturerName, s.subjectName, s.courseName, s.status, s.commissionRate], ["Directory Teacher", "Directory Subject", null, "ended", "300.00"])
+    eq(byId.get(open.json.rule.id)!.status, "active")
+    eq(byId.get(later.json.rule.id)!.status, "scheduled")
+
+    // filters and paging
+    const ids = async (qs: string) => ((await get(`/admin/commission-rules?lecturerId=${lec}&${qs}`, rootC)).json.rules as { id: string }[]).map((r) => r.id)
+    eq(await ids("status=ended"), [bySubject.json.rule.id])
+    eq(await ids("scope=default"), [open.json.rule.id])
+    eq((await ids("scope=subject")).length, 2)
+    eq(await ids("calcType=fixed_per_student_month"), [bySubject.json.rule.id])
+    eq((await get("/admin/commission-rules?q=directory%20teach", rootC)).json.total, 3)
+    eq((await get("/admin/commission-rules?q=%25", rootC)).json.total, 0)
+    const paged = await get(`/admin/commission-rules?lecturerId=${lec}&limit=1&offset=1`, rootC)
+    eq([paged.json.rules.length, paged.json.total], [1, 3])
+
+    // malformed filters
+    for (const bad of ["status=gone", "scope=everything", "calcType=flat", "limit=0", "limit=201", "offset=-1", "lecturerId=nope", "activeOn=2027-1-1", "surprise=1"])
+      eq((await get(`/admin/commission-rules?${bad}`, rootC)).status, 400, bad)
+    eq((await get("/admin/commission-rules?activeOn=2027-02-31", rootC)).json.error.code, "invalid_input")
+
+    // the cards
+    const cards = await get("/admin/commission-rules/summary", rootC)
+    eq(cards.status, 200)
+    eq(typeof cards.json.total, "number")
+    eq(cards.json.enabled, true)
+    eq(cards.json.total >= 3 && cards.json.fixed >= 1 && cards.json.scheduled >= 1, true)
+    for (const r of [open, bySubject, later])
+      await call("DELETE", `/admin/commission-rules/${r.json.rule.id}`, { cookie: rootC })
   })
 })
 
