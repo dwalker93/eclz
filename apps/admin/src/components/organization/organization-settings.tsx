@@ -47,6 +47,7 @@ import {
   timeZoneOptions,
   toForm,
   validateForm,
+  settingsView,
   type SettingsForm,
 } from "@/hooks/organization/organization-settings"
 import type { OrganizationRow } from "@/hooks/organization/types"
@@ -74,7 +75,13 @@ const MODULE_NAMES = ORGANIZATION_MODULE_GROUPS.flatMap((g) =>
 export function OrganizationSettings() {
   const query = useOrganization()
 
-  if (query.isPending) {
+  const view = settingsView({
+    isPending: query.isPending,
+    isError: query.isError,
+    hasData: query.data !== undefined,
+    status: query.error instanceof ApiError ? query.error.status : undefined,
+  })
+  if (view === "loading") {
     return (
       <PageFrame>
         <p role="status" className="text-sm text-muted-foreground">
@@ -83,7 +90,7 @@ export function OrganizationSettings() {
       </PageFrame>
     )
   }
-  if (query.isError || !query.data) {
+  if (view === "blocked" || !query.data) {
     return (
       <PageFrame>
         <div
@@ -111,6 +118,15 @@ export function OrganizationSettings() {
     <SettingsEditor
       organization={query.data}
       reload={async () => (await query.refetch()).data}
+      refreshError={
+        view === "form_with_error"
+          ? query.error instanceof ApiError
+            ? query.error.message
+            : "Could not refresh the organization settings."
+          : null
+      }
+      refreshing={query.isFetching}
+      onRetryRefresh={() => void query.refetch()}
     />
   )
 }
@@ -129,9 +145,15 @@ function PageFrame({ children }: { children: ReactNode }) {
 function SettingsEditor({
   organization,
   reload,
+  refreshError,
+  refreshing,
+  onRetryRefresh,
 }: {
   organization: OrganizationRow
   reload: () => Promise<OrganizationRow | undefined>
+  refreshError: string | null
+  refreshing: boolean
+  onRetryRefresh: () => void
 }) {
   // The settings the form started from. `expected` in the save comes from here, never from a newer load, so a save made from an old copy is refused.
   const [baseline, setBaseline] = useState(organization)
@@ -144,6 +166,8 @@ function SettingsEditor({
   const save = useUpdateOrganization()
 
   const readOnly = !organization.canUpdate
+  // While a save is on its way the fields stay as they were sent, so what the form shows after the answer is what was saved.
+  const locked = readOnly || save.isPending
   const dirty = isDirty(form, baseline, MODULE_NAMES)
   const errors = tried ? validateForm(form) : {}
   const zones = useMemo(
@@ -286,6 +310,26 @@ function SettingsEditor({
           </div>
         ) : null}
 
+        {refreshError ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
+          >
+            <span>
+              {refreshError} Your edits are still here; the settings shown may
+              be out of date.
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onRetryRefresh}
+              disabled={refreshing}
+            >
+              {refreshing ? "Retrying" : "Try again"}
+            </Button>
+          </div>
+        ) : null}
+
         {saveError ? (
           <div
             role="alert"
@@ -331,7 +375,7 @@ function SettingsEditor({
                 value={form.name}
                 onChange={(event) => field("name", event.target.value)}
                 aria-invalid={errors.name ? true : undefined}
-                disabled={readOnly}
+                disabled={locked}
               />
             </FormField>
 
@@ -362,7 +406,7 @@ function SettingsEditor({
                   onValueChange={(value) =>
                     field("timezone", value ?? baseline.timezone)
                   }
-                  disabled={readOnly}
+                  disabled={locked}
                 >
                   <SelectTrigger id="org-timezone" className="w-full">
                     <SelectValue />
@@ -448,7 +492,7 @@ function SettingsEditor({
                   aria-invalid={
                     errors.guardianRequiredBelowAge ? true : undefined
                   }
-                  disabled={readOnly}
+                  disabled={locked}
                 />
               </FormField>
 
@@ -471,7 +515,7 @@ function SettingsEditor({
                     field("overdueGraceDays", event.target.value)
                   }
                   aria-invalid={errors.overdueGraceDays ? true : undefined}
-                  disabled={readOnly}
+                  disabled={locked}
                 />
               </FormField>
 
@@ -486,7 +530,7 @@ function SettingsEditor({
                   onValueChange={(value) =>
                     field("overdueAction", value ?? baseline.overdueAction)
                   }
-                  disabled={readOnly}
+                  disabled={locked}
                 >
                   <SelectTrigger id="org-overdue-action" className="w-full">
                     <SelectValue />
@@ -515,7 +559,7 @@ function SettingsEditor({
                       value ?? baseline.discountCommissionBasis
                     )
                   }
-                  disabled={readOnly}
+                  disabled={locked}
                 >
                   <SelectTrigger id="org-commission-basis" className="w-full">
                     <SelectValue />
@@ -606,7 +650,7 @@ function SettingsEditor({
                             },
                           }))
                         }
-                        disabled={readOnly}
+                        disabled={locked}
                         aria-label={`Enable the ${module.label} module`}
                       />
                     </li>

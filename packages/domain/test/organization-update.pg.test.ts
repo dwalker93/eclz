@@ -6,6 +6,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { sql } from "drizzle-orm"
 import { createOrganizationService } from "../src"
+import { todayForBilling } from "../src/lookups"
 import { createPgScenario, pgUrl } from "./pg-fixture"
 
 type Scenario = Awaited<ReturnType<typeof createPgScenario>>
@@ -54,6 +55,96 @@ describe.skipIf(!pgUrl)("organization settings, concurrent saves (real PostgreSQ
       // A failed assertion must not leave the held transaction open or the save waiting on it.
       release()
       await Promise.allSettled([other, mine])
+    }
+  })
+
+  test("a transaction about to write an invoice waits for a zone save in progress and then reads the zone that save left", async () => {
+    await s.q(`UPDATE organization SET timezone = 'Asia/Colombo'`)
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    let locked!: () => void
+    const held = new Promise<void>((r) => (locked = r))
+    const saving = s.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM organization FOR UPDATE`)
+      await tx.execute(sql`UPDATE organization SET timezone = 'UTC'`)
+      locked()
+      await gate
+    })
+    let settled = false
+    let day: Promise<string> | undefined
+    try {
+      await Promise.race([held, saving])
+      // 20:00 UTC on 10 March: the 10th in UTC, the 11th in Colombo
+      day = s.db
+        .transaction((tx) => todayForBilling(tx, new Date("2027-03-10T20:00:00Z")))
+        .finally(() => (settled = true))
+      await new Promise((r) => setTimeout(r, 400))
+      expect(settled).toBe(false)
+      release()
+      await saving
+      expect(await day).toBe("2027-03-10")
+    } finally {
+      release()
+      await Promise.allSettled([saving, day])
+    }
+  })
+
+  test("a zone save waits for a transaction that has read the zone to write an invoice, and is then decided by what that left", async () => {
+    await s.q(`UPDATE organization SET timezone = 'Asia/Colombo'`)
+    const svc = createOrganizationService(s.db)
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    let locked!: () => void
+    const held = new Promise<void>((r) => (locked = r))
+    const billing = s.db.transaction(async (tx) => {
+      expect(await todayForBilling(tx, new Date("2027-03-10T20:00:00Z"))).toBe("2027-03-11")
+      locked()
+      await gate
+    })
+    let settled = false
+    let mine: Promise<string> | undefined
+    try {
+      await Promise.race([held, billing])
+      mine = svc
+        .update({ actor: s.root, changes: { timezone: "UTC" }, expected: { timezone: "Asia/Colombo" } })
+        .then(
+          () => "saved",
+          (e) => (e as { code?: string }).code ?? "error"
+        )
+        .finally(() => (settled = true))
+      await new Promise((r) => setTimeout(r, 400))
+      expect(settled).toBe(false)
+      release()
+      await billing
+      // nothing was billed in that transaction, so the save goes through once it is done
+      expect(await mine).toBe("saved")
+    } finally {
+      release()
+      await Promise.allSettled([billing, mine])
+    }
+  })
+
+  test("two transactions writing invoices at once do not wait for each other: the zone lock is shared", async () => {
+    await s.q(`UPDATE organization SET timezone = 'Asia/Colombo'`)
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    let locked!: () => void
+    const held = new Promise<void>((r) => (locked = r))
+    const first = s.db.transaction(async (tx) => {
+      await todayForBilling(tx, new Date("2027-03-10T20:00:00Z"))
+      locked()
+      await gate
+    })
+    try {
+      await Promise.race([held, first])
+      const second = await Promise.race([
+        s.db.transaction((tx) => todayForBilling(tx, new Date("2027-03-10T20:00:00Z"))),
+        new Promise<string>((r) => setTimeout(() => r("waited"), 1500)),
+      ])
+      expect(second).toBe("2027-03-11")
+    } finally {
+      release()
+      await Promise.allSettled([first])
     }
   })
 })

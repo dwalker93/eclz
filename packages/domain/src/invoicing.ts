@@ -16,13 +16,14 @@ import { writeAudit, isConstraintError } from "./audit"
 import {
   addDays,
   discountCents,
+  localDate,
   monthlyPeriods,
   respreadInstallments,
   type Period,
   type ScheduledInstallment,
 } from "./dates"
 import { refreshInvoiceCaches } from "./invoices"
-import { gradeOn, loadOrganization, rateFor, todayFor } from "./lookups"
+import { gradeOn, loadOrganization, lockedTimezone, rateFor, todayFor, todayForBilling } from "./lookups"
 import { fromCents, toCents } from "@workspace/db/money"
 import { ServiceError } from "./errors"
 import { type Db, type Tx } from "./types"
@@ -200,6 +201,13 @@ type DraftGroup = {
   periodStarts: string[]
 }
 
+/** The organization's time zone changed between planning recurring invoices and writing them; the plan is made again. */
+class ZoneMoved extends Error {
+  constructor() {
+    super("The organization's time zone changed while the invoices were being planned.")
+  }
+}
+
 export function createInvoicingService(
   db: Db,
   opts: {
@@ -229,13 +237,15 @@ export function createInvoicingService(
     return rows[0] ?? null
   }
 
-  return {
+  const service = {
     /**
      * D7, D6, D17 to D20, D24: creates the recurring fee invoices that are due. Idempotent: periods that already have an active
      * recurring item are skipped, so it is safe to run daily or twice. One invoice per student, branch and due date.
      */
     async generateRecurringInvoices(
-      g: GenerateOptions = {}
+      g: GenerateOptions = {},
+      /** Internal: how many times the plan was made again because the time zone changed under it. */
+      replans = 0
     ): Promise<GenerationReport> {
       const dueAfter = g.dueAfterDays ?? 7
       const lead = g.leadDays ?? 0
@@ -243,8 +253,10 @@ export function createInvoicingService(
       const failures: GenerationReport["failures"] = []
       let alreadyInvoiced = 0
 
-      const { today, groups } = await db.transaction(async (tx) => {
-        const today = await todayFor(tx, now())
+      const { today, zone, groups } = await db.transaction(async (tx) => {
+        const org = await loadOrganization(tx)
+        const zone = org.timezone
+        const today = localDate(now(), zone)
         const upTo = addDays(today, lead)
         // Active enrolments, and completed ones only when the completion was a promotion (the old class is billed up to its access end). Dropped, transferred and
         // course-ended enrolments are never billed here, whatever their access end says.
@@ -256,7 +268,7 @@ export function createInvoicingService(
         if (g.branchId) conds.push(eq(course.branchId, g.branchId))
         if (g.enrollmentIds) {
           if (g.enrollmentIds.length === 0)
-            return { today, groups: new Map<string, DraftGroup>() }
+            return { today, zone, groups: new Map<string, DraftGroup>() }
           conds.push(inArray(enrollment.id, g.enrollmentIds))
         }
         const rows = await tx
@@ -417,7 +429,7 @@ export function createInvoicingService(
             groups.set(key, grp)
           }
         }
-        return { today, groups }
+        return { today, zone, groups }
       })
 
       await opts.afterPlan?.()
@@ -429,6 +441,9 @@ export function createInvoicingService(
         for (let attempt = 0; ; attempt++) {
           try {
             const done = await db.transaction(async (tx) => {
+              // Every date in the plan was worked out in the time zone read above. The zone is locked now until this insert commits, and read again: if a
+              // save moved it in between, nothing has been billed yet (the save is refused once an invoice item exists), so the whole plan is made again.
+              if ((await lockedTimezone(tx)) !== zone) throw new ZoneMoved()
               // The plan was made in an earlier transaction. An enrolment may have ended since (a promotion confirmed, a drop, a new access end), so each
               // planned period is checked against the enrolment as it is now, and its rows are locked FOR SHARE so they cannot change before the insert commits.
               const ids = [
@@ -639,6 +654,10 @@ export function createInvoicingService(
             })
             break
           } catch (err) {
+            if (err instanceof ZoneMoved) {
+              if (replans >= 2) throw err
+              return service.generateRecurringInvoices(g, replans + 1)
+            }
             if (
               !isConstraintError(err, "invoice_item_recurring_uq") ||
               attempt >= 3
@@ -841,7 +860,7 @@ export function createInvoicingService(
           if (open.length === 0 && remaining > 0) {
             // Every installment is paid and the invoice grew: the new balance gets its own installment, so the schedule still adds up to the total.
             const last = installments[installments.length - 1]!
-            const today = await todayFor(tx, now())
+            const today = await todayForBilling(tx, now())
             const due = [last.dueDate, addDays(today, 7)].sort().reverse()[0]!
             await tx.insert(invoiceInstallment).values({
               invoiceId: inv.id,
@@ -971,6 +990,7 @@ export function createInvoicingService(
       })
     },
   }
+  return service
 }
 
 export type InvoicingService = ReturnType<typeof createInvoicingService>

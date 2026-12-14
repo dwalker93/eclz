@@ -68,3 +68,19 @@ export type CreateFeeExceptionInput = {
   effectiveTo?: string | null
   reason: string
 }
+
+/** One student of `GET /admin/fee-exceptions/students`: someone with an active enrolment in a branch the caller may override fees in. */
+export type FeeExceptionPickerStudent = { id: string; fullName: string; studentNo: string }
+
+/**
+ * One enrolment of `GET /admin/fee-exceptions/enrollments?studentId=`: an active enrolment in a branch the caller may override fees in, with only what the
+ * add form needs. (The general enrolment list needs a different permission, which a fees-only role does not have.)
+ */
+export type FeeExceptionPickerEnrollment = {
+  id: string
+  /** Always "active" from the server; the form still checks, as it always has. */
+  status: string
+  student: { id: string; studentNo: string; fullName: string }
+  course: { id: string; name: string; branch: { id: string; name: string } }
+  feeStructure: { id: string; name: string } | null
+}

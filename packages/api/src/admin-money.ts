@@ -42,6 +42,19 @@ export function addMoneyRoutes(app: Hono<Env>, { db, feeExceptions, promotion, p
   // Registered before anything with a path parameter, so "summary" is never read as an id.
   app.get("/fee-exceptions/summary", async (c) => c.json(await feeExceptions.summary({ scope: await exceptionScope(c.get("principal").userId) })));
 
+  // The add form's picker. Scoped to the caller's `fees.override` branches and active enrolments, so adding an exception needs nothing but that permission.
+  app.get("/fee-exceptions/students", async (c) => {
+    const scope = await exceptionScope(c.get("principal").userId);
+    const q = z.object({ q: z.string().max(100).default(""), limit: z.coerce.number().int().min(1).max(20).optional() }).strict().parse(c.req.query());
+    return c.json(await feeExceptions.pickStudents({ scope, search: q.q, limit: q.limit }));
+  });
+
+  app.get("/fee-exceptions/enrollments", async (c) => {
+    const scope = await exceptionScope(c.get("principal").userId);
+    const q = z.object({ studentId: uuid }).strict().parse(c.req.query());
+    return c.json(await feeExceptions.pickEnrollments({ scope, studentId: q.studentId }));
+  });
+
   app.get("/fee-exceptions", async (c) => {
     const scope = await exceptionScope(c.get("principal").userId);
     const q = z

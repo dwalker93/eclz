@@ -4,6 +4,7 @@ import {
   buildSave,
   enabledCount,
   isDirty,
+  settingsView,
   timeZoneOptions,
   toForm,
   validateForm,
@@ -109,5 +110,23 @@ describe("the time zones offered", () => {
     expect(values).toContain("Asia/Colombo")
     expect(values).toContain("Pacific/Pago_Pago")
     expect(timeZoneOptions("Odd/Zone")[0]!.value).toBe("Odd/Zone")
+  })
+})
+
+describe("settingsView", () => {
+  test("loading until the first answer; a first failure blocks", () => {
+    expect(settingsView({ isPending: true, isError: false, hasData: false })).toBe("loading")
+    expect(settingsView({ isPending: false, isError: true, hasData: false, status: 500 })).toBe("blocked")
+    expect(settingsView({ isPending: false, isError: true, hasData: false })).toBe("blocked")
+  })
+  test("a failed refresh with settings in hand keeps the form and shows the error beside it", () => {
+    expect(settingsView({ isPending: false, isError: false, hasData: true })).toBe("form")
+    expect(settingsView({ isPending: false, isError: true, hasData: true, status: 500 })).toBe("form_with_error")
+    expect(settingsView({ isPending: false, isError: true, hasData: true })).toBe("form_with_error")
+    expect(settingsView({ isPending: false, isError: true, hasData: true, status: 409 })).toBe("form_with_error")
+  })
+  test("a refusal blocks even with settings in hand", () => {
+    expect(settingsView({ isPending: false, isError: true, hasData: true, status: 401 })).toBe("blocked")
+    expect(settingsView({ isPending: false, isError: true, hasData: true, status: 403 })).toBe("blocked")
   })
 })

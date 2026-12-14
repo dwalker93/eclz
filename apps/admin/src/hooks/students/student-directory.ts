@@ -12,11 +12,10 @@ import {
   type GradeStage,
 } from "@/lib/students-data"
 import type { StudentListParams, StudentRow, StudentSummary } from "./types"
+import { FilterOption } from "@/components/blocks/filter-select"
 
 export const STUDENT_PAGE_SIZE = 20
 export const ALL = "all"
-
-export type FilterOption = { value: string; label: string }
 
 const applied = (v: string | undefined) => (v && v !== ALL ? v : null)
 
@@ -27,7 +26,12 @@ export function studentListQuery(p: StudentListParams): URLSearchParams {
     offset: String(Math.max(0, p.page) * STUDENT_PAGE_SIZE),
   })
   if (p.search) qs.set("q", p.search)
-  for (const key of ["status", "branchId", "gradeLevelId", "courseId"] as const) {
+  for (const key of [
+    "status",
+    "branchId",
+    "gradeLevelId",
+    "courseId",
+  ] as const) {
     const v = applied(p[key])
     if (v) qs.set(key, v)
   }
@@ -35,10 +39,15 @@ export function studentListQuery(p: StudentListParams): URLSearchParams {
 }
 
 export const hasActiveFilters = (
-  p: Pick<StudentListParams, "search" | "status" | "branchId" | "gradeLevelId" | "courseId">
+  p: Pick<
+    StudentListParams,
+    "search" | "status" | "branchId" | "gradeLevelId" | "courseId"
+  >
 ) =>
   p.search.length > 0 ||
-  [p.status, p.branchId, p.gradeLevelId, p.courseId].some((v) => applied(v) !== null)
+  [p.status, p.branchId, p.gradeLevelId, p.courseId].some(
+    (v) => applied(v) !== null
+  )
 
 export const pageCount = (total: number) =>
   Math.max(1, Math.ceil(total / STUDENT_PAGE_SIZE))
@@ -55,7 +64,10 @@ export function shownRange(page: number, shown: number, total: number) {
 }
 
 /** The day a student was registered, in the organization's zone (an instant near midnight can fall on either side of it). Null until the zone is known. */
-export function createdOn(createdAt: string, timeZone: string | null | undefined): string | null {
+export function createdOn(
+  createdAt: string,
+  timeZone: string | null | undefined
+): string | null {
   if (!timeZone || !isValidTimeZone(timeZone)) return null
   const at = new Date(createdAt)
   return Number.isNaN(at.getTime()) ? null : todayIn(timeZone, at)
@@ -91,7 +103,9 @@ export function summaryCards(s: StudentSummary | undefined): SummaryCard[] {
     {
       key: "active",
       label: "Active students",
-      hint: s ? `${s.total} student ${s.total === 1 ? "profile" : "profiles"}` : "Student profiles",
+      hint: s
+        ? `${s.total} student ${s.total === 1 ? "profile" : "profiles"}`
+        : "Student profiles",
       value: s?.active ?? null,
     },
     {
@@ -103,7 +117,10 @@ export function summaryCards(s: StudentSummary | undefined): SummaryCard[] {
     {
       key: "belowGuardianAge",
       label: limit === undefined ? "Below guardian age" : `Under ${limit}`,
-      hint: limit === undefined ? "Guardian required below the age limit" : `Guardian required below age ${limit}`,
+      hint:
+        limit === undefined
+          ? "Guardian required below the age limit"
+          : `Guardian required below age ${limit}`,
       value: s?.belowGuardianAge ?? null,
     },
     {
@@ -117,22 +134,31 @@ export function summaryCards(s: StudentSummary | undefined): SummaryCard[] {
 
 export const statusOptions: FilterOption[] = statusFilterOptions
 
-export const branchOptions = (branches: Pick<BranchRow, "id" | "name">[] | undefined): FilterOption[] => [
+export const branchOptions = (
+  branches: Pick<BranchRow, "id" | "name">[] | undefined
+): FilterOption[] => [
   { value: ALL, label: "All branches" },
   ...(branches ?? []).map((b) => ({ value: b.id, label: b.name })),
 ]
 
-export const gradeOptions = (grades: Pick<GradeLevelRow, "id" | "name">[] | undefined): FilterOption[] => [
+export const gradeOptions = (
+  grades: Pick<GradeLevelRow, "id" | "name">[] | undefined
+): FilterOption[] => [
   { value: ALL, label: "All grades" },
   { value: "none", label: "No grade" },
   ...(grades ?? []).map((g) => ({ value: g.id, label: g.name })),
 ]
 
 export const courseOptions = (
-  courses: (Pick<CourseRow, "id" | "name"> & { branch: { name: string } })[] | undefined
+  courses:
+    | (Pick<CourseRow, "id" | "name"> & { branch: { name: string } })[]
+    | undefined
 ): FilterOption[] => [
   { value: ALL, label: "All courses" },
-  ...(courses ?? []).map((c) => ({ value: c.id, label: `${c.name} · ${c.branch.name}` })),
+  ...(courses ?? []).map((c) => ({
+    value: c.id,
+    label: `${c.name} · ${c.branch.name}`,
+  })),
 ]
 
 /**

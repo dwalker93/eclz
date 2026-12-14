@@ -15,7 +15,9 @@ export function useUpdateOrganization() {
   return useMutation({
     mutationFn: (body: { changes: Record<string, unknown>; expected: Record<string, unknown> }) =>
       api<{ organization: OrganizationRow }>("/admin/organization", { method: "PATCH", body }).then((r) => r.organization),
-    onSuccess: (organization) => {
+    onSuccess: async (organization) => {
+      // A read already on its way could answer with the settings from before this save and overwrite them; stop it first.
+      await queryClient.cancelQueries({ queryKey: organizationKeys.settings() })
       queryClient.setQueryData(organizationKeys.settings(), organization)
       return queryClient.invalidateQueries({ queryKey: studentKeys.summary() })
     },

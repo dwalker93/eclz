@@ -12,6 +12,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "@workspace/ui/components/sidebar"
+import Link from "next/link"
 import { usePathname } from "next/navigation"
 
 import { sidebarNav } from "@/lib/navigation"
@@ -33,8 +34,8 @@ export function AppSidebar() {
                 {group.items.map(({ title, url, icon: Icon, badge }) => (
                   <SidebarMenuItem key={title}>
                     <SidebarMenuButton
-                      // Choosing a page closes the mobile sheet even when the provider stays mounted; on desktop this does nothing.
-                      render={<a href={url} onClick={() => setOpenMobile(false)} />}
+                      // A client-side link keeps the layout mounted, so choosing a page closes the mobile sheet by hand; on desktop this does nothing.
+                      render={<Link href={url} onClick={() => setOpenMobile(false)} />}
                       isActive={url !== "#" && pathname === url}
                     >
                       <Icon />

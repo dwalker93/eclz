@@ -13,6 +13,23 @@ export async function todayFor(tx: Tx | Db, now: Date): Promise<string> {
   return localDate(now, (await loadOrganization(tx)).timezone);
 }
 
+/**
+ * The organization's time zone, read with a SHARE lock on its row that lasts until the transaction ends. A transaction that is about to write an invoice
+ * reads its dates through this, so a time zone save (which holds the same row FOR UPDATE and refuses once an invoice item exists) and the invoice are
+ * serialized: whichever commits first decides. If the save is first, the invoice waits for it and is dated in the new zone; if the invoice is first, the
+ * save waits and is then refused as `timezone_locked`.
+ */
+export async function lockedTimezone(tx: Tx): Promise<string> {
+  const [org] = await tx.select({ timezone: organization.timezone }).from(organization).for("share");
+  if (!org) throw new Error("organization is not set up");
+  return org.timezone;
+}
+
+/** Today in the zone read by `lockedTimezone`: use it, not `todayFor`, in a transaction that goes on to write an invoice. */
+export async function todayForBilling(tx: Tx, now: Date): Promise<string> {
+  return localDate(now, await lockedTimezone(tx));
+}
+
 /** B5: the student's grade on a date, or null when they have none then. */
 export async function gradeOn(tx: Tx, studentId: string, date: string): Promise<string | null> {
   const [row] = await tx

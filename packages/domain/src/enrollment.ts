@@ -20,7 +20,7 @@ import {
   percentOf,
 } from "./dates"
 import { insertInvoice, type DraftItem } from "./invoicing"
-import { gradeOn, lockStudent, rateFor, todayFor } from "./lookups"
+import { gradeOn, lockStudent, rateFor, todayFor, todayForBilling } from "./lookups"
 import { toCents } from "@workspace/db/money"
 import { ServiceError } from "./errors"
 import { type Db, type Tx } from "./types"
@@ -276,7 +276,8 @@ export function createEnrollmentService(
       if (input.gradeOverride && !input.gradeOverride.reason.trim())
         throw new ServiceError("reason_required", "An override needs a reason.")
       return db.transaction(async (tx) => {
-        const today = await todayFor(tx, now())
+        // The zone is locked from here to the commit: this may issue the first invoice, and the zone cannot move under it.
+        const today = await todayForBilling(tx, now())
         const [c] = await tx
           .select()
           .from(course)

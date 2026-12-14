@@ -2,7 +2,7 @@ import { and, asc, count, eq, ilike, inArray, isNull, ne, or, sql, type SQL } fr
 import { branch, course, enrollment, guardian, lecturer, staffRoleAssignment, student, studentBranch, studentGuardian, studentLevel, user, gradeLevel, STUDENT_STATUSES } from "@workspace/db/schema";
 import { writeAudit } from "./audit";
 import { canonicalUuid, guardianInScope } from "./authorization";
-import { ageOn, isCalendarDay } from "./dates";
+import { ageOn, isCalendarDay, localDate } from "./dates";
 import { loadOrganization, todayFor } from "./lookups";
 import { normalizeSriLankaPhone } from "./notifications";
 import { ServiceError } from "./errors";
@@ -376,7 +376,8 @@ export function createStudentService(db: Db, opts: { now?: () => Date } = {}) {
       const zero = { total: 0, active: 0, newThisMonth: 0, belowGuardianAge: 0, portalLinked: 0, guardianRequiredBelowAge: 0 };
       const org = await loadOrganization(db);
       if (input.scope !== "all" && input.scope.length === 0) return { ...zero, guardianRequiredBelowAge: org.guardianRequiredBelowAge };
-      const today = await todayFor(db, now());
+      // The day comes from the zone already loaded, the one the counts below use, so the month boundary and the timestamps are read in one zone.
+      const today = localDate(now(), org.timezone);
       const monthStart = `${today.slice(0, 8)}01`;
       const limit = org.guardianRequiredBelowAge;
       const scopeIds = input.scope === "all" ? null : sql.join(input.scope.map((b) => sql`${b}::uuid`), sql`, `);

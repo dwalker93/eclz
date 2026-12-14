@@ -14,6 +14,8 @@ import type {
 
 export const FEE_EXCEPTION_PAGE_SIZE = 20
 export const ALL = "all"
+/** The longest search the server accepts (`q`, 100 characters); the search box stops here so no request is sent that would be refused. */
+export const FEE_EXCEPTION_SEARCH_MAX = 100
 
 export type FilterOption = { value: string; label: string }
 
@@ -60,7 +62,7 @@ export function feeExceptionListQuery(p: FeeExceptionListParams): URLSearchParam
     limit: String(FEE_EXCEPTION_PAGE_SIZE),
     offset: String(Math.max(0, p.page) * FEE_EXCEPTION_PAGE_SIZE),
   })
-  const search = p.search.trim()
+  const search = p.search.trim().slice(0, FEE_EXCEPTION_SEARCH_MAX)
   if (search) qs.set("q", search)
   for (const key of ["status", "courseId", "kind"] as const) {
     const v = applied(p[key])
