@@ -36,6 +36,42 @@ export function addAttendanceRoutes(app: Hono<Env>, { db, attendance, students }
     return courseBranch(s.courseId);
   }
 
+  /** The caller's `attendance.read` branches; none at all is a refusal, as for the payments register. */
+  async function readScope(userId: string): Promise<"all" | string[]> {
+    const scope = await branchScope(db, userId, "attendance.read");
+    if (scope !== "all" && scope.length === 0) throw new ServiceError("forbidden", "You do not have the attendance.read permission.");
+    return scope;
+  }
+
+  /** The sessions list. `tab` defaults to today; each row says whether the caller may mark it (`attendance.mark` in its branch). */
+  app.get("/attendance/sessions", async (c) => {
+    const user = c.get("principal").userId;
+    const scope = await readScope(user);
+    const q = z
+      .object({
+        tab: z.enum(["today", "upcoming", "past", "cancelled"]).default("today"),
+        q: z.string().max(100).optional(),
+        branchId: uuid.optional(),
+        courseId: uuid.optional(),
+        from: day.optional(),
+        to: day.optional(),
+        limit: z.coerce.number().int().min(1).max(100).optional(),
+        offset: z.coerce.number().int().min(0).optional(),
+      })
+      .strict()
+      .parse(c.req.query());
+    const markScope = await branchScope(db, user, "attendance.mark");
+    return c.json(await attendance.listSessions({ scope, markScope, tab: q.tab, search: q.q, branchId: q.branchId, courseId: q.courseId, from: q.from, to: q.to, limit: q.limit, offset: q.offset }));
+  });
+
+  /** What the screen's pickers offer: branches and courses of the caller's read scope, and which courses they can create a session for. */
+  app.get("/attendance/options", async (c) => {
+    const user = c.get("principal").userId;
+    const scope = await readScope(user);
+    z.object({}).strict().parse(c.req.query());
+    return c.json(await attendance.sessionOptions({ scope, markScope: await branchScope(db, user, "attendance.mark") }));
+  });
+
   app.post("/attendance/sessions", async (c) => {
     const user = c.get("principal").userId;
     const b = await jsonBody(

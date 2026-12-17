@@ -74,6 +74,7 @@ import {
   clampPage,
   hasActiveFilters,
   lecturerFilterOptions,
+  COMMISSION_RULE_SEARCH_MAX,
   nextTab,
   pageCount,
   rateText,
@@ -129,7 +130,8 @@ export function CommissionRulesDirectory() {
   const [page, setPage] = useState(0)
   const [formOpen, setFormOpen] = useState(false)
   const [basedOn, setBasedOn] = useState<CommissionRuleRow | null>(null)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  // The rule open in the sheet, held as the row itself: a refresh that is still on its way (the organization's day rolled over) must not take it away mid-edit.
+  const [selected, setSelected] = useState<CommissionRuleRow | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
   // Wait for a pause in typing before asking the server, and go back to the first page for a new search.
@@ -152,13 +154,22 @@ export function CommissionRulesDirectory() {
   const summary = useCommissionRuleSummary()
   const lecturers = useLecturers()
 
-  const rows = query.data?.rules ?? null
+  // Rows are shown (and can be acted on) only for an answer to the current question, never for the previous page kept on screen while the next loads.
+  const settled = query.data !== undefined && !query.isPlaceholderData
+  const rows = settled ? query.data!.rules : null
   const total = query.data?.total ?? 0
   const totalPages = pageCount(total)
   const currentPage = Math.min(page, totalPages - 1) + 1
   const moduleOn = summary.data?.enabled === true
   const moduleOff = summary.data?.enabled === false
-  const selected = rows?.find((r) => r.id === selectedId) ?? null
+
+  // Once an answer settles, the open rule follows it: refreshed if it is still there, forgotten if it is not (ended out of the tab, deleted), so it cannot reopen later.
+  useEffect(() => {
+    if (!settled || selected === null) return
+    const fresh = rows?.find((r) => r.id === selected.id) ?? null
+    if (fresh === null) setSelected(null)
+    else if (fresh !== selected) setSelected(fresh)
+  }, [settled, rows, selected])
 
   // A page past the end (a filter narrowed the list, or rules ended) falls back to the last one.
   useEffect(() => {
@@ -230,7 +241,7 @@ export function CommissionRulesDirectory() {
             </h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
               What the institute keeps from each lecturer&apos;s fees. The most
-              specific rule active on the day of a charge applies: course, then
+              specific rule active on the day the payment is verified applies: course, then
               subject and grade, then subject, then the lecturer&apos;s default.
             </p>
           </div>
@@ -383,6 +394,7 @@ export function CommissionRulesDirectory() {
                   type="search"
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
+                  maxLength={COMMISSION_RULE_SEARCH_MAX}
                   placeholder="Search by lecturer name"
                   aria-label="Search commission rules"
                   className="pl-8"
@@ -494,9 +506,7 @@ export function CommissionRulesDirectory() {
                 <TableHead className="h-11 pl-4 text-muted-foreground sm:pl-6">
                   Lecturer
                 </TableHead>
-                <TableHead className="text-muted-foreground">
-                  Applies to
-                </TableHead>
+                <TableHead className="text-muted-foreground">Applies to</TableHead>
                 <TableHead className="text-muted-foreground">
                   Calculation
                 </TableHead>
@@ -514,7 +524,7 @@ export function CommissionRulesDirectory() {
               aria-busy={busy}
               className={query.isPlaceholderData ? "opacity-60" : undefined}
             >
-              {query.isPending ? (
+              {query.isPending || query.isPlaceholderData ? (
                 <RuleTableSkeleton />
               ) : rows && rows.length > 0 ? (
                 rows.map((rule) => (
@@ -522,7 +532,7 @@ export function CommissionRulesDirectory() {
                     <TableCell className="py-3 pl-4 sm:pl-6">
                       <button
                         type="button"
-                        onClick={() => setSelectedId(rule.id)}
+                        onClick={() => setSelected(rule)}
                         className="flex flex-col text-left focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                       >
                         <span className="font-medium text-card-foreground hover:underline">
@@ -532,7 +542,7 @@ export function CommissionRulesDirectory() {
                     </TableCell>
 
                     <TableCell>
-                      <div className="flex max-w-65 flex-col gap-1">
+                      <div className="flex max-w-[260px] flex-col gap-1">
                         <CommissionScopeBadge
                           kind={scopeKindOf(rule)}
                           className="w-fit"
@@ -594,7 +604,7 @@ export function CommissionRulesDirectory() {
                               {rule.lecturerName}
                             </DropdownMenuLabel>
                             <DropdownMenuItem
-                              onClick={() => setSelectedId(rule.id)}
+                              onClick={() => setSelected(rule)}
                             >
                               <InfoIcon aria-hidden="true" />
                               View details
@@ -656,8 +666,12 @@ export function CommissionRulesDirectory() {
                   </span>{" "}
                   of <span className="tabular-nums">{range.total}</span> rules
                 </>
-              ) : (
+              ) : listError ? (
+                "The rules could not be loaded"
+              ) : settled ? (
                 "No rules to show"
+              ) : (
+                "Loading rules…"
               )}
             </p>
 
@@ -731,8 +745,8 @@ export function CommissionRulesDirectory() {
             A rate is never edited: end the rule from the day the new rate
             should start, then add the new one, so earnings already calculated
             keep the rule they used. Two rules of the same lecturer and scope
-            cannot cover the same day. A lecturer with no rule active on a
-            charge&apos;s day earns the institute nothing from it. A rule&apos;s
+            cannot cover the same day. A lecturer with no rule active on the day
+            a payment is verified earns the institute nothing from it. A rule&apos;s
             standing is worked out on the organization&apos;s day; the end date
             is the first day it no longer applies.
           </span>
@@ -750,12 +764,12 @@ export function CommissionRulesDirectory() {
         rule={selected}
         open={selected !== null}
         onOpenChange={(open) => {
-          if (!open) setSelectedId(null)
+          if (!open) setSelected(null)
         }}
         canChange={moduleOn}
         onNotice={(message) => setNotice(message)}
         onAddRate={(rule) => {
-          setSelectedId(null)
+          setSelected(null)
           openAdd(rule)
         }}
       />

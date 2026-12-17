@@ -153,15 +153,33 @@ export function addMoneyRoutes(app: Hono<Env>, { db, feeExceptions, promotion, p
     return c.json(await payouts.previewPayout(q));
   });
 
+  /** Every lecturer with accrued, unpaid entries and what a payout would hold now. Registered before `/payouts/:id`. */
+  app.get("/payouts/balances", async (c) => {
+    await orgWide(c, "payouts.manage");
+    z.object({}).strict().parse(c.req.query());
+    return c.json({ balances: await payouts.balances() });
+  });
+
   app.get("/payouts", async (c) => {
     await orgWide(c, "payouts.manage");
-    const q = z.object({ lecturerId: uuid.optional(), status: z.enum(["draft", "approved", "paid"]).optional() }).parse(c.req.query());
-    return c.json({ payouts: await payouts.listPayouts(q) });
+    const q = z
+      .object({
+        lecturerId: uuid.optional(),
+        status: z.enum(["draft", "approved", "paid"]).optional(),
+        q: z.string().max(100).optional(),
+        from: day.optional(),
+        to: day.optional(),
+        limit: z.coerce.number().int().min(1).max(100).optional(),
+        offset: z.coerce.number().int().min(0).optional(),
+      })
+      .strict()
+      .parse(c.req.query());
+    return c.json(await payouts.registerPayouts({ lecturerId: q.lecturerId, status: q.status, search: q.q, from: q.from, to: q.to, limit: q.limit, offset: q.offset }));
   });
 
   app.get("/payouts/:id", async (c) => {
     await orgWide(c, "payouts.manage");
-    return c.json(await payouts.getPayout({ payoutId: uuid.parse(c.req.param("id")) }));
+    return c.json(await payouts.payoutDetail({ payoutId: uuid.parse(c.req.param("id")) }));
   });
 
   app.post("/payouts", async (c) => {

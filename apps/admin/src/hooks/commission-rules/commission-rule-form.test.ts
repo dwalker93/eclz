@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import {
   coursesOfLecturer,
+  canShorten,
   defaultEndDay,
   emptyForm,
   formFromRule,
@@ -162,5 +163,18 @@ describe("ending a rule", () => {
     expect(validateEndDay("2027-06-01", closed)).toBe("Choose a day before the current end date.")
     expect(validateEndDay("2027-07-01", closed)).toBe("Choose a day before the current end date.")
     expect(validateEndDay("2027-05-31", closed)).toBeNull()
+  })
+  test("a rule can be shortened only while a day fits between its start and its end", () => {
+    expect(canShorten({ effectiveFrom: "2027-01-01", effectiveTo: null })).toBe(true)
+    expect(canShorten({ effectiveFrom: "2027-01-01", effectiveTo: "2027-01-03" })).toBe(true) // 01-02 still fits
+    expect(canShorten({ effectiveFrom: "2027-01-01", effectiveTo: "2027-01-02" })).toBe(false) // already one day
+    expect(canShorten({ effectiveFrom: "2027-12-31", effectiveTo: "2028-01-01" })).toBe(false) // across a year end
+    expect(canShorten({ effectiveFrom: "2027-12-31", effectiveTo: "2028-01-02" })).toBe(true)
+    // It agrees with validateEndDay: a day exists exactly when one passes.
+    for (const r of [
+      { effectiveFrom: "2027-01-01", effectiveTo: "2027-01-02" },
+      { effectiveFrom: "2027-01-01", effectiveTo: "2027-01-03" },
+    ])
+      expect(canShorten(r)).toBe(validateEndDay("2027-01-02", r) === null)
   })
 })

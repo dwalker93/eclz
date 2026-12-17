@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -188,12 +188,27 @@ function RuleForm({
   const needsSubject =
     form.scopeKind === "subject" || form.scopeKind === "subject_grade"
   const needsGrade = form.scopeKind === "subject_grade"
+  // A course-scoped rule is checked against the lecturer's courses, so it cannot be sent before they have loaded.
+  const coursesLoading = needsCourse && courses.data === undefined
+
+  // A prefilled (or earlier chosen) course the lecturer does not teach cannot stay: once the courses are known it is cleared and the person chooses again.
+  useEffect(() => {
+    if (
+      needsCourse &&
+      courses.data !== undefined &&
+      form.courseId !== "" &&
+      !courseOptions.some((o) => o.value === form.courseId)
+    )
+      setForm((p) => ({ ...p, courseId: "" }))
+  }, [needsCourse, courses.data, courseOptions, form.courseId])
 
   function set<K extends keyof CommissionRuleForm>(
     key: K,
     value: CommissionRuleForm[K]
   ) {
     setForm((p) => ({ ...p, [key]: value }))
+    // A refusal answered the draft as it was: once a field changes, it no longer describes this draft.
+    setServerError(null)
     setErrors((p) =>
       p[key as keyof CommissionRuleFormErrors]
         ? { ...p, [key]: undefined }
@@ -204,13 +219,13 @@ function RuleForm({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (inFlight.current) return
+    setServerError(null)
     const found = validateForm(form)
     if (Object.keys(found).length > 0) {
       setErrors(found)
       return
     }
     setErrors({})
-    setServerError(null)
     inFlight.current = true
     setSaving(true)
     onSaving(true)
@@ -484,7 +499,7 @@ function RuleForm({
         <Button
           type="submit"
           form="commission-rule-form"
-          disabled={saving || dayBlocked}
+          disabled={saving || dayBlocked || coursesLoading}
         >
           {saving ? "Saving…" : "Add rule"}
         </Button>

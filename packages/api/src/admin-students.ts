@@ -1,6 +1,6 @@
-import { course, enrollment, invoice, invoiceItem, STUDENT_STATUSES } from "@workspace/db/schema";
+import { course, enrollment, invoice, STUDENT_STATUSES } from "@workspace/db/schema";
 import { branchScope, isCalendarDay, requirePermission, requireStudent, ServiceError, type Db, type EnrollmentService, type StudentService } from "@workspace/domain";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { AuthService } from "@workspace/auth";
 import type { Hono } from "hono";
 import { z } from "zod";
@@ -193,14 +193,5 @@ export function addStudentRoutes(app: Hono<Env>, { db, students, enrollment: enr
       .where(and(eq(invoice.studentId, id), scope === "all" ? undefined : inArray(invoice.branchId, scope)))
       .orderBy(desc(invoice.issuedOn), desc(invoice.createdAt));
     return c.json({ invoices: rows });
-  });
-
-  app.get("/invoices/:id", async (c) => {
-    const id = uuid.parse(c.req.param("id"));
-    const [inv] = await db.select().from(invoice).where(eq(invoice.id, id));
-    if (!inv) throw new ServiceError("not_found", "Invoice not found.");
-    await requirePermission(db, c.get("principal").userId, "invoices.read", { branchId: inv.branchId });
-    const items = await db.select().from(invoiceItem).where(eq(invoiceItem.invoiceId, id)).orderBy(asc(invoiceItem.createdAt), asc(invoiceItem.id));
-    return c.json({ invoice: inv, items });
   });
 }

@@ -15,6 +15,7 @@ export * from "./guardians";
 export * from "./fee-exceptions";
 export * from "./invoices";
 export * from "./invoicing";
+export * from "./invoice-admin";
 export * from "./notices";
 export * from "./notifications";
 export * from "./payments";

@@ -41,6 +41,10 @@ describe("the list request", () => {
   })
   test("a blank search is not sent, and a negative page asks for the first", () => {
     expect(commissionRuleListQuery({ ...base, search: "   ", page: -3 }).has("q")).toBe(false)
+    // The API refuses a search over 100 characters: a longer one is cut, one of exactly 100 is kept whole.
+    expect(commissionRuleListQuery({ ...base, search: "a".repeat(100) }).get("q")).toBe("a".repeat(100))
+    expect(commissionRuleListQuery({ ...base, search: "a".repeat(101) }).get("q")).toBe("a".repeat(100))
+    expect(commissionRuleListQuery({ ...base, search: `  ${"b".repeat(100)}  ` }).get("q")).toBe("b".repeat(100))
     expect(commissionRuleListQuery({ ...base, page: -3 }).get("offset")).toBe("0")
   })
   test("the filters are active for a search, a lecturer, a scope or a calculation, but not for the tab", () => {

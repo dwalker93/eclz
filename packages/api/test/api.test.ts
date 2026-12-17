@@ -26,6 +26,7 @@ import {
   createScheduleSlotService,
   createGuardianService,
   createNoticeService,
+  createInvoiceAdminService,
   createPayoutService,
   createReportService,
   createPromotionService,
@@ -82,6 +83,7 @@ const exams = createExamService(db, { now })
 const feeExceptions = createFeeExceptionService(db, { now })
 const promotion = createPromotionService(db, { now })
 const payouts = createPayoutService(db, { now })
+const invoices = createInvoiceAdminService(db, { now })
 const ORIGIN = "https://admin.example.test"
 const app = createApi({
   db,
@@ -110,6 +112,7 @@ const app = createApi({
   feeExceptions,
   promotion,
   payouts,
+  invoices,
   config: { trustedOrigins: [ORIGIN], secureCookie: true },
 })
 
@@ -276,6 +279,7 @@ describe("guards and errors", () => {
         feeExceptions,
         promotion,
         payouts,
+        invoices,
         config: { trustedOrigins: [] },
       })
     } catch (e) {
@@ -758,6 +762,93 @@ describe("admin portal", () => {
       ).status,
       404
     )
+  })
+
+  test("payment reads: scoped to the caller's branches, and a verifier needs no invoices.read", async () => {
+    const mkRole = async (name: string, codes: string[]) => {
+      await q(`INSERT INTO role (name, description) VALUES ($1, 'custom')`, [name])
+      await q(
+        `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = $1 AND p.code = ANY($2)`,
+        [name, codes]
+      )
+    }
+    await mkRole("pay_verify_only_api", ["payments.verify"])
+    await mkRole("pay_cash_only_api", ["payments.record_cash"])
+    const cookieFor = async (roleName: string, branch: string) => {
+      const u = await newUser()
+      await acl.assignRole({ userId: u, roleName, branchId: branch, actor: root })
+      return staffCookie(u)
+    }
+    const lec = await id(`INSERT INTO lecturer (full_name) VALUES ('Mr Reads')`)
+    const stu = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('API-PR1','Reads Kid','2014-05-01')`)
+    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [stu, b1])
+    const item = await content.createItem({
+      lecturerId: lec,
+      kind: "recording",
+      title: "Reads paid",
+      externalUrl: "https://youtu.be/reads",
+      accessType: "paid",
+      price: "700.00",
+      branchIds: [b1],
+    })
+    await content.setStatus({ actor: root, contentId: item.id, status: "published" })
+    const purchase = await content.purchase({ contentId: item.id, studentId: stu })
+    const method = String((await q(`SELECT id FROM payment_method WHERE type = 'bank_transfer'`))[0]!.id)
+    const bank = await id(`INSERT INTO bank_account (branch_id, bank_name, account_name, account_number) VALUES ($1,'HNB','T','98765')`, [b1])
+    const slip = await id(`INSERT INTO file (storage_key, mime_type, size_bytes) VALUES ('slips/reads.jpg','image/jpeg',10)`)
+    const pending = await payments.submitPayment({
+      studentId: stu,
+      branchId: b1,
+      paymentMethodId: method,
+      bankAccountId: bank,
+      slipFileId: slip,
+      amount: "700.00",
+      referenceNo: "READS-1",
+      submittedBy: root,
+    })
+
+    const verifier = await cookieFor("pay_verify_only_api", b1)
+    const verifierElsewhere = await cookieFor("pay_verify_only_api", b2)
+    const cashier = await cookieFor("pay_cash_only_api", b1)
+
+    const list = await get("/admin/payments?q=reads", verifier)
+    eq(list.status, 200)
+    eq(list.json.payments.map((p: { id: string }) => p.id), [pending.id])
+    eq([list.json.payments[0].studentName, list.json.payments[0].bankName, list.json.total], ["Reads Kid", "HNB", 1])
+    eq((await get("/admin/payments?q=reads", verifierElsewhere)).json.payments, [])
+
+    // The detail and the allocator need payments.verify in the payment's own branch, and nothing else.
+    eq((await get(`/admin/payments/${pending.id}`, verifier)).json.payment.referenceNo, "READS-1")
+    eq((await get(`/admin/payments/${pending.id}`, verifierElsewhere)).json.error.code, "forbidden")
+    eq((await get(`/admin/payments/${pending.id}`, cashier)).json.error.code, "forbidden")
+    const open = await get(`/admin/payments/${pending.id}/open-items`, verifier)
+    eq([open.status, open.json.items.length, open.json.defaultSplit.unallocated], [200, 1, "0.00"])
+    eq((await get(`/admin/payments/${pending.id}/open-items`, verifierElsewhere)).status, 403)
+    eq((await get(`/admin/invoices/${purchase.invoiceId}`, verifier)).status, 403)
+    eq((await get("/admin/payments/00000000-0000-4000-8000-000000000000", await staffCookie(root))).json.error.code, "not_found")
+
+    // "options" and "cash-students" are routes, not ids.
+    const opts = await get("/admin/payments/options", verifier)
+    eq([opts.status, opts.json.bankAccounts.every((a: { branchId: string }) => a.branchId === b1), opts.json.branches.map((b: { id: string }) => b.id)], [200, true, [b1]])
+    eq((await get("/admin/payments/options", cashier)).status, 403)
+    eq((await get("/admin/payments/options?purpose=cash", cashier)).status, 200)
+    eq((await get("/admin/payments/options?purpose=cash", verifier)).status, 403)
+
+    // Cash entry reads need payments.record_cash, in the branch asked about.
+    const found = await get("/admin/payments/cash-students?q=reads", cashier)
+    eq([found.status, found.json.students.map((s: { studentNo: string; branchId: string }) => [s.studentNo, s.branchId])], [200, [["API-PR1", b1]]])
+    eq((await get("/admin/payments/cash-students?q=reads", verifier)).status, 403)
+    eq((await get("/admin/payments/cash-students?q=reads", await cookieFor("pay_cash_only_api", b2))).json.students, [])
+    const cashOpen = await get(`/admin/payments/cash/open-items?studentId=${stu}&branchId=${b1}&amount=700.00`, cashier)
+    eq([cashOpen.status, cashOpen.json.items.length], [200, 1])
+    eq((await get(`/admin/payments/cash/open-items?studentId=${stu}&branchId=${b2}`, cashier)).status, 403)
+    eq((await get(`/admin/payments/cash/open-items?studentId=${stu}&branchId=${b1}`, verifier)).status, 403)
+
+    // Strict queries: an unknown key, a bad status or a bad day is refused, not ignored.
+    for (const bad of ["?status=bogus", "?foo=1", "?submittedFrom=11-12-2026", "?limit=500", "?branchId=x"]) {
+      const r = await get(`/admin/payments${bad}`, verifier)
+      eq([bad, r.status >= 400 && r.status < 500], [bad, true])
+    }
   })
 
   test("roles: only roles.manage can assign; disabling a user ends their session", async () => {
@@ -1639,6 +1730,59 @@ describe("attendance, lecturer portal and exams", () => {
     )
     return { userId, studentId }
   }
+
+  test("the sessions list and its pickers: scoped by attendance.read, canMark by attendance.mark, strict queries", async () => {
+    const mkRole = async (name: string, codes: string[]) => {
+      await q(`INSERT INTO role (name, description) VALUES ($1, 'custom')`, [name])
+      await q(
+        `INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = $1 AND p.code = ANY($2)`,
+        [name, codes]
+      )
+    }
+    await mkRole("att_read_only_api", ["attendance.read"])
+    await mkRole("att_mark_only_api", ["attendance.mark"])
+    const cookieFor = async (roleName: string, branch: string) => {
+      const u = await newUser()
+      await acl.assignRole({ userId: u, roleName, branchId: branch, actor: root })
+      return staffCookie(u)
+    }
+    const mkCourse = async (branch: string, name: string) =>
+      id(
+        `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled, delivery_mode) VALUES ($1,$2,$3,'class','scheduled',true,'physical')`,
+        [await subj, branch, name]
+      )
+    const c1 = await mkCourse(b1, "List class main")
+    const c2 = await mkCourse(b2, "List class other")
+    const s1 = await attendance.createSession({ courseId: c1, sessionDate: "2041-05-04", startsAt: "09:00", endsAt: "10:00" })
+    const s2 = await attendance.createSession({ courseId: c2, sessionDate: "2041-05-04", startsAt: "09:00", endsAt: "10:00" })
+    await enrolledStudent(c1)
+    const reader = await cookieFor("att_read_only_api", b1)
+    const readerOther = await cookieFor("att_read_only_api", b2)
+    const readMarker = await cookieFor("attendance_marker", b1)
+    const markOnly = await cookieFor("att_mark_only_api", b1)
+
+    const path = "/admin/attendance/sessions?tab=upcoming&from=2041-05-04&to=2041-05-04"
+    const r = await get(path, reader)
+    eq(r.status, 200)
+    eq(r.json.sessions.map((s: { id: string }) => s.id), [s1.id])
+    eq([r.json.sessions[0].courseName, r.json.sessions[0].expected, r.json.sessions[0].unmarked, r.json.sessions[0].canMark], ["List class main", 1, 1, false])
+    eq(r.json.counts.upcoming, 1)
+    eq((await get(path, readerOther)).json.sessions.map((s: { id: string }) => s.id), [s2.id])
+    eq((await get(path, readMarker)).json.sessions[0].canMark, true)
+    // A marker without attendance.read cannot list at all, and attendance.read alone cannot mark.
+    eq((await get(path, markOnly)).status, 403)
+    eq((await get("/admin/attendance/options", markOnly)).status, 403)
+    eq((await get("/admin/attendance/options", reader)).json.canCreate, false)
+    const opt = await get("/admin/attendance/options", readMarker)
+    eq([opt.status, opt.json.canCreate, opt.json.courses.some((c: { id: string }) => c.id === c2)], [200, true, false])
+    // A branch filter cannot widen the scope; the queries are strict.
+    eq((await get(`${path}&branchId=${b2}`, reader)).json.sessions, [])
+    for (const bad of ["tab=all", "foo=1", `q=${"x".repeat(101)}`, "limit=101", "limit=0", "offset=-1", "from=2041-02-30", "courseId=nope"])
+      eq([bad, (await get(`/admin/attendance/sessions?${bad}`, reader)).status], [bad, 400])
+    eq((await get("/admin/attendance/options?x=1", reader)).status, 400)
+    // Not signed in.
+    eq((await get(path)).status, 401)
+  })
 
   test("markers work in their branch only; students and parents see the result; a marked session cannot be cancelled", async () => {
     const courseId = await id(
@@ -2628,6 +2772,116 @@ describe("fee exceptions, promotion and payouts", () => {
     await q(`UPDATE organization SET enabled_modules = '{"parent_portal": true}'::jsonb`)
     eq((await get("/admin/fee-exceptions/students?q=Pickerson", feeAll)).status, 200)
     await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+  })
+
+  test("payout reads over HTTP: the register's page, total and counts, strict queries, all-branches only, and the module gate", async () => {
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    const lec = await id(`INSERT INTO lecturer (full_name) VALUES ('Reads Http')`)
+    const mine = await id(
+      `INSERT INTO teacher_payout (lecturer_id, period_start, period_end, gross_collected, commission_total, net_payable) VALUES ($1,'2026-01-01','2026-02-01','0','0','0')`,
+      [lec]
+    )
+    const all = await withRole("pay_reads_all", ["payouts.manage"], null)
+    const reg = await get(`/admin/payouts?lecturerId=${lec}&q=reads&limit=5&offset=0`, all)
+    eq(reg.status, 200)
+    eq(reg.json.payouts.map((p: { id: string; lecturerName: string }) => [p.id, p.lecturerName]), [[mine, "Reads Http"]])
+    eq([reg.json.total, reg.json.counts], [1, { draft: 1, approved: 0, paid: 0 }])
+    eq((await get(`/admin/payouts?lecturerId=${lec}&status=paid`, all)).json.total, 0)
+    eq((await get(`/admin/payouts?lecturerId=${lec}&q=nomatchhere`, all)).json.total, 0)
+    for (const bad of ["limit=0", "limit=101", "offset=-1", "q=" + "x".repeat(101), "from=2026-02-30", "status=void", "lecturerId=nope", "extra=1"]) {
+      eq([bad, (await get(`/admin/payouts?${bad}`, all)).status], [bad, 400])
+    }
+    const detail = await get(`/admin/payouts/${mine}`, all)
+    eq([detail.status, detail.json.payout.lecturerName, detail.json.entries, detail.json.approvedByName], [200, "Reads Http", [], null])
+    eq((await get("/admin/payouts/00000000-0000-4000-8000-000000000000", all)).status, 404)
+    const bal = await get("/admin/payouts/balances", all)
+    eq([bal.status, Array.isArray(bal.json.balances)], [200, true])
+    eq((await get("/admin/payouts/balances?x=1", all)).status, 400)
+    const branchOnly = await withRole("pay_reads_branch", ["payouts.manage"], b1)
+    for (const path of ["/admin/payouts", "/admin/payouts/balances", `/admin/payouts/${mine}`]) {
+      eq([path, (await get(path, branchOnly)).status], [path, 403])
+    }
+    eq((await get("/admin/payouts")).status, 401)
+    eq((await get("/admin/payouts/balances")).status, 401)
+    await q(`UPDATE organization SET enabled_modules = '{"commissions": false}'::jsonb`)
+    for (const path of ["/admin/payouts", "/admin/payouts/balances", `/admin/payouts/${mine}`]) {
+      const off = await get(path, all)
+      eq([path, off.status, off.json.error.code], [path, 403, "module_disabled"])
+    }
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    // The next test counts drafts; leave nothing behind.
+    await q(`DELETE FROM teacher_payout WHERE id = $1`, [mine])
+    await q(`DELETE FROM lecturer WHERE id = $1`, [lec])
+  })
+
+  test("invoice reads and corrections over HTTP: register, detail, branch scope, strict bodies, adjust and cancel", async () => {
+    const other = await id(`INSERT INTO branch (organization_id, name) VALUES ((SELECT id FROM organization), 'Inv Http Kandy')`)
+    const sa = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('IH1', 'InvHttp Alpha', '2014-05-01')`)
+    const sb = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('IH2', 'InvHttp Beta', '2014-05-02')`)
+    const mk = async (student: string, branch: string, total: number) => {
+      const inv = await id(
+        `INSERT INTO invoice (student_id, branch_id, issued_on, due_date, subtotal, total) VALUES ($1, $2, '2026-12-01', '2027-01-01', $3, $3)`,
+        [student, branch, total]
+      )
+      const item = await id(
+        `INSERT INTO invoice_item (invoice_id, kind, amount, description) VALUES ($1, 'adjustment', $2, 'Fee')`,
+        [inv, total]
+      )
+      return { inv, item }
+    }
+    const a = await mk(sa, b1, 500)
+    const b = await mk(sb, other, 300)
+    const all = await withRole("inv_http_all", ["invoices.read", "invoices.adjust"], null)
+    const readB1 = await withRole("inv_http_read_b1", ["invoices.read"], b1)
+    const adjB1 = await withRole("inv_http_adj_b1", ["invoices.read", "invoices.adjust"], b1)
+    const nobody = await withRole("inv_http_none", ["students.read"], null)
+
+    const reg = await get("/admin/invoices?q=invhttp", all)
+    eq(reg.status, 200)
+    eq(reg.json.invoices.map((i: { id: string; studentName: string; balance: string }) => [i.id, i.studentName, i.balance]).sort(), [[a.inv, "InvHttp Alpha", "500.00"], [b.inv, "InvHttp Beta", "300.00"]].sort())
+    eq([reg.json.total, reg.json.counts.pending], [2, 2])
+    eq((await get("/admin/invoices?q=invhttp&status=paid", all)).json.total, 0)
+    eq((await get(`/admin/invoices?q=invhttp&branchId=${other}&issuedFrom=2026-12-01&issuedTo=2026-12-01&dueFrom=2027-01-01&dueTo=2027-01-01&limit=5&offset=0`, all)).json.invoices.map((i: { id: string }) => i.id), [b.inv])
+    for (const bad of ["limit=0", "limit=101", "offset=-1", "q=" + "x".repeat(101), "issuedFrom=2026-02-30", "dueTo=nope", "status=void", "branchId=nope", "extra=1"]) {
+      eq([bad, (await get(`/admin/invoices?${bad}`, all)).status], [bad, 400])
+    }
+    eq((await get("/admin/invoices?q=invhttp", readB1)).json.invoices.map((i: { id: string }) => i.id), [a.inv])
+    eq((await get(`/admin/invoices?q=invhttp&branchId=${other}`, readB1)).json.total, 0)
+    eq((await get("/admin/invoices", nobody)).status, 403)
+    eq((await get("/admin/invoices")).status, 401)
+
+    const d = await get(`/admin/invoices/${a.inv}`, readB1)
+    eq([d.status, d.json.invoice.studentName, d.json.invoice.total, d.json.items.length, d.json.installments, d.json.payments], [200, "InvHttp Alpha", "500.00", 1, [], []])
+    eq((await get(`/admin/invoices/${b.inv}`, readB1)).status, 403)
+    eq((await get(`/admin/invoices/${b.inv}`, all)).status, 200)
+    eq((await get("/admin/invoices/00000000-0000-4000-8000-000000000000", all)).status, 404)
+    eq((await get(`/admin/invoices/${a.inv}`)).status, 401)
+
+    const line = { kind: "adjustment", amount: "100.00", description: "Late fee", reason: "Paid late" }
+    eq((await post(`/admin/invoices/${a.inv}/lines`, line, readB1)).status, 403)
+    eq((await post(`/admin/invoices/${b.inv}/lines`, line, adjB1)).status, 403)
+    eq((await post(`/admin/invoices/${a.inv}/lines`, line)).status, 401)
+    for (const bad of [{ ...line, extra: 1 }, { ...line, reason: "ab" }, { ...line, amount: "1e3" }, { ...line, kind: "fee" }, { ...line, description: "" }, { ...line, appliesToItemId: "nope" }]) {
+      eq([JSON.stringify(bad), (await post(`/admin/invoices/${a.inv}/lines`, bad, adjB1)).status], [JSON.stringify(bad), 400])
+    }
+    eq((await post(`/admin/invoices/${a.inv}/lines`, { kind: "discount", amount: "-50", description: "Disc", reason: "Promo" }, adjB1)).status, 400)
+    const ok = await post(`/admin/invoices/${a.inv}/lines`, line, adjB1)
+    eq([ok.status, ok.json.invoice.total, ok.json.line.kind], [201, "600.00", "adjustment"])
+    const disc = await post(`/admin/invoices/${a.inv}/lines`, { kind: "discount", amount: "-50", appliesToItemId: a.item, description: "Disc", reason: "Promo" }, adjB1)
+    eq([disc.status, disc.json.invoice.total], [201, "550.00"])
+    eq((await get(`/admin/invoices/${a.inv}`, readB1)).json.items.length, 3)
+
+    eq((await post(`/admin/invoices/${a.inv}/cancel`, { reason: "Duplicate" }, readB1)).status, 403)
+    eq((await post(`/admin/invoices/${b.inv}/cancel`, { reason: "Duplicate" }, adjB1)).status, 403)
+    eq((await post(`/admin/invoices/${a.inv}/cancel`, { reason: "ab" }, adjB1)).status, 400)
+    eq((await post(`/admin/invoices/${a.inv}/cancel`, { reason: "Duplicate", extra: 1 }, adjB1)).status, 400)
+    const gone = await post(`/admin/invoices/${a.inv}/cancel`, { reason: "  Duplicate  " }, adjB1)
+    eq([gone.status, gone.json.invoice.status], [200, "cancelled"])
+    eq((await q(`SELECT reason FROM audit_log WHERE entity_id = $1 AND action = 'invoice.cancel'`, [a.inv]))[0]!.reason, "Duplicate")
+    eq((await get(`/admin/invoices/${a.inv}`, readB1)).json.invoice.balance, "0.00")
+    eq((await get("/admin/invoices?q=invhttp&status=cancelled", all)).json.total, 1)
+    // The student's own list keeps working, with the same branch rule.
+    eq((await get(`/admin/students/${sa}/invoices`, readB1)).json.invoices.length, 1)
   })
 
   test("payouts: preview and carry-forward over HTTP; a lecturer sees only their own approved statements", async () => {

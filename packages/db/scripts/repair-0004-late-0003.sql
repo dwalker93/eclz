@@ -40,7 +40,8 @@ UPDATE "invoice_item" ii SET "billing_cycle" = CASE
   WHEN (ii."period_start" = date_trunc('month', ii."period_start")::date AND ii."period_end" = (ii."period_start" + interval '1 month')::date) THEN 'monthly'
   ELSE 'per_term'
 END
-WHERE ii."kind" = 'recurring_fee' AND ii."billing_cycle" IS NULL AND ii."created_at" < :cutoff::timestamptz AND (
+WHERE ii."kind" = 'recurring_fee' AND ii."billing_cycle" IS NULL
+  AND ii."created_at" >= '2026-12-09 04:00:43.158+00' AND ii."created_at" < :cutoff::timestamptz AND (
   (ii."period_start" = date_trunc('month', ii."period_start")::date AND ii."period_end" = (ii."period_start" + interval '1 month')::date)
   <> EXISTS (SELECT 1 FROM "enrollment" en JOIN "course" co ON co."id" = en."course_id" JOIN "academic_term" trm ON trm."id" = co."term_id" WHERE en."id" = ii."enrollment_id" AND trm."starts_on" = ii."period_start" AND trm."ends_on" + 1 = ii."period_end")
 );

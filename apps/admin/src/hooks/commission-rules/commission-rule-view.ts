@@ -75,12 +75,16 @@ export const lecturerFilterOptions = (lecturers: Pick<LecturerRow, "id" | "fullN
 const applied = (v: string | undefined) => (v && v !== ALL ? v : null)
 
 /** The query string of `GET /admin/commission-rules` for a page: a filter that is "all" or empty is left out, and so is the status on the "All rules" tab. */
+/** The longest search the API accepts (`q` is at most 100 characters). */
+export const COMMISSION_RULE_SEARCH_MAX = 100
+
 export function commissionRuleListQuery(p: CommissionRuleListParams): URLSearchParams {
   const qs = new URLSearchParams({
     limit: String(COMMISSION_RULE_PAGE_SIZE),
     offset: String(Math.max(0, p.page) * COMMISSION_RULE_PAGE_SIZE),
   })
-  const search = p.search.trim()
+  // The server refuses a search longer than this; a longer one is cut rather than failing the whole list.
+  const search = p.search.trim().slice(0, COMMISSION_RULE_SEARCH_MAX)
   if (search) qs.set("q", search)
   if (p.tab !== "all") qs.set("status", p.tab)
   const lecturer = applied(p.lecturerId)

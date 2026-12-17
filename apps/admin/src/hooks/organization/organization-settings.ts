@@ -149,3 +149,15 @@ export function settingsView(q: { isPending: boolean; isError: boolean; hasData:
   if (!q.isError) return "form"
   return q.status === 401 || q.status === 403 ? "blocked" : "form_with_error"
 }
+
+/**
+ * What the form may do while one of its two requests is on its way. A save and a reload both end by replacing the form's starting point, so neither may begin
+ * while the other runs, and a reload's answer can never land on top of a save (or reset one) that it did not know about.
+ */
+export const settingsActions = ({ dirty, saving, reloading }: { dirty: boolean; saving: boolean; reloading: boolean }) => ({
+  canSave: dirty && !saving && !reloading,
+  canReset: dirty && !saving && !reloading,
+  canReload: !saving && !reloading,
+  /** The fields stay as they are while either request runs. */
+  locked: saving || reloading,
+})
