@@ -1,5 +1,7 @@
 import type { AuthService } from "@workspace/auth";
 import { payment } from "@workspace/db/schema";
+import { addPaymentReadRoutes } from "./admin-payment-reads";
+import { addInvoiceRoutes } from "./admin-invoices";
 import {
 
   branchScope,
@@ -26,6 +28,7 @@ import {
   type GuardianService,
   type NoticeService,
   type ReportService,
+  type InvoiceAdminService,
   type PayoutService,
   type PromotionService,
   type PaymentService,
@@ -83,6 +86,7 @@ export interface AdminDeps {
   feeExceptions: FeeExceptionService;
   promotion: PromotionService;
   payouts: PayoutService;
+  invoices: InvoiceAdminService;
   session: SessionConfig;
 }
 
@@ -94,7 +98,7 @@ const allocation = z.object({ invoiceIds: z.array(uuid).optional(), allocations:
  * Admin portal routes, mounted at /admin. Every route needs a fully signed-in staff session, then checks the permission in the branch of the
  * thing it touches (I2): the branch is read from the record, never from the request.
  */
-export function createAdminRoutes({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, organization, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, session }: AdminDeps) {
+export function createAdminRoutes({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, organization, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, invoices, session }: AdminDeps) {
   const app = new Hono<Env>();
   app.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "admin"));
 
@@ -106,20 +110,8 @@ export function createAdminRoutes({ db, auth, acl, payments, content, notices, r
 
   // ---- payments
 
-  /** Payments the caller may verify, newest first. `status` defaults to pending_verification. Scoped to the caller's branches (I2). */
-  app.get("/payments", async (c) => {
-    const user = c.get("principal").userId;
-    const scope = await branchScope(db, user, "payments.verify");
-    const status = z.enum(["pending_verification", "verified", "rejected", "voided"]).catch("pending_verification").parse(c.req.query("status"));
-    if (scope !== "all" && scope.length === 0) throw new ServiceError("forbidden", "You do not have the payments.verify permission.");
-    const rows = await db
-      .select()
-      .from(payment)
-      .where(and(eq(payment.status, status), scope === "all" ? undefined : inArray(payment.branchId, scope)))
-      .orderBy(desc(payment.submittedAt))
-      .limit(100);
-    return c.json({ payments: rows });
-  });
+  addPaymentReadRoutes(app, { db, payments });
+  addInvoiceRoutes(app, { db, invoices });
 
   app.post("/payments/:id/verify", async (c) => {
     const user = c.get("principal").userId;

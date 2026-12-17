@@ -9,10 +9,8 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
-import {
-  ATTENDANCE_STATUS_LABELS,
-  type AttendanceStatus,
-} from "@/lib/attendance-data"
+import { ATTENDANCE_STATUS_LABELS } from "@/hooks/attendance/attendance-view"
+import type { AttendanceStatus } from "@/hooks/attendance/types"
 
 const statusConfig: Record<
   AttendanceStatus,

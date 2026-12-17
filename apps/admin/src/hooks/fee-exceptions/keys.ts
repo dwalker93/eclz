@@ -11,7 +11,10 @@ export const feeExceptionKeys = {
   list: (params: FeeExceptionListParams, day: string | null) =>
     [...feeExceptionKeys.lists(), day, params] as const,
   /** The add form's lookups: students by search term, and one student's enrolments. They sit under the root, so a saved exception refreshes them too. */
-  pickStudents: (term: string) => [...feeExceptionKeys.all, "pick-students", term] as const,
-  pickEnrollments: (studentId: string) => [...feeExceptionKeys.all, "pick-enrollments", studentId] as const,
+  pickStudents: (term: string) => [...feeExceptionKeys.pickStudentsAll(), term] as const,
+  pickEnrollments: (studentId: string) => [...feeExceptionKeys.pickEnrollmentsAll(), studentId] as const,
+  /** Prefixes that reach every search term and every student: an enrolment change moves who can be offered, so these refresh without touching the lists. */
+  pickStudentsAll: () => [...feeExceptionKeys.all, "pick-students"] as const,
+  pickEnrollmentsAll: () => [...feeExceptionKeys.all, "pick-enrollments"] as const,
   summary: (day: string | null) => [...feeExceptionKeys.all, "summary", day] as const,
 }

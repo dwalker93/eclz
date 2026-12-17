@@ -139,6 +139,10 @@ export function toCreateInput(f: CommissionRuleForm): CreateCommissionRuleInput 
 export const defaultEndDay = (r: Pick<CommissionRuleRow, "effectiveFrom">, today: string) =>
   today <= r.effectiveFrom ? nextDay(r.effectiveFrom) : today
 
+/** Whether any day can still end this rule: it must fall after the start and before the current end, so a rule that already ends the day after it starts cannot be shortened. */
+export const canShorten = (r: Pick<CommissionRuleRow, "effectiveFrom" | "effectiveTo">) =>
+  r.effectiveTo === null || nextDay(r.effectiveFrom) < r.effectiveTo
+
 /** What is wrong with an end day for this rule, or null. A rule can only be shortened, never extended. */
 export function validateEndDay(day: string, r: Pick<CommissionRuleRow, "effectiveFrom" | "effectiveTo">): string | null {
   if (!isCalendarDay(day)) return "Enter a real date."

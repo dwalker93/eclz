@@ -14,6 +14,7 @@ import {
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { Link2Icon, MapPinIcon } from "lucide-react"
 
+import { StudentAttendanceSection } from "@/components/attendance/student-attendance-section"
 import { StudentEnrollmentsSection } from "@/components/enrollments/student-enrollments-section"
 import { SectionTitle } from "@/components/students/section-title"
 import { StudentGradeSection } from "@/components/students/student-grade-section"
@@ -241,6 +242,9 @@ function Body({
           studentId={studentId}
           studentName={student.fullName}
         />
+        <Separator />
+
+        <StudentAttendanceSection studentId={studentId} />
       </div>
 
       <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t bg-popover p-4">

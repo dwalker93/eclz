@@ -1,17 +1,22 @@
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import {
   auditLog,
   bankAccount,
+  branch,
+  file,
   invoice,
   invoiceItem,
   payment,
   paymentAllocation,
   paymentMethod,
+  PAYMENT_STATUSES,
   receipt,
+  student,
+  user,
 } from "@workspace/db/schema";
 import { linkedTotals, planAllocation, type PlannedAllocation } from "./allocation";
 import { refreshInvoiceCaches } from "./invoices";
-import { lockStudent, todayFor } from "./lookups";
+import { loadOrganization, lockStudent, sqlCount, todayFor } from "./lookups";
 import { fromCents, toCents } from "@workspace/db/money";
 import { issueReceipt, type IssueReceiptOptions, type ReceiptSigner } from "./receipts";
 import { ServiceError } from "./errors";
@@ -124,7 +129,7 @@ async function lockPayment(tx: Tx, paymentId: string): Promise<PaymentRow> {
   return p;
 }
 
-interface OpenItem {
+export interface OpenItem {
   invoiceId: string;
   itemId: string;
   outstanding: number;
@@ -134,7 +139,7 @@ interface OpenItem {
  * Locks the chosen invoices (in id order, so two verifications cannot deadlock) and computes each payable item's net
  * outstanding amount (D23): amount plus the items that apply to it, minus its active allocations (E5).
  */
-async function loadOpenItems(tx: Tx, p: PaymentRow, invoiceIds: string[] | undefined) {
+export async function loadOpenItems(tx: Tx, p: Pick<PaymentRow, "studentId" | "branchId">, invoiceIds: string[] | undefined, lock = true) {
   const filter = invoiceIds
     ? and(eq(invoice.studentId, p.studentId), eq(invoice.branchId, p.branchId), inArray(invoice.id, invoiceIds))
     : and(
@@ -142,7 +147,9 @@ async function loadOpenItems(tx: Tx, p: PaymentRow, invoiceIds: string[] | undef
         eq(invoice.branchId, p.branchId),
         inArray(invoice.status, [...OPEN_INVOICE_STATUSES]),
       );
-  const invoices = invoiceIds && invoiceIds.length === 0 ? [] : await tx.select().from(invoice).where(filter).orderBy(asc(invoice.id)).for("update");
+  const invoiceQuery = tx.select().from(invoice).where(filter).orderBy(asc(invoice.id));
+  // A read for the screen (lock = false) takes no row locks; the verify itself always locks (E3).
+  const invoices = invoiceIds && invoiceIds.length === 0 ? [] : lock ? await invoiceQuery.for("update") : await invoiceQuery;
   if (invoiceIds) {
     const found = new Set(invoices.map((i) => i.id));
     const missing = invoiceIds.filter((id) => !found.has(id));
@@ -296,6 +303,8 @@ export function createPaymentService(db: Db, opts: PaymentServiceOptions) {
   const now = () => (opts.now ?? (() => new Date()))();
 
   return {
+    ...createPaymentReads(db),
+
     /** A student or staff member submits a bank transfer (or starts a gateway payment). It waits for verification. */
     async submitPayment(input: SubmitPaymentInput): Promise<PaymentRow> {
       const cents = (() => {
@@ -439,5 +448,261 @@ export function createPaymentService(db: Db, opts: PaymentServiceOptions) {
     },
   };
 }
+
+
+// ---- reads for the admin screen (no writes, no row locks)
+
+export type PaymentStatusName = (typeof PAYMENT_STATUSES)[number];
+type Scope = "all" | string[];
+
+const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const hasNoBranch = (scope: Scope) => scope !== "all" && scope.length === 0;
+const zeroCounts = (): Record<PaymentStatusName, number> => Object.fromEntries(PAYMENT_STATUSES.map((s) => [s, 0])) as Record<PaymentStatusName, number>;
+
+/** The columns every payment row of the screen carries, joined to the names the screen shows. */
+const paymentView = () => ({
+  id: payment.id,
+  status: payment.status,
+  amount: payment.amount,
+  paidOn: payment.paidOn,
+  referenceNo: payment.referenceNo,
+  submittedAt: payment.submittedAt,
+  verifiedAt: payment.verifiedAt,
+  voidedAt: payment.voidedAt,
+  rejectionReason: payment.rejectionReason,
+  voidReason: payment.voidReason,
+  studentId: student.id,
+  studentNo: student.studentNo,
+  studentName: student.fullName,
+  branchId: branch.id,
+  branchName: branch.name,
+  methodId: paymentMethod.id,
+  methodType: paymentMethod.type,
+  methodLabel: paymentMethod.label,
+  bankName: bankAccount.bankName,
+  bankAccountEnd: sql<string | null>`right(${bankAccount.accountNumber}, 4)`,
+  hasSlip: sql<boolean>`${payment.slipFileId} IS NOT NULL`,
+  receiptNo: receipt.receiptNo,
+});
+
+function paymentFrom<T extends { from: (t: typeof payment) => any }>(q: T) {
+  return (q.from(payment) as any)
+    .innerJoin(student, eq(student.id, payment.studentId))
+    .innerJoin(branch, eq(branch.id, payment.branchId))
+    .innerJoin(paymentMethod, eq(paymentMethod.id, payment.paymentMethodId))
+    .leftJoin(bankAccount, eq(bankAccount.id, payment.bankAccountId))
+    .leftJoin(receipt, and(eq(receipt.paymentId, payment.id), eq(receipt.status, "issued")));
+}
+
+function createPaymentReads(db: Db) {
+  const money = (cents: number) => fromCents(cents);
+
+  /** The student's open invoices and payable items in one branch, plus the default split of `amount` (what verify does when no lines are chosen). */
+  async function openFor(studentId: string, branchId: string, amount: string | null) {
+    return db.transaction(async (tx) => {
+      const { invoices, items } = await loadOpenItems(tx, { studentId, branchId }, undefined, false);
+      const ids = items.map((i) => i.itemId);
+      const labels = ids.length === 0 ? [] : await tx.select({ id: invoiceItem.id, kind: invoiceItem.kind, description: invoiceItem.description }).from(invoiceItem).where(inArray(invoiceItem.id, ids));
+      const label = new Map(labels.map((l) => [l.id, l]));
+      const byInvoice = new Map<string, OpenItem[]>();
+      for (const it of items) byInvoice.set(it.invoiceId, [...(byInvoice.get(it.invoiceId) ?? []), it]);
+      const withItems = invoices.filter((inv) => byInvoice.has(inv.id));
+      let split: { allocations: { invoiceId: string; invoiceItemId: string; amount: string }[]; unallocated: string } | null = null;
+      if (amount !== null) {
+        const plan = planAllocation(
+          toCents(amount),
+          withItems.map((inv) => ({
+            invoiceId: inv.id,
+            issuedOn: inv.issuedOn,
+            dueDate: inv.dueDate,
+            items: (byInvoice.get(inv.id) ?? []).map((i) => ({ id: i.itemId, weight: i.outstanding })),
+          })),
+        );
+        split = {
+          allocations: plan.allocations.map((a) => ({ invoiceId: a.invoiceId, invoiceItemId: a.invoiceItemId, amount: money(a.cents) })),
+          unallocated: money(plan.unallocated),
+        };
+      }
+      return {
+        invoices: withItems.map((inv) => ({ id: inv.id, issuedOn: inv.issuedOn, dueDate: inv.dueDate, status: inv.status, total: inv.total, amountPaid: inv.amountPaid })),
+        items: items.map((i) => ({
+          invoiceId: i.invoiceId,
+          itemId: i.itemId,
+          kind: label.get(i.itemId)?.kind ?? "",
+          description: label.get(i.itemId)?.description ?? null,
+          outstanding: money(i.outstanding),
+        })),
+        defaultSplit: split,
+      };
+    });
+  }
+
+  return {
+    /** The register: filtered, paged, newest submission first, with per-status counts that ignore the status filter. `scope` is the caller's payments.verify branches (I2). */
+    async list(input: { scope: Scope; status?: PaymentStatusName; search?: string; branchId?: string; methodId?: string; from?: string; to?: string; limit?: number; offset?: number }) {
+      if (hasNoBranch(input.scope)) return { payments: [], total: 0, counts: zeroCounts() };
+      for (const d of [input.from, input.to]) if (d !== undefined && !DAY.test(d)) throw new ServiceError("invalid_input", "Dates are written YYYY-MM-DD.");
+      const tz = (await loadOrganization(db)).timezone;
+      const base: SQL[] = [];
+      if (input.scope !== "all") base.push(inArray(payment.branchId, input.scope));
+      if (input.branchId) base.push(eq(payment.branchId, input.branchId));
+      if (input.methodId) base.push(eq(payment.paymentMethodId, input.methodId));
+      const term = (input.search ?? "").trim().slice(0, 100);
+      if (term) {
+        const like = `%${likeEscape(term)}%`;
+        base.push(sql`(${student.fullName} ILIKE ${like} OR ${student.studentNo} ILIKE ${like} OR ${payment.referenceNo} ILIKE ${like})`);
+      }
+      const day = sql`(${payment.submittedAt} AT TIME ZONE ${tz})::date`;
+      if (input.from) base.push(sql`${day} >= ${input.from}::date`);
+      if (input.to) base.push(sql`${day} <= ${input.to}::date`);
+      const where = and(...base, input.status ? eq(payment.status, input.status) : undefined);
+      const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
+      const offset = Math.max(input.offset ?? 0, 0);
+
+      const countRows = await db
+        .select({ status: payment.status, n: sqlCount })
+        .from(payment)
+        .innerJoin(student, eq(student.id, payment.studentId))
+        .where(and(...base))
+        .groupBy(payment.status);
+      const counts = zeroCounts();
+      for (const r of countRows) counts[r.status as PaymentStatusName] = r.n;
+      const total = input.status ? counts[input.status] : Object.values(counts).reduce((a, b) => a + b, 0);
+
+      const rows = await paymentFrom(db.select(paymentView()))
+        .where(where)
+        .orderBy(desc(payment.submittedAt), desc(payment.id))
+        .limit(limit)
+        .offset(offset);
+      return { payments: rows as PaymentListRow[], total, counts };
+    },
+
+    /** One payment with its allocations, receipts and slip details. The caller has already checked the permission in `branchId`. */
+    async detail(paymentId: string) {
+      const [row] = (await paymentFrom(db.select(paymentView())).where(eq(payment.id, paymentId))) as PaymentListRow[];
+      if (!row) throw new ServiceError("not_found", "Payment not found.");
+      const [raw] = await db.select({ slipFileId: payment.slipFileId, submittedBy: payment.submittedBy, verifiedBy: payment.verifiedBy, voidedBy: payment.voidedBy }).from(payment).where(eq(payment.id, paymentId));
+      const slip = raw?.slipFileId ? (await db.select({ id: file.id, mimeType: file.mimeType, sizeBytes: file.sizeBytes }).from(file).where(eq(file.id, raw.slipFileId)))[0] ?? null : null;
+      const allocations = await db
+        .select({
+          id: paymentAllocation.id,
+          invoiceId: paymentAllocation.invoiceId,
+          invoiceItemId: paymentAllocation.invoiceItemId,
+          amount: paymentAllocation.amount,
+          reversedAt: paymentAllocation.reversedAt,
+          issuedOn: invoice.issuedOn,
+          dueDate: invoice.dueDate,
+          itemKind: invoiceItem.kind,
+          itemDescription: invoiceItem.description,
+        })
+        .from(paymentAllocation)
+        .innerJoin(invoice, eq(invoice.id, paymentAllocation.invoiceId))
+        .innerJoin(invoiceItem, eq(invoiceItem.id, paymentAllocation.invoiceItemId))
+        .where(eq(paymentAllocation.paymentId, paymentId))
+        .orderBy(asc(invoice.dueDate), asc(invoice.id), asc(paymentAllocation.id));
+      const receipts = await db
+        .select({ id: receipt.id, receiptNo: receipt.receiptNo, status: receipt.status, issuedAt: receipt.issuedAt })
+        .from(receipt)
+        .where(eq(receipt.paymentId, paymentId))
+        .orderBy(asc(receipt.issuedAt), asc(receipt.id));
+      const userIds = [raw?.submittedBy, raw?.verifiedBy, raw?.voidedBy].filter((v): v is string => !!v);
+      const people = userIds.length === 0 ? [] : await db.select({ id: user.id, name: user.name, email: user.email }).from(user).where(inArray(user.id, userIds));
+      const nameOf = (id: string | null | undefined) => {
+        const u = people.find((p) => p.id === id);
+        return u ? u.name || u.email || null : null;
+      };
+      return {
+        payment: row,
+        slip,
+        submittedByName: nameOf(raw?.submittedBy),
+        verifiedByName: nameOf(raw?.verifiedBy),
+        voidedByName: nameOf(raw?.voidedBy),
+        allocations,
+        receipts,
+      };
+    },
+
+    /** What a pending payment can be allocated to, and the default split verify would use. */
+    async openItemsOf(paymentId: string) {
+      const [p] = await db.select().from(payment).where(eq(payment.id, paymentId));
+      if (!p) throw new ServiceError("not_found", "Payment not found.");
+      if (p.status !== "pending_verification") throw new ServiceError("payment_not_pending", `Payment is ${p.status}, so it has nothing to allocate.`);
+      return { payment: { id: p.id, amount: p.amount, studentId: p.studentId, branchId: p.branchId }, ...(await openFor(p.studentId, p.branchId, p.amount)) };
+    },
+
+    /** The same for cash that is about to be recorded: the student's open items in one branch and the default split of `amount`, when given. */
+    async openItemsFor(input: { studentId: string; branchId: string; amount?: string }) {
+      if (input.amount !== undefined) {
+        let cents: number;
+        try {
+          cents = toCents(input.amount);
+        } catch {
+          throw new ServiceError("invalid_input", "The amount is not a valid money value.");
+        }
+        if (cents <= 0) throw new ServiceError("invalid_input", "The amount must be positive.");
+      }
+      return openFor(input.studentId, input.branchId, input.amount ?? null);
+    },
+
+    /** Cash entry's picker: students with at least one open invoice in a branch of `scope` (payments.record_cash). Cash with nothing to pay cannot be verified (E4). */
+    async cashStudents(input: { scope: Scope; search: string; limit?: number }) {
+      const term = input.search.trim().slice(0, 100);
+      if (term.length < 2 || hasNoBranch(input.scope)) return { students: [] };
+      const like = `%${likeEscape(term)}%`;
+      const conds: SQL[] = [inArray(invoice.status, [...OPEN_INVOICE_STATUSES]), sql`(${student.fullName} ILIKE ${like} OR ${student.studentNo} ILIKE ${like})`];
+      if (input.scope !== "all") conds.push(inArray(invoice.branchId, input.scope));
+      const students = await db
+        .select({ studentId: student.id, studentNo: student.studentNo, fullName: student.fullName, branchId: branch.id, branchName: branch.name, openInvoices: sqlCount })
+        .from(invoice)
+        .innerJoin(student, eq(student.id, invoice.studentId))
+        .innerJoin(branch, eq(branch.id, invoice.branchId))
+        .where(and(...conds))
+        .groupBy(student.id, student.studentNo, student.fullName, branch.id, branch.name)
+        .orderBy(asc(student.fullName), asc(student.studentNo), asc(student.id), asc(branch.name), asc(branch.id))
+        .limit(Math.min(Math.max(input.limit ?? 8, 1), 20));
+      return { students };
+    },
+
+    /** Filter and form options: active methods, active bank accounts and the branches of `scope`. */
+    async options(input: { scope: Scope }) {
+      if (hasNoBranch(input.scope)) return { methods: [], bankAccounts: [], branches: [] };
+      const inScope = (col: any) => (input.scope === "all" ? undefined : inArray(col, input.scope));
+      const methods = await db.select({ id: paymentMethod.id, type: paymentMethod.type, label: paymentMethod.label }).from(paymentMethod).where(eq(paymentMethod.isActive, true)).orderBy(asc(paymentMethod.label), asc(paymentMethod.id));
+      const bankAccounts = await db
+        .select({ id: bankAccount.id, branchId: bankAccount.branchId, bankName: bankAccount.bankName, accountName: bankAccount.accountName, accountEnd: sql<string>`right(${bankAccount.accountNumber}, 4)` })
+        .from(bankAccount)
+        .where(and(eq(bankAccount.isActive, true), inScope(bankAccount.branchId)))
+        .orderBy(asc(bankAccount.bankName), asc(bankAccount.id));
+      const branches = await db.select({ id: branch.id, name: branch.name }).from(branch).where(inScope(branch.id)).orderBy(asc(branch.name), asc(branch.id));
+      return { methods, bankAccounts, branches };
+    },
+  };
+}
+
+export type PaymentListRow = {
+  id: string;
+  status: string;
+  amount: string;
+  paidOn: string | null;
+  referenceNo: string | null;
+  submittedAt: Date;
+  verifiedAt: Date | null;
+  voidedAt: Date | null;
+  rejectionReason: string | null;
+  voidReason: string | null;
+  studentId: string;
+  studentNo: string;
+  studentName: string;
+  branchId: string;
+  branchName: string;
+  methodId: string;
+  methodType: string;
+  methodLabel: string;
+  bankName: string | null;
+  bankAccountEnd: string | null;
+  hasSlip: boolean;
+  receiptNo: string | null;
+};
 
 export type PaymentService = ReturnType<typeof createPaymentService>;

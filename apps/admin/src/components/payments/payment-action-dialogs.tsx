@@ -1,7 +1,7 @@
 "use client"
 
-import { useState } from "react"
-import type { ReactNode } from "react"
+import { useEffect, useState } from "react"
+import type { FormEvent } from "react"
 
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -13,106 +13,223 @@ import {
   DialogTitle,
 } from "@workspace/ui/components/dialog"
 import { Input } from "@workspace/ui/components/input"
-import { Label } from "@workspace/ui/components/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
 import { Textarea } from "@workspace/ui/components/textarea"
 import {
+  BadgeCheckIcon,
   BanIcon,
   BanknoteIcon,
-  CheckCircle2Icon,
-  CircleAlertIcon,
-  InfoIcon,
-  LockIcon,
-  ReceiptTextIcon,
-  WrenchIcon,
-  XCircleIcon,
+  SearchIcon,
+  TriangleAlertIcon,
+  XIcon,
 } from "lucide-react"
 
-import { formatLkr } from "@/lib/courses-data"
 import {
-  getInvoiceBalance,
-  getInvoiceById,
-  invoiceDirectory,
-  isInvoiceOpen,
-  paymentMethodLabels,
-} from "@/lib/invoices-data"
+  Field,
+  ServerError,
+} from "@/components/fee-structures/fee-structure-form-dialog"
+import { OrganizationDayGate } from "@/components/organization/organization-day-gate"
 import {
-  CASHIER_NAME,
-  getActiveAllocations,
-  getCommissionPreview,
-  getNextReceiptNumber,
-  getPaymentHandler,
-  getProjectedInvoiceBalance,
-  getTargetInvoiceNumbers,
-  paymentDirectory,
-  proposeAllocations,
-  type PaymentAllocationRecord,
-  type PaymentRecord,
-} from "@/lib/payments-data"
-import { MOCK_TODAY, formatDateTime } from "@/lib/students-data"
+  REASON_MAX,
+  REFERENCE_MAX,
+  allocationCheck,
+  buildCashBody,
+  draftFromSplit,
+  fromCents,
+  toCents,
+  validateCash,
+  validateReason,
+} from "@/hooks/payments/payment-form"
+import type { AllocationCheck, CashDraft } from "@/hooks/payments/payment-form"
+import { formatMoney, itemText } from "@/hooks/payments/payment-view"
+import type {
+  OpenInvoice,
+  OpenItem,
+  PaymentRow,
+} from "@/hooks/payments/types"
+import {
+  useRecordCash,
+  useRejectPayment,
+  useVerifyPayment,
+  useVoidPayment,
+} from "@/hooks/payments/use-payment-mutations"
+import {
+  useCashOpenItems,
+  useCashStudents,
+  usePaymentDetail,
+  usePaymentOpenItems,
+} from "@/hooks/payments/use-payments"
+import { useDaySubmitBlocked } from "@/hooks/organization/use-organization-day"
+import { ApiError } from "@/lib/api-client"
+import { formatDisplayDate } from "@/lib/students-data"
 
-export type PaymentAction = "verify" | "reject" | "void" | "allocation" | "cash"
+const errorText = (e: unknown, fallback: string) =>
+  e instanceof ApiError ? e.message : fallback
 
-type PaymentActionDialogProps = {
-  action: PaymentAction | null
-  payment: PaymentRecord | null
-  onOpenChange: (open: boolean) => void
-  onCompleted: (message: string) => void
+/** A value that follows `value` after it has stayed still for `ms`: a box typed into does not ask the server on every key. */
+function useDebounced<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value)
+  useEffect(() => {
+    const t = window.setTimeout(() => setSettled(value), ms)
+    return () => window.clearTimeout(t)
+  }, [value, ms])
+  return settled
 }
 
-export function PaymentActionDialog({
-  action,
-  payment,
-  onOpenChange,
-  onCompleted,
-}: PaymentActionDialogProps) {
-  const open = action !== null && (action === "cash" || payment !== null)
-
+/**
+ * The allocator: every open item of the student, grouped by invoice and ordered by due date, with a box for how much of the payment goes to it. The
+ * lines must add up to the payment exactly (E4); the total below says what is left. The server checks them again when the form is sent.
+ */
+function AllocationEditor({
+  idPrefix,
+  invoices,
+  items,
+  draft,
+  check,
+  paymentAmount,
+  disabled,
+  onChange,
+}: {
+  idPrefix: string
+  invoices: OpenInvoice[]
+  items: OpenItem[]
+  draft: Record<string, string>
+  check: AllocationCheck
+  paymentAmount: string
+  disabled: boolean
+  onChange: (itemId: string, value: string) => void
+}) {
+  const ordered = [...invoices].sort(
+    (a, b) => a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id)
+  )
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
-        {action === "verify" && payment ? (
-          <VerifyForm
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3 rounded-lg border p-3">
+        {ordered.map((invoice) => (
+          <div key={invoice.id} className="flex flex-col gap-2">
+            <p className="text-xs font-medium text-muted-foreground">
+              Invoice due {formatDisplayDate(invoice.dueDate)}
+            </p>
+            {items
+              .filter((i) => i.invoiceId === invoice.id)
+              .map((item) => {
+                const id = `${idPrefix}-${item.itemId}`
+                const error = check.rowErrors[item.itemId]
+                return (
+                  <div
+                    key={item.itemId}
+                    className="grid grid-cols-[1fr_9rem] items-start gap-3"
+                  >
+                    <div className="flex flex-col">
+                      <label htmlFor={id} className="text-sm">
+                        {itemText(item)}
+                      </label>
+                      <span className="text-xs text-muted-foreground tabular-nums">
+                        Owes {formatMoney(item.outstanding)}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <Input
+                        id={id}
+                        inputMode="decimal"
+                        value={draft[item.itemId] ?? ""}
+                        onChange={(e) => onChange(item.itemId, e.target.value)}
+                        disabled={disabled}
+                        placeholder="0.00"
+                        className="text-right tabular-nums"
+                        aria-invalid={error ? true : undefined}
+                        aria-describedby={error ? `${id}-error` : undefined}
+                      />
+                      {error ? (
+                        <p
+                          id={`${id}-error`}
+                          role="alert"
+                          className="text-xs text-destructive"
+                        >
+                          {error}
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              })}
+          </div>
+        ))}
+      </div>
+      <div
+        role="status"
+        aria-live="polite"
+        className={
+          check.canSubmit
+            ? "flex items-center justify-between gap-3 rounded-lg border border-emerald-600/20 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-400"
+            : "flex items-center justify-between gap-3 rounded-lg border bg-muted/40 px-3 py-2 text-sm"
+        }
+      >
+        <span className="tabular-nums">
+          Allocated {formatMoney(fromCents(check.allocatedCents))} of{" "}
+          {formatMoney(paymentAmount)}
+        </span>
+        <span className="text-xs tabular-nums">
+          {check.canSubmit
+            ? "Fully allocated"
+            : check.remainingCents > 0
+              ? `${formatMoney(fromCents(check.remainingCents))} left`
+              : check.remainingCents < 0
+                ? `${formatMoney(fromCents(-check.remainingCents))} over`
+                : ""}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+type DoneHandler = (message: string) => void
+
+/** Verify: allocate the payment to what the student owes, issue the receipt. Starts from the split the server would make. */
+export function VerifyPaymentDialog({
+  payment,
+  open,
+  onOpenChange,
+  onDone,
+}: {
+  payment: PaymentRow | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onDone: DoneHandler
+}) {
+  const [saving, setSaving] = useState(false)
+  return (
+    <Dialog
+      open={open && payment !== null}
+      onOpenChange={(next) => {
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent
+        showCloseButton={!saving}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <BadgeCheckIcon className="size-4" aria-hidden="true" />
+            Verify payment
+          </DialogTitle>
+          <DialogDescription>
+            {payment
+              ? `${payment.studentName} · ${payment.studentNo} · ${formatMoney(payment.amount)}`
+              : ""}
+          </DialogDescription>
+        </DialogHeader>
+        {open && payment ? (
+          <VerifyBody
             key={payment.id}
             payment={payment}
+            onSaving={setSaving}
             onCancel={() => onOpenChange(false)}
-            onCompleted={onCompleted}
-          />
-        ) : null}
-        {action === "reject" && payment ? (
-          <RejectForm
-            key={payment.id}
-            payment={payment}
-            onCancel={() => onOpenChange(false)}
-            onCompleted={onCompleted}
-          />
-        ) : null}
-        {action === "void" && payment ? (
-          <VoidForm
-            key={payment.id}
-            payment={payment}
-            onCancel={() => onOpenChange(false)}
-            onCompleted={onCompleted}
-          />
-        ) : null}
-        {action === "allocation" && payment ? (
-          <AllocationForm
-            key={payment.id}
-            payment={payment}
-            onCancel={() => onOpenChange(false)}
-            onCompleted={onCompleted}
-          />
-        ) : null}
-        {action === "cash" ? (
-          <CashForm
-            onCancel={() => onOpenChange(false)}
-            onCompleted={onCompleted}
+            onDone={(message) => {
+              onOpenChange(false)
+              onDone(message)
+            }}
           />
         ) : null}
       </DialogContent>
@@ -120,1253 +237,645 @@ export function PaymentActionDialog({
   )
 }
 
-function VerifyForm({
+function VerifyBody({
   payment,
+  onSaving,
   onCancel,
-  onCompleted,
+  onDone,
 }: {
-  payment: PaymentRecord
+  payment: PaymentRow
+  onSaving: (saving: boolean) => void
   onCancel: () => void
-  onCompleted: (message: string) => void
+  onDone: DoneHandler
 }) {
-  const [submitted, setSubmitted] = useState(false)
-  const receiptNo = getNextReceiptNumber(
-    paymentDirectory,
-    payment.branchId,
-    MOCK_TODAY
-  )
-  const activeAllocations = getActiveAllocations(payment)
-  const commission = getCommissionPreview(payment)
-  const invoiceImpacts = getInvoiceImpacts(activeAllocations)
-
-  if (submitted) {
+  const query = usePaymentOpenItems(payment.id)
+  if (query.isError) {
     return (
-      <>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <CheckCircle2Icon className="size-4" aria-hidden="true" />
-            Verification preview
-          </DialogTitle>
-          <DialogDescription>
-            Preview of verifying {payment.referenceNo ?? payment.id} for{" "}
-            {payment.studentName}.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex flex-col gap-4" role="status">
-          <div className="flex items-start gap-3 rounded-lg border border-emerald-600/20 bg-emerald-500/10 p-4 text-emerald-800 dark:text-emerald-300">
-            <CheckCircle2Icon
-              className="mt-0.5 size-5 shrink-0"
-              aria-hidden="true"
-            />
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium">
-                Payment would be verified
-              </span>
-              <p className="text-sm">
-                {formatLkr(payment.amount)} would be allocated to the target
-                invoice and a receipt would be issued.
-              </p>
-            </div>
-          </div>
-
-          <PaymentPreview payment={payment} />
-          <AllocationPreviewTable allocations={activeAllocations} />
-
-          <div className="flex flex-col gap-2 rounded-lg border p-4 text-sm">
-            <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-              Side effects
-            </span>
-            <SideEffectRow
-              icon={<ReceiptTextIcon aria-hidden="true" />}
-              label="Receipt"
-              value={`${receiptNo} would be issued.`}
-            />
-            {invoiceImpacts.map((impact) => (
-              <SideEffectRow
-                key={impact.invoiceId}
-                icon={<CheckCircle2Icon aria-hidden="true" />}
-                label={impact.invoiceNo}
-                value={`Balance after verification: ${formatLkr(impact.balance)}.`}
-              />
-            ))}
-            <SideEffectRow
-              icon={<WrenchIcon aria-hidden="true" />}
-              label="Commission"
-              value={
-                commission.entries > 0
-                  ? `${commission.entries} ${commission.entries === 1 ? "entry" : "entries"} would be created · illustrative ${formatLkr(commission.estimatedAmount)} (module-dependent).`
-                  : "No commission entries would be created."
-              }
-            />
-          </div>
-
-          <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-            <CircleAlertIcon
-              className="mt-0.5 size-4 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              Demo preview only. The payment is not verified and nothing is
-              saved.
-            </span>
-          </div>
-        </div>
-
-        <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => setSubmitted(false)}>
-            Back to review
-          </Button>
-          <Button
-            onClick={() => {
-              onCancel()
-              onCompleted(
-                `Verification preview closed for ${payment.referenceNo ?? payment.id} — receipt ${receiptNo} was previewed; nothing was saved.`
-              )
-            }}
-          >
-            Done
-          </Button>
-        </DialogFooter>
-      </>
-    )
-  }
-
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          <CheckCircle2Icon className="size-4" aria-hidden="true" />
-          Verify payment
-        </DialogTitle>
-        <DialogDescription>
-          Check the reference, proof and allocation before verifying. A receipt
-          and commission entries are side effects of verification.
-        </DialogDescription>
-      </DialogHeader>
-
       <div className="flex flex-col gap-4">
-        <PaymentPreview payment={payment} />
-
-        <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
-          <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            Target invoice
-            {getTargetInvoiceNumbers(payment).length === 1 ? "" : "s"}:{" "}
-            {getTargetInvoiceNumbers(payment).join(", ") || "none"}. The
-            proposed allocation is shown in the next step.
-          </span>
-        </div>
-      </div>
-
-      <DialogFooter className="gap-2">
-        <Button variant="outline" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button onClick={() => setSubmitted(true)}>Review verification</Button>
-      </DialogFooter>
-    </>
-  )
-}
-
-function RejectForm({
-  payment,
-  onCancel,
-  onCompleted,
-}: {
-  payment: PaymentRecord
-  onCancel: () => void
-  onCompleted: (message: string) => void
-}) {
-  const [reason, setReason] = useState("")
-  const [error, setError] = useState<string | null>(null)
-  const [submitted, setSubmitted] = useState(false)
-
-  if (submitted) {
-    return (
-      <>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <XCircleIcon className="size-4" aria-hidden="true" />
-            Rejection preview
-          </DialogTitle>
-          <DialogDescription>
-            Preview of rejecting {payment.referenceNo ?? payment.id}.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex flex-col gap-4" role="status">
-          <div className="flex items-start gap-3 rounded-lg border border-red-600/20 bg-red-500/10 p-4 text-red-800 dark:text-red-300">
-            <XCircleIcon
-              className="mt-0.5 size-5 shrink-0"
-              aria-hidden="true"
-            />
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium">
-                Payment would be rejected
-              </span>
-              <p className="text-sm">
-                No receipt or commission entries would be created, and invoice
-                balances stay unchanged.
-              </p>
-            </div>
-          </div>
-
-          <PaymentPreview payment={payment} />
-          <PreviewField label="Reason" value={reason} />
-
-          <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-            <CircleAlertIcon
-              className="mt-0.5 size-4 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              Demo preview only. The payment is not rejected and nothing is
-              saved.
-            </span>
-          </div>
-        </div>
-
-        <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => setSubmitted(false)}>
-            Back
-          </Button>
-          <Button
-            variant="destructive"
-            onClick={() => {
-              onCancel()
-              onCompleted(
-                `Rejection preview closed for ${payment.referenceNo ?? payment.id} — no receipt or commission entries were created; nothing was saved.`
-              )
-            }}
-          >
-            Done
-          </Button>
-        </DialogFooter>
-      </>
-    )
-  }
-
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          <XCircleIcon className="size-4" aria-hidden="true" />
-          Reject payment
-        </DialogTitle>
-        <DialogDescription>
-          Rejecting requires a reason. The payment stays in the register for
-          audit and is not counted as paid.
-        </DialogDescription>
-      </DialogHeader>
-
-      <div className="flex flex-col gap-4">
-        <PaymentPreview payment={payment} />
-
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="payment-reject-reason">
-            <span>
-              Reason
-              <span className="ml-0.5 text-destructive" aria-hidden="true">
-                *
-              </span>
-            </span>
-          </Label>
-          <Textarea
-            id="payment-reject-reason"
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            placeholder="e.g. Reference not found on the bank statement"
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? "payment-reject-reason-error" : undefined}
-          />
-          {error ? (
-            <p
-              id="payment-reject-reason-error"
-              className="text-xs text-destructive"
-            >
-              {error}
-            </p>
-          ) : null}
-        </div>
-
-        <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
-          <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            A rejected payment keeps its submitted reference and reason for the
-            audit trail. The student would need to submit a new payment.
-          </span>
-        </div>
-      </div>
-
-      <DialogFooter className="gap-2">
-        <Button variant="outline" onClick={onCancel}>
-          Keep pending
-        </Button>
-        <Button
-          variant="destructive"
-          onClick={() => {
-            if (!reason.trim()) {
-              setError("Give a short reason for rejecting the payment.")
-              return
-            }
-            setError(null)
-            setSubmitted(true)
-          }}
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 text-sm text-destructive"
         >
-          Preview rejection
-        </Button>
-      </DialogFooter>
-    </>
-  )
-}
-
-function VoidForm({
-  payment,
-  onCancel,
-  onCompleted,
-}: {
-  payment: PaymentRecord
-  onCancel: () => void
-  onCompleted: (message: string) => void
-}) {
-  const [reason, setReason] = useState("")
-  const [error, setError] = useState<string | null>(null)
-  const [submitted, setSubmitted] = useState(false)
-  const activeAllocations = getActiveAllocations(payment)
-  const activeTotal = activeAllocations.reduce(
-    (total, allocation) => total + allocation.amount,
-    0
-  )
-  const commission = getCommissionPreview(payment)
-
-  if (submitted) {
-    return (
-      <>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <BanIcon className="size-4" aria-hidden="true" />
-            Void preview
-          </DialogTitle>
-          <DialogDescription>
-            Preview of voiding {payment.referenceNo ?? payment.id}.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex flex-col gap-4" role="status">
-          <div className="flex items-start gap-3 rounded-lg border border-red-600/20 bg-red-500/10 p-4 text-red-800 dark:text-red-300">
-            <BanIcon className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium">
-                Payment would be voided
-              </span>
-              <p className="text-sm">
-                Allocations are reversed, not deleted. The receipt would be
-                voided and the invoice balances would reopen.
-              </p>
-            </div>
-          </div>
-
-          <PaymentPreview payment={payment} />
-          <PreviewField label="Reason" value={reason} />
-          <PreviewField
-            label="Allocations to reverse"
-            value={`${activeAllocations.length} · ${formatLkr(activeTotal)}`}
-          />
-          <PreviewField
-            label="Receipt to void"
-            value={payment.receiptNo ?? "No receipt on record"}
-          />
-          <PreviewField
-            label="Commission reversals"
-            value={
-              commission.entries > 0
-                ? `${commission.entries} reversal ${commission.entries === 1 ? "entry" : "entries"} · illustrative ${formatLkr(commission.estimatedAmount)}`
-                : "None"
-            }
-          />
-
-          <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-            <CircleAlertIcon
-              className="mt-0.5 size-4 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              Demo preview only. The payment is not voided and nothing is saved.
-            </span>
-          </div>
-        </div>
-
-        <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => setSubmitted(false)}>
-            Back
-          </Button>
-          <Button
-            variant="destructive"
-            onClick={() => {
-              onCancel()
-              onCompleted(
-                `Void preview closed for ${payment.referenceNo ?? payment.id} — allocations and receipt would be reversed; nothing was saved.`
-              )
-            }}
-          >
-            Done
-          </Button>
-        </DialogFooter>
-      </>
-    )
-  }
-
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          <BanIcon className="size-4" aria-hidden="true" />
-          Void payment
-        </DialogTitle>
-        <DialogDescription>
-          Voiding reverses every active allocation and the receipt. The payment
-          record is kept for audit.
-        </DialogDescription>
-      </DialogHeader>
-
-      <div className="flex flex-col gap-4">
-        <PaymentPreview payment={payment} />
-
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="payment-void-reason">
-            <span>
-              Reason
-              <span className="ml-0.5 text-destructive" aria-hidden="true">
-                *
-              </span>
-            </span>
-          </Label>
-          <Textarea
-            id="payment-void-reason"
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            placeholder="e.g. Duplicate transfer confirmed by the branch"
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? "payment-void-reason-error" : undefined}
-          />
-          {error ? (
-            <p
-              id="payment-void-reason-error"
-              className="text-xs text-destructive"
+          <span>
+            {errorText(query.error, "Could not load what this payment can be allocated to.")}
+          </span>
+          {/* A refusal about the payment itself (someone else acted first) will not change by asking again. */}
+          {query.error instanceof ApiError && query.error.status < 500 ? null : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void query.refetch()}
             >
-              {error}
-            </p>
-          ) : null}
-        </div>
-
-        <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
-          <LockIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            Allocations are marked reversed instead of being removed. Receipts
-            and commission entries keep their audit relationship to the payment.
-          </span>
-        </div>
-      </div>
-
-      <DialogFooter className="gap-2">
-        <Button variant="outline" onClick={onCancel}>
-          Keep verified
-        </Button>
-        <Button
-          variant="destructive"
-          onClick={() => {
-            if (!reason.trim()) {
-              setError("Give a short reason for voiding the payment.")
-              return
-            }
-            setError(null)
-            setSubmitted(true)
-          }}
-        >
-          Preview void
-        </Button>
-      </DialogFooter>
-    </>
-  )
-}
-
-function AllocationForm({
-  payment,
-  onCancel,
-  onCompleted,
-}: {
-  payment: PaymentRecord
-  onCancel: () => void
-  onCompleted: (message: string) => void
-}) {
-  const editable = getActiveAllocations(payment)
-  const [amounts, setAmounts] = useState<Record<string, string>>(() =>
-    Object.fromEntries(
-      editable.map((allocation) => [allocation.id, String(allocation.amount)])
-    )
-  )
-  const [error, setError] = useState<string | null>(null)
-  const [submitted, setSubmitted] = useState(false)
-
-  const updatedAllocations = editable.map((allocation) => ({
-    ...allocation,
-    amount: Number(amounts[allocation.id]) || 0,
-  }))
-  const allocatedTotal = updatedAllocations.reduce(
-    (total, allocation) => total + allocation.amount,
-    0
-  )
-  const difference = payment.amount - allocatedTotal
-  const invoiceImpacts = getReallocationImpacts(payment, updatedAllocations)
-  const commission = getCommissionPreview({
-    ...payment,
-    allocations: updatedAllocations,
-  })
-
-  if (editable.length === 0) {
-    return (
-      <>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <WrenchIcon className="size-4" aria-hidden="true" />
-            Adjust allocation
-          </DialogTitle>
-          <DialogDescription>
-            This payment has no active allocation to adjust.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="flex items-start gap-2 rounded-md border px-3 py-2.5 text-sm text-muted-foreground">
-          <InfoIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span>
-            Rejected or voided payments do not carry an active allocation.
-          </span>
+              Try again
+            </Button>
+          )}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onCancel}>
+          <Button type="button" variant="outline" onClick={onCancel}>
             Close
           </Button>
         </DialogFooter>
-      </>
+      </div>
     )
   }
-
-  if (submitted) {
+  if (!query.data) {
     return (
-      <>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <WrenchIcon className="size-4" aria-hidden="true" />
-            Allocation preview
-          </DialogTitle>
-          <DialogDescription>
-            Preview of the new split for {payment.referenceNo ?? payment.id}.
-          </DialogDescription>
-        </DialogHeader>
+      <p role="status" className="text-sm text-muted-foreground">
+        Loading what the student owes…
+      </p>
+    )
+  }
+  return (
+    <VerifyForm
+      payment={payment}
+      data={query.data}
+      onSaving={onSaving}
+      onCancel={onCancel}
+      onDone={onDone}
+    />
+  )
+}
 
-        <div className="flex flex-col gap-4" role="status">
-          <div className="flex items-start gap-3 rounded-lg border border-emerald-600/20 bg-emerald-500/10 p-4 text-emerald-800 dark:text-emerald-300">
-            <CheckCircle2Icon
-              className="mt-0.5 size-5 shrink-0"
-              aria-hidden="true"
-            />
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium">
-                Allocation ready to apply
-              </span>
-              <p className="text-sm">
-                {formatLkr(payment.amount)} would be split across{" "}
-                {updatedAllocations.length}{" "}
-                {updatedAllocations.length === 1
-                  ? "invoice line"
-                  : "invoice lines"}
-                .
-              </p>
-            </div>
-          </div>
+function VerifyForm({
+  payment,
+  data,
+  onSaving,
+  onCancel,
+  onDone,
+}: {
+  payment: PaymentRow
+  data: { invoices: OpenInvoice[]; items: OpenItem[]; defaultSplit: Parameters<typeof draftFromSplit>[1] }
+  onSaving: (saving: boolean) => void
+  onCancel: () => void
+  onDone: DoneHandler
+}) {
+  const verify = useVerifyPayment()
+  const [draft, setDraft] = useState(() =>
+    draftFromSplit(data.items, data.defaultSplit)
+  )
+  const [serverError, setServerError] = useState<string | null>(null)
+  const check = allocationCheck({
+    paymentAmount: payment.amount,
+    items: data.items,
+    draft,
+  })
+  const saving = verify.isPending
+  const nothingOpen = data.items.length === 0
 
-          <AllocationPreviewTable allocations={updatedAllocations} />
-
-          <div className="flex flex-col gap-2 rounded-lg border p-4 text-sm">
-            <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-              Side effects
-            </span>
-            {invoiceImpacts.map((impact) => (
-              <SideEffectRow
-                key={impact.invoiceId}
-                icon={<CheckCircle2Icon aria-hidden="true" />}
-                label={impact.invoiceNo}
-                value={`Balance after reallocation: ${formatLkr(impact.balance)}.`}
-              />
-            ))}
-            <SideEffectRow
-              icon={<ReceiptTextIcon aria-hidden="true" />}
-              label="Receipt"
-              value={`${payment.receiptNo ?? "Receipt"} stays issued for the same ${formatLkr(payment.amount)} total.`}
-            />
-            <SideEffectRow
-              icon={<WrenchIcon aria-hidden="true" />}
-              label="Commission"
-              value={
-                commission.entries > 0
-                  ? `${commission.entries} ${commission.entries === 1 ? "entry" : "entries"} would be recalculated · illustrative ${formatLkr(commission.estimatedAmount)}.`
-                  : "No commission entries would remain."
-              }
-            />
-          </div>
-
-          <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-            <CircleAlertIcon
-              className="mt-0.5 size-4 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              Demo preview only. Applying this split would not change the
-              invoice total or receipt amount, and nothing is saved.
-            </span>
-          </div>
-        </div>
-
-        <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => setSubmitted(false)}>
-            Back to edit
-          </Button>
-          <Button
-            onClick={() => {
-              onCancel()
-              onCompleted(
-                `Allocation preview closed for ${payment.referenceNo ?? payment.id} — nothing was saved.`
-              )
-            }}
-          >
-            Done
-          </Button>
-        </DialogFooter>
-      </>
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (saving || !check.canSubmit) return
+    setServerError(null)
+    onSaving(true)
+    verify.mutate(
+      { id: payment.id, allocations: check.lines },
+      {
+        onSuccess: (result) =>
+          onDone(`Payment verified. Receipt ${result.receiptNo} issued.`),
+        onError: (e) =>
+          setServerError(errorText(e, "Could not verify the payment.")),
+        onSettled: () => onSaving(false),
+      }
     )
   }
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          <WrenchIcon className="size-4" aria-hidden="true" />
-          Adjust allocation
-        </DialogTitle>
-        <DialogDescription>
-          Split {formatLkr(payment.amount)} across the target invoice lines. The
-          total must match the payment amount.
-        </DialogDescription>
-      </DialogHeader>
-
-      <div className="flex flex-col gap-4">
-        <PaymentPreview payment={payment} />
-
-        <div className="flex flex-col gap-3">
-          {editable.map((allocation) => (
-            <div
-              key={allocation.id}
-              className="grid grid-cols-1 gap-2 rounded-lg border p-3 sm:grid-cols-[1fr_auto] sm:items-end"
-            >
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-sm font-medium">
-                  {allocation.invoiceNo}
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  {allocation.itemDescription}
-                </span>
-              </div>
-              <div className="flex flex-col gap-1">
-                <Label
-                  htmlFor={`allocation-${allocation.id}`}
-                  className="text-xs text-muted-foreground"
-                >
-                  Amount (LKR)
-                </Label>
-                <Input
-                  id={`allocation-${allocation.id}`}
-                  type="number"
-                  min={0}
-                  step={1}
-                  inputMode="numeric"
-                  value={amounts[allocation.id] ?? ""}
-                  onChange={(event) =>
-                    setAmounts((current) => ({
-                      ...current,
-                      [allocation.id]: event.target.value,
-                    }))
-                  }
-                  className="w-full sm:w-36"
-                  aria-invalid={error ? true : undefined}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2.5 text-sm">
-          <span className="text-muted-foreground">
-            Payment amount {formatLkr(payment.amount)}
-          </span>
-          <span className="flex flex-wrap items-center gap-3">
-            <span>
-              Allocated{" "}
-              <span className="font-medium tabular-nums">
-                {formatLkr(allocatedTotal)}
-              </span>
-            </span>
-            <span
-              className={
-                difference === 0
-                  ? "text-emerald-700 dark:text-emerald-400"
-                  : "text-amber-700 dark:text-amber-400"
-              }
-            >
-              {difference === 0
-                ? "Balanced"
-                : difference > 0
-                  ? `${formatLkr(difference)} unallocated`
-                  : `${formatLkr(Math.abs(difference))} over`}
-            </span>
-          </span>
-        </div>
-
-        {error ? (
-          <p className="text-xs text-destructive" role="alert">
-            {error}
-          </p>
-        ) : null}
-
-        <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
-          <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+    <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
+      {nothingOpen ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-amber-600/20 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400"
+        >
+          <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span>
-            The invoice total and receipt amount never change when an allocation
-            is adjusted. Only the split across invoice lines changes.
+            This student owes nothing open in {payment.branchName}, so there is
+            nothing to allocate this payment to. Reject it, or issue the
+            invoice first and verify it afterwards.
           </span>
         </div>
-      </div>
-
-      <DialogFooter className="gap-2">
-        <Button variant="outline" onClick={onCancel}>
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground">
+            Split the payment across what the student owes. It starts from the
+            oldest due date first; change the amounts if the slip says
+            otherwise. A payment is allocated in full or not at all.
+          </p>
+          <AllocationEditor
+            idPrefix="vp"
+            invoices={data.invoices}
+            items={data.items}
+            draft={draft}
+            check={check}
+            paymentAmount={payment.amount}
+            disabled={saving}
+            onChange={(itemId, value) => {
+              setDraft((d) => ({ ...d, [itemId]: value }))
+              setServerError(null)
+            }}
+          />
+          <div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={saving}
+              onClick={() => setDraft(draftFromSplit(data.items, data.defaultSplit))}
+            >
+              Reset to the suggested split
+            </Button>
+          </div>
+        </>
+      )}
+      {!nothingOpen && check.error && !check.canSubmit ? (
+        <p className="text-sm text-muted-foreground">{check.error}</p>
+      ) : null}
+      <ServerError message={serverError} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>
           Cancel
         </Button>
-        <Button
-          onClick={() => {
-            if (
-              updatedAllocations.some((allocation) => allocation.amount < 0)
-            ) {
-              setError("Allocation amounts cannot be negative.")
-              return
-            }
-            if (difference !== 0) {
-              setError(
-                "The allocation total must match the payment amount exactly."
-              )
-              return
-            }
-            setError(null)
-            setSubmitted(true)
-          }}
-        >
-          Review allocation
+        <Button type="submit" disabled={saving || nothingOpen || !check.canSubmit}>
+          <BadgeCheckIcon data-icon="inline-start" />
+          {saving ? "Verifying…" : "Verify and issue receipt"}
         </Button>
       </DialogFooter>
-    </>
+    </form>
+  )
+}
+
+/** Reject (a pending payment) or void (a verified one): both need a reason, which the audit log keeps. Void says what it reverses. */
+export function ReasonDialog({
+  kind,
+  payment,
+  open,
+  onOpenChange,
+  onDone,
+}: {
+  kind: "reject" | "void"
+  payment: PaymentRow | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onDone: DoneHandler
+}) {
+  const [saving, setSaving] = useState(false)
+  const isVoid = kind === "void"
+  return (
+    <Dialog
+      open={open && payment !== null}
+      onOpenChange={(next) => {
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent showCloseButton={!saving} className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            {isVoid ? (
+              <BanIcon className="size-4" aria-hidden="true" />
+            ) : (
+              <XIcon className="size-4" aria-hidden="true" />
+            )}
+            {isVoid ? "Void payment" : "Reject payment"}
+          </DialogTitle>
+          <DialogDescription>
+            {payment
+              ? `${payment.studentName} · ${payment.studentNo} · ${formatMoney(payment.amount)}`
+              : ""}
+          </DialogDescription>
+        </DialogHeader>
+        {open && payment ? (
+          <ReasonForm
+            key={`${kind}-${payment.id}`}
+            kind={kind}
+            payment={payment}
+            onSaving={setSaving}
+            onCancel={() => onOpenChange(false)}
+            onDone={(message) => {
+              onOpenChange(false)
+              onDone(message)
+            }}
+          />
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function ReasonForm({
+  kind,
+  payment,
+  onSaving,
+  onCancel,
+  onDone,
+}: {
+  kind: "reject" | "void"
+  payment: PaymentRow
+  onSaving: (saving: boolean) => void
+  onCancel: () => void
+  onDone: DoneHandler
+}) {
+  const isVoid = kind === "void"
+  const reject = useRejectPayment()
+  const voidPayment = useVoidPayment()
+  const detail = usePaymentDetail(isVoid ? payment.id : null)
+  const [reason, setReason] = useState("")
+  const [reasonError, setReasonError] = useState<string | undefined>()
+  const [serverError, setServerError] = useState<string | null>(null)
+  const saving = reject.isPending || voidPayment.isPending
+
+  const active = detail.data?.allocations.filter((a) => a.reversedAt === null) ?? []
+  const activeTotal = active.reduce((s, a) => s + (toCents(a.amount) ?? 0), 0)
+  const receipt = detail.data?.receipts.find((r) => r.status === "issued")
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (saving) return
+    const checked = validateReason(reason)
+    if (checked.error !== null) {
+      setReasonError(checked.error)
+      return
+    }
+    setReasonError(undefined)
+    setServerError(null)
+    onSaving(true)
+    const handlers = {
+      onError: (e: unknown) =>
+        setServerError(
+          errorText(e, isVoid ? "Could not void the payment." : "Could not reject the payment.")
+        ),
+      onSettled: () => onSaving(false),
+    }
+    if (isVoid)
+      voidPayment.mutate(
+        { id: payment.id, reason: checked.value },
+        { ...handlers, onSuccess: () => onDone("Payment voided. Its allocations and receipt are reversed.") }
+      )
+    else
+      reject.mutate(
+        { id: payment.id, reason: checked.value },
+        { ...handlers, onSuccess: () => onDone("Payment rejected.") }
+      )
+  }
+
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
+      {isVoid ? (
+        detail.isError ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
+            <span>Could not load what this will reverse. {errorText(detail.error, "")}</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => void detail.refetch()}>
+              Try again
+            </Button>
+          </div>
+        ) : !detail.data ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Loading what this will reverse…
+          </p>
+        ) : (
+          <div className="flex flex-col gap-1 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
+            <span className="font-medium">Voiding reverses</span>
+            <span className="text-muted-foreground">
+              {active.length} {active.length === 1 ? "allocation" : "allocations"}{" "}
+              totalling {formatMoney(fromCents(activeTotal))}
+              {receipt ? ` and receipt ${receipt.receiptNo}` : ""}. The
+              invoices go back to owing that amount, and any commission that
+              was accrued from them is reversed. The record stays.
+            </span>
+          </div>
+        )
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          The payment is closed without touching any invoice. The reason is kept
+          in the audit log.
+        </p>
+      )}
+      <Field
+        id={`${kind}-reason`}
+        label="Reason"
+        required
+        error={reasonError}
+        hint={`${reason.trim().length}/${REASON_MAX}`}
+      >
+        <Textarea
+          id={`${kind}-reason`}
+          value={reason}
+          onChange={(e) => {
+            setReason(e.target.value)
+            setReasonError(undefined)
+            setServerError(null)
+          }}
+          disabled={saving}
+          maxLength={REASON_MAX + 100}
+          rows={3}
+          aria-invalid={reasonError ? true : undefined}
+          aria-describedby={reasonError ? `${kind}-reason-error` : undefined}
+          placeholder={isVoid ? "Why is this payment being voided?" : "Why is this payment being rejected?"}
+        />
+      </Field>
+      <ServerError message={serverError} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="destructive" disabled={saving}>
+          {saving ? (isVoid ? "Voiding…" : "Rejecting…") : isVoid ? "Void payment" : "Reject payment"}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+/** Cash received at the counter: recorded and verified in one step, allocated to what the student owes in one branch. */
+export function CashPaymentDialog({
+  open,
+  onOpenChange,
+  onDone,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onDone: DoneHandler
+}) {
+  const [saving, setSaving] = useState(false)
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent
+        showCloseButton={!saving}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <BanknoteIcon className="size-4" aria-hidden="true" />
+            Record cash payment
+          </DialogTitle>
+          <DialogDescription>
+            Cash is verified as it is recorded and a receipt is issued. It can
+            only be allocated to what the student owes in that branch.
+          </DialogDescription>
+        </DialogHeader>
+        {open ? (
+          <OrganizationDayGate>
+            {(today) => (
+              <CashForm
+                today={today}
+                onSaving={setSaving}
+                onCancel={() => onOpenChange(false)}
+                onDone={(message) => {
+                  onOpenChange(false)
+                  onDone(message)
+                }}
+              />
+            )}
+          </OrganizationDayGate>
+        ) : null}
+      </DialogContent>
+    </Dialog>
   )
 }
 
 function CashForm({
+  today,
+  onSaving,
   onCancel,
-  onCompleted,
+  onDone,
 }: {
+  today: string
+  onSaving: (saving: boolean) => void
   onCancel: () => void
-  onCompleted: (message: string) => void
+  onDone: DoneHandler
 }) {
-  const openInvoices = invoiceDirectory.filter(isInvoiceOpen)
-  const studentOptions = Array.from(
-    new Map(
-      openInvoices.map((invoice) => [invoice.studentId, invoice.studentName])
-    ).entries()
-  )
-    .map(([value, label]) => ({ value, label }))
-    .sort((left, right) => left.label.localeCompare(right.label))
+  const record = useRecordCash()
+  const dayBlocked = useDaySubmitBlocked()
+  const [form, setForm] = useState<CashDraft>({
+    studentId: "",
+    branchId: "",
+    amount: "",
+    paidOn: "",
+    referenceNo: "",
+  })
+  const [chosen, setChosen] = useState<string | null>(null)
+  const [input, setInput] = useState("")
+  const term = useDebounced(input.trim(), 300)
+  const [manual, setManual] = useState<Record<string, string> | null>(null)
+  const [errors, setErrors] = useState<ReturnType<typeof validateCash>>({})
+  const [serverError, setServerError] = useState<string | null>(null)
+  const saving = record.isPending
 
-  const [studentId, setStudentId] = useState(studentOptions[0]?.value ?? "")
-  const studentInvoices = openInvoices.filter(
-    (invoice) => invoice.studentId === studentId
-  )
-  const [invoiceId, setInvoiceId] = useState(studentInvoices[0]?.id ?? "")
-  const selectedInvoice =
-    studentInvoices.find((invoice) => invoice.id === invoiceId) ??
-    studentInvoices[0]
-  const [amount, setAmount] = useState(
-    selectedInvoice ? String(getInvoiceBalance(selectedInvoice)) : ""
-  )
-  const [receivedBy, setReceivedBy] = useState(CASHIER_NAME)
-  const [error, setError] = useState<string | null>(null)
-  const [submitted, setSubmitted] = useState(false)
+  const students = useCashStudents(term)
+  const resultsCurrent = term === input.trim()
+  const searching = !chosen && input.trim().length >= 2
 
-  const amountNumber = Number(amount) || 0
-  const referenceNo = `CASH-${2300 + paymentDirectory.filter((payment) => payment.method === "cash").length}`
-  const receiptNo = selectedInvoice
-    ? getNextReceiptNumber(
-        paymentDirectory,
-        selectedInvoice.branchId,
-        MOCK_TODAY
-      )
-    : "RCPT-—"
-  const allocations =
-    selectedInvoice && amountNumber > 0
-      ? proposeAllocations(
-          selectedInvoice,
-          amountNumber,
-          `cash-${referenceNo.toLowerCase()}`
-        )
-      : []
-  const allocatedTotal = allocations.reduce(
-    (total, allocation) => total + allocation.amount,
-    0
-  )
-  const balanceAfter = selectedInvoice
-    ? Math.max(getInvoiceBalance(selectedInvoice) - allocatedTotal, 0)
-    : 0
+  // The default split follows the amount once it has stopped changing; typing in a box takes over until "Fill oldest first".
+  const cents = toCents(form.amount)
+  const amountText = cents !== null && cents > 0 ? fromCents(cents) : ""
+  const askedAmount = useDebounced(amountText, 300)
+  const open = useCashOpenItems(form.studentId, form.branchId, askedAmount)
+  const loaded = open.data && !open.isPlaceholderData ? open.data : null
+  const draft = loaded
+    ? (manual ?? draftFromSplit(loaded.items, loaded.defaultSplit))
+    : {}
+  const settled = askedAmount === amountText
+  const check = allocationCheck({
+    paymentAmount: amountText || "0",
+    items: loaded?.items ?? [],
+    draft,
+  })
 
-  const cashierOptions = Array.from(
-    new Set([
-      CASHIER_NAME,
-      ...openInvoices.map((invoice) => getPaymentHandler(invoice.branchId)),
-    ])
-  ).map((value) => ({ value, label: value }))
-
-  function handleStudentChange(value: string) {
-    const nextInvoices = openInvoices.filter(
-      (invoice) => invoice.studentId === value
-    )
-    const nextInvoice = nextInvoices[0]
-
-    setStudentId(value)
-    setInvoiceId(nextInvoice?.id ?? "")
-    setAmount(nextInvoice ? String(getInvoiceBalance(nextInvoice)) : "")
+  function set<K extends keyof CashDraft>(key: K, value: CashDraft[K]) {
+    setForm((f) => ({ ...f, [key]: value }))
+    setErrors((e) => ({ ...e, [key === "studentId" ? "student" : key]: undefined }))
+    setServerError(null)
   }
 
-  function handleInvoiceChange(value: string) {
-    const nextInvoice = studentInvoices.find((invoice) => invoice.id === value)
-
-    setInvoiceId(value)
-    setAmount(nextInvoice ? String(getInvoiceBalance(nextInvoice)) : "")
+  function choose(s: { studentId: string; branchId: string; fullName: string; studentNo: string; branchName: string }) {
+    setForm((f) => ({ ...f, studentId: s.studentId, branchId: s.branchId }))
+    setChosen(`${s.fullName} · ${s.studentNo} · ${s.branchName}`)
+    setManual(null)
+    setErrors((e) => ({ ...e, student: undefined }))
   }
 
-  if (submitted && selectedInvoice) {
-    return (
-      <>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <BanknoteIcon className="size-4" aria-hidden="true" />
-            Cash recording preview
-          </DialogTitle>
-          <DialogDescription>
-            Preview of a staff-recorded cash payment for{" "}
-            {selectedInvoice.studentName}.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex flex-col gap-4" role="status">
-          <div className="flex items-start gap-3 rounded-lg border border-emerald-600/20 bg-emerald-500/10 p-4 text-emerald-800 dark:text-emerald-300">
-            <CheckCircle2Icon
-              className="mt-0.5 size-5 shrink-0"
-              aria-hidden="true"
-            />
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium">
-                Cash would be recorded as verified
-              </span>
-              <p className="text-sm">
-                {formatLkr(amountNumber)} would be recorded at the front desk
-                and verified immediately, without a student submission.
-              </p>
-            </div>
-          </div>
-
-          <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
-            <PreviewField label="Student" value={selectedInvoice.studentName} />
-            <PreviewField label="Branch" value={selectedInvoice.branchName} />
-            <PreviewField label="Amount" value={formatLkr(amountNumber)} />
-            <PreviewField label="Method" value="Cash" />
-            <PreviewField label="Reference" value={referenceNo} />
-            <PreviewField label="Received by" value={receivedBy} />
-            <PreviewField
-              label="Target invoice"
-              value={selectedInvoice.invoiceNo}
-            />
-            <PreviewField
-              label="Status after recording"
-              value="Verified immediately"
-            />
-          </dl>
-
-          <AllocationPreviewTable allocations={allocations} />
-
-          <div className="flex flex-col gap-2 rounded-lg border p-4 text-sm">
-            <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-              Side effects
-            </span>
-            <SideEffectRow
-              icon={<ReceiptTextIcon aria-hidden="true" />}
-              label="Receipt"
-              value={`${receiptNo} would be issued immediately.`}
-            />
-            <SideEffectRow
-              icon={<CheckCircle2Icon aria-hidden="true" />}
-              label={selectedInvoice.invoiceNo}
-              value={`Balance after cash recording: ${formatLkr(balanceAfter)}.`}
-            />
-            <SideEffectRow
-              icon={<WrenchIcon aria-hidden="true" />}
-              label="Commission"
-              value={
-                allocations.length > 0
-                  ? `${allocations.length} ${allocations.length === 1 ? "entry" : "entries"} would be created · illustrative ${formatLkr(Math.round(allocatedTotal * 0.1))} (module-dependent).`
-                  : "No commission entries would be created."
-              }
-            />
-          </div>
-
-          <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-            <CircleAlertIcon
-              className="mt-0.5 size-4 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              Demo preview only. Cash is recorded by staff, not submitted by a
-              student, and nothing is saved.
-            </span>
-          </div>
-        </div>
-
-        <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => setSubmitted(false)}>
-            Back to form
-          </Button>
-          <Button
-            onClick={() => {
-              onCancel()
-              onCompleted(
-                `Cash preview closed for ${selectedInvoice.studentName} — receipt ${receiptNo} was previewed; nothing was saved.`
-              )
-            }}
-          >
-            Done
-          </Button>
-        </DialogFooter>
-      </>
-    )
+  function clearStudent() {
+    setForm((f) => ({ ...f, studentId: "", branchId: "" }))
+    setChosen(null)
+    setInput("")
+    setManual(null)
   }
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (saving || dayBlocked) return
+    const found = validateCash(form, today)
+    setErrors(found)
+    if (Object.keys(found).length > 0) return
+    if (!loaded || !settled || !check.canSubmit) return
+    setServerError(null)
+    onSaving(true)
+    record.mutate(buildCashBody(form, check.lines), {
+      onSuccess: (r) => onDone(`Cash recorded and verified. Receipt ${r.receiptNo} issued.`),
+      onError: (e) => setServerError(errorText(e, "Could not record the cash payment.")),
+      onSettled: () => onSaving(false),
+    })
+  }
+
+  const nothingOpen = loaded !== null && loaded.items.length === 0
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          <BanknoteIcon className="size-4" aria-hidden="true" />
-          Record cash at the front desk
-        </DialogTitle>
-        <DialogDescription>
-          Cash is recorded by staff, not submitted by a student, and is verified
-          immediately. The receipt and commission entries below are a preview
-          only.
-        </DialogDescription>
-      </DialogHeader>
-
-      <div className="flex flex-col gap-4">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="cash-student">Student</Label>
-            <Select
-              items={studentOptions}
-              value={studentId}
-              onValueChange={(value) => handleStudentChange(value ?? "")}
-            >
-              <SelectTrigger id="cash-student" className="w-full">
-                <SelectValue placeholder="Select student" />
-              </SelectTrigger>
-              <SelectContent>
-                {studentOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+    <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
+      <Field id="cash-student" label="Student" required error={errors.student} hint="Only students with an open invoice in a branch you can record cash for.">
+        {chosen ? (
+          <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm">
+            <span className="truncate">{chosen}</span>
+            <Button type="button" variant="ghost" size="icon-xs" onClick={clearStudent} disabled={saving} aria-label="Choose a different student">
+              <XIcon />
+            </Button>
           </div>
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="cash-invoice">Target invoice</Label>
-            <Select
-              items={studentInvoices.map((invoice) => ({
-                value: invoice.id,
-                label: `${invoice.invoiceNo} · ${formatLkr(getInvoiceBalance(invoice))} due`,
-              }))}
-              value={invoiceId}
-              onValueChange={(value) => handleInvoiceChange(value ?? "")}
-            >
-              <SelectTrigger id="cash-invoice" className="w-full">
-                <SelectValue placeholder="Select invoice" />
-              </SelectTrigger>
-              <SelectContent>
-                {studentInvoices.map((invoice) => (
-                  <SelectItem key={invoice.id} value={invoice.id}>
-                    {invoice.invoiceNo} ·{" "}
-                    {formatLkr(getInvoiceBalance(invoice))} due
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="cash-amount">
-              <span>
-                Amount (LKR)
-                <span className="ml-0.5 text-destructive" aria-hidden="true">
-                  *
-                </span>
-              </span>
-            </Label>
-            <Input
-              id="cash-amount"
-              type="number"
-              min={1}
-              inputMode="numeric"
-              value={amount}
-              onChange={(event) => setAmount(event.target.value)}
-              aria-invalid={error ? true : undefined}
-            />
-            {selectedInvoice ? (
-              <p className="text-xs text-muted-foreground">
-                Invoice balance {formatLkr(getInvoiceBalance(selectedInvoice))}.
-              </p>
+        ) : (
+          <>
+            <div className="relative">
+              <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <Input
+                id="cash-student"
+                type="search"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder="Type at least two letters"
+                disabled={saving}
+                className="pl-8"
+                maxLength={100}
+                aria-invalid={errors.student ? true : undefined}
+              />
+            </div>
+            {searching ? (
+              !resultsCurrent || students.isPending ? (
+                <p role="status" className="text-xs text-muted-foreground">Searching…</p>
+              ) : students.isError ? (
+                <p role="alert" className="text-xs text-destructive">Could not search students. {errorText(students.error, "")}</p>
+              ) : students.data.students.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No student with an open invoice matches &ldquo;{term}&rdquo;.</p>
+              ) : (
+                <ul aria-label="Matching students" className="flex max-h-44 flex-col overflow-y-auto rounded-md border">
+                  {students.data.students.map((s) => (
+                    <li key={`${s.studentId}-${s.branchId}`}>
+                      <button
+                        type="button"
+                        onClick={() => choose(s)}
+                        className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+                      >
+                        <span className="truncate font-medium">{s.fullName}</span>
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {s.studentNo} · {s.branchName} · {s.openInvoices} open
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )
             ) : null}
-          </div>
+          </>
+        )}
+      </Field>
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="cash-received-by">Received by</Label>
-            <Select
-              items={cashierOptions}
-              value={receivedBy}
-              onValueChange={(value) => setReceivedBy(value ?? CASHIER_NAME)}
-            >
-              <SelectTrigger id="cash-received-by" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {cashierOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        {error ? (
-          <p className="text-xs text-destructive" role="alert">
-            {error}
-          </p>
-        ) : null}
-
-        <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
-          <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            Cash is verified immediately because a staff member counts it at the
-            desk. It never waits in the pending verification queue.
-          </span>
-        </div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <Field id="cash-amount" label="Amount (LKR)" required error={errors.amount}>
+          <Input
+            id="cash-amount"
+            inputMode="decimal"
+            value={form.amount}
+            onChange={(e) => {
+              set("amount", e.target.value)
+              setManual(null)
+            }}
+            disabled={saving}
+            placeholder="0.00"
+            className="tabular-nums"
+            aria-invalid={errors.amount ? true : undefined}
+            aria-describedby={errors.amount ? "cash-amount-error" : undefined}
+          />
+        </Field>
+        <Field id="cash-paid-on" label="Received on" optional error={errors.paidOn} hint="Defaults to today.">
+          <Input
+            id="cash-paid-on"
+            type="date"
+            value={form.paidOn}
+            max={today}
+            onChange={(e) => set("paidOn", e.target.value)}
+            disabled={saving}
+            aria-invalid={errors.paidOn ? true : undefined}
+            aria-describedby={errors.paidOn ? "cash-paid-on-error" : undefined}
+          />
+        </Field>
+        <Field id="cash-reference" label="Reference" optional error={errors.referenceNo}>
+          <Input
+            id="cash-reference"
+            value={form.referenceNo}
+            onChange={(e) => set("referenceNo", e.target.value)}
+            disabled={saving}
+            maxLength={REFERENCE_MAX + 20}
+            aria-invalid={errors.referenceNo ? true : undefined}
+            aria-describedby={errors.referenceNo ? "cash-reference-error" : undefined}
+          />
+        </Field>
       </div>
 
-      <DialogFooter className="gap-2">
-        <Button variant="outline" onClick={onCancel}>
+      {form.studentId ? (
+        open.isError ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
+            <span>Could not load what the student owes. {errorText(open.error, "")}</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => void open.refetch()}>
+              Try again
+            </Button>
+          </div>
+        ) : !loaded ? (
+          <p role="status" className="text-sm text-muted-foreground">Loading what the student owes…</p>
+        ) : nothingOpen ? (
+          <p role="alert" className="text-sm text-destructive">
+            This student owes nothing open in this branch, so there is nothing to allocate cash to.
+          </p>
+        ) : amountText === "" ? (
+          <p className="text-sm text-muted-foreground">Enter the amount to see how it is allocated.</p>
+        ) : (
+          <>
+            <AllocationEditor
+              idPrefix="cp"
+              invoices={loaded.invoices}
+              items={loaded.items}
+              draft={draft}
+              check={check}
+              paymentAmount={amountText}
+              disabled={saving}
+              onChange={(itemId, value) => {
+                setManual({ ...draft, [itemId]: value })
+                setServerError(null)
+              }}
+            />
+            <div>
+              <Button type="button" variant="ghost" size="sm" disabled={saving || manual === null} onClick={() => setManual(null)}>
+                Fill the oldest first
+              </Button>
+            </div>
+            {!check.canSubmit && check.error ? (
+              <p className="text-sm text-muted-foreground">{check.error}</p>
+            ) : null}
+          </>
+        )
+      ) : null}
+
+      <ServerError message={serverError} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>
           Cancel
         </Button>
-        <Button
-          onClick={() => {
-            if (!selectedInvoice) {
-              setError("Select a student and an open invoice first.")
-              return
-            }
-            if (!Number.isFinite(amountNumber) || amountNumber <= 0) {
-              setError("Enter an amount greater than zero.")
-              return
-            }
-            if (amountNumber > getInvoiceBalance(selectedInvoice)) {
-              setError("Cash cannot exceed the selected invoice balance.")
-              return
-            }
-            setError(null)
-            setSubmitted(true)
-          }}
-        >
-          Preview cash recording
+        <Button type="submit" disabled={saving || dayBlocked || !loaded || !settled || nothingOpen || !check.canSubmit}>
+          <BanknoteIcon data-icon="inline-start" />
+          {saving ? "Recording…" : "Record and verify"}
         </Button>
       </DialogFooter>
-    </>
-  )
-}
-
-function PaymentPreview({ payment }: { payment: PaymentRecord }) {
-  return (
-    <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
-      <PreviewField label="Student" value={payment.studentName} />
-      <PreviewField label="Branch" value={payment.branchName} />
-      <PreviewField label="Amount" value={formatLkr(payment.amount)} />
-      <PreviewField
-        label="Method"
-        value={paymentMethodLabels[payment.method]}
-      />
-      <PreviewField
-        label="Reference"
-        value={payment.referenceNo ?? payment.id}
-      />
-      <PreviewField
-        label="Submitted"
-        value={formatDateTime(payment.submittedAt)}
-      />
-    </dl>
-  )
-}
-
-function AllocationPreviewTable({
-  allocations,
-}: {
-  allocations: PaymentAllocationRecord[]
-}) {
-  if (allocations.length === 0) {
-    return (
-      <div className="flex items-start gap-2 rounded-md border px-3 py-2.5 text-sm text-muted-foreground">
-        <InfoIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <span>No allocation lines are available for this payment.</span>
-      </div>
-    )
-  }
-
-  return (
-    <div className="overflow-x-auto rounded-lg border">
-      <table className="w-full min-w-[460px] text-sm">
-        <thead className="bg-muted/40 text-left text-xs text-muted-foreground">
-          <tr>
-            <th className="px-3 py-2 font-medium">Invoice</th>
-            <th className="px-3 py-2 font-medium">Invoice line</th>
-            <th className="px-3 py-2 text-right font-medium">Amount</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y">
-          {allocations.map((allocation) => (
-            <tr key={allocation.id}>
-              <td className="px-3 py-2 font-medium">{allocation.invoiceNo}</td>
-              <td className="px-3 py-2 text-muted-foreground">
-                {allocation.itemDescription}
-              </td>
-              <td className="px-3 py-2 text-right tabular-nums">
-                {formatLkr(allocation.amount)}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-        <tfoot className="bg-muted/30">
-          <tr>
-            <td className="px-3 py-2 font-medium" colSpan={2}>
-              Total
-            </td>
-            <td className="px-3 py-2 text-right font-semibold tabular-nums">
-              {formatLkr(
-                allocations.reduce(
-                  (total, allocation) => total + allocation.amount,
-                  0
-                )
-              )}
-            </td>
-          </tr>
-        </tfoot>
-      </table>
-    </div>
-  )
-}
-
-function getInvoiceImpacts(allocations: PaymentAllocationRecord[]) {
-  return Array.from(
-    new Map(
-      allocations.map((allocation) => [
-        allocation.invoiceId,
-        allocation.invoiceNo,
-      ])
-    ).entries()
-  ).map(([invoiceId, invoiceNo]) => ({
-    invoiceId,
-    invoiceNo,
-    balance: getProjectedInvoiceBalance(invoiceId, allocations),
-  }))
-}
-
-function getReallocationImpacts(
-  payment: PaymentRecord,
-  nextAllocations: PaymentAllocationRecord[]
-) {
-  return Array.from(
-    new Map(
-      nextAllocations.map((allocation) => [
-        allocation.invoiceId,
-        allocation.invoiceNo,
-      ])
-    ).entries()
-  ).map(([invoiceId, invoiceNo]) => {
-    const invoice = getInvoiceById(invoiceId)
-    if (!invoice) return { invoiceId, invoiceNo, balance: 0 }
-
-    const current = getActiveAllocations(payment)
-      .filter((allocation) => allocation.invoiceId === invoiceId)
-      .reduce((total, allocation) => total + allocation.amount, 0)
-    const next = nextAllocations
-      .filter((allocation) => allocation.invoiceId === invoiceId)
-      .reduce((total, allocation) => total + allocation.amount, 0)
-
-    return {
-      invoiceId,
-      invoiceNo,
-      balance: Math.max(invoice.balance + current - next, 0),
-    }
-  })
-}
-
-function SideEffectRow({
-  icon,
-  label,
-  value,
-}: {
-  icon: ReactNode
-  label: string
-  value: string
-}) {
-  return (
-    <div className="flex items-start gap-2">
-      <span className="mt-0.5 text-muted-foreground [&>svg]:size-4">
-        {icon}
-      </span>
-      <span className="min-w-0">
-        <span className="font-medium">{label}: </span>
-        <span className="text-muted-foreground">{value}</span>
-      </span>
-    </div>
-  )
-}
-
-function PreviewField({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-        {label}
-      </dt>
-      <dd className="truncate text-sm" title={value}>
-        {value}
-      </dd>
-    </div>
+    </form>
   )
 }

@@ -1,7 +1,9 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useState } from "react"
+import type { KeyboardEvent, ReactNode } from "react"
 
+import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   Card,
@@ -9,176 +11,203 @@ import {
   CardHeader,
   CardTitle,
 } from "@workspace/ui/components/card"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@workspace/ui/components/dropdown-menu"
+import { Input } from "@workspace/ui/components/input"
+import {
+  Pagination,
+  PaginationContent,
+  PaginationEllipsis,
+  PaginationItem,
+} from "@workspace/ui/components/pagination"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@workspace/ui/components/select"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@workspace/ui/components/table"
+import {
+  BadgeCheckIcon,
   BanIcon,
   BanknoteIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ClockIcon,
-  CreditCardIcon,
+  EllipsisVerticalIcon,
   InfoIcon,
   RefreshCwIcon,
-  ShieldCheckIcon,
+  SearchIcon,
   TriangleAlertIcon,
+  WalletIcon,
   XIcon,
 } from "lucide-react"
 
 import {
-  PaymentActionDialog,
-  type PaymentAction,
+  CashPaymentDialog,
+  ReasonDialog,
+  VerifyPaymentDialog,
 } from "@/components/payments/payment-action-dialogs"
 import { PaymentDetailSheet } from "@/components/payments/payment-detail-sheet"
-import { PaymentFilters } from "@/components/payments/payment-filters"
-import { PaymentSummary } from "@/components/payments/payment-summary"
-import { PaymentTable } from "@/components/payments/payment-table"
-import { formatLkr } from "@/lib/courses-data"
-import { paymentMethodLabels, paymentStatusLabels } from "@/lib/invoices-data"
+import { PaymentMethodLabel } from "@/components/payments/payment-method-label"
+import { PaymentStatusBadge } from "@/components/payments/payment-status-badge"
+import { useOrganization } from "@/hooks/organization/use-organization"
 import {
-  getPaymentUsage,
-  getTargetInvoiceNumbers,
-  paymentDirectory,
-  paymentStatusTabs,
-  type PaymentRecord,
-  type PaymentStatus,
-} from "@/lib/payments-data"
+  ALL,
+  bankText,
+  branchFilterOptions,
+  clampPage,
+  dateRangeError,
+  formatInstant,
+  formatMoney,
+  hasActiveFilters,
+  methodFilterOptions,
+  nextTab,
+  pageCount,
+  paymentTabs,
+  shownRange,
+  statusLabels,
+  tabCount,
+  tabLabel,
+} from "@/hooks/payments/payment-view"
+import type { PaymentRow, PaymentTab } from "@/hooks/payments/types"
+import { usePaymentOptions, usePayments } from "@/hooks/payments/use-payments"
+import { usePagination } from "@/hooks/use-pagination"
+import { ApiError } from "@/lib/api-client"
 
+const tabIcons: Record<PaymentTab, ReactNode> = {
+  pending_verification: <ClockIcon aria-hidden="true" />,
+  verified: <BadgeCheckIcon aria-hidden="true" />,
+  rejected: <XIcon aria-hidden="true" />,
+  voided: <BanIcon aria-hidden="true" />,
+}
+
+type Action =
+  | { kind: "verify"; payment: PaymentRow }
+  | { kind: "reject"; payment: PaymentRow }
+  | { kind: "void"; payment: PaymentRow }
+
+/**
+ * Payments: a tab for each standing with its count, a search, filters for branch, method and the days a payment was submitted, a paged table, the detail
+ * sheet and the verify, reject, void and cash-entry dialogs, all from the server. What a caller sees is limited to the branches they may verify in.
+ */
 export function PaymentDirectory() {
-  const [activeStatus, setActiveStatus] = useState<PaymentStatus>(
-    "pending_verification"
-  )
+  const [activeTab, setActiveTab] = useState<PaymentTab>("pending_verification")
+  const [input, setInput] = useState("")
   const [search, setSearch] = useState("")
-  const [branchFilter, setBranchFilter] = useState("all")
-  const [methodFilter, setMethodFilter] = useState("all")
-  const [studentFilter, setStudentFilter] = useState("all")
-  const [submittedFrom, setSubmittedFrom] = useState("")
-  const [submittedTo, setSubmittedTo] = useState("")
+  const [branchId, setBranchId] = useState(ALL)
+  const [methodId, setMethodId] = useState(ALL)
+  const [from, setFrom] = useState("")
+  const [to, setTo] = useState("")
+  const [page, setPage] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [detailOpen, setDetailOpen] = useState(false)
-  const [action, setAction] = useState<PaymentAction | null>(null)
-  const [actionPayment, setActionPayment] = useState<PaymentRecord | null>(null)
+  const [action, setAction] = useState<Action | null>(null)
+  const [cashOpen, setCashOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
 
+  // Wait for a pause in typing before asking the server, and go back to the first page for a new search.
   useEffect(() => {
-    if (!isRefreshing) return
+    const t = window.setTimeout(() => {
+      setSearch(input.trim())
+      setPage(0)
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [input])
 
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Payment register refreshed from local mock data. No server request was made."
-      )
-    }, 500)
+  const rangeError = dateRangeError(from, to)
+  const query = usePayments({
+    page,
+    tab: activeTab,
+    search,
+    branchId,
+    methodId,
+    // A range that ends before it starts is not sent; the message below says why nothing changed.
+    from: rangeError ? "" : from,
+    to: rangeError ? "" : to,
+  })
+  const options = usePaymentOptions("verify")
+  const timeZone = useOrganization().data?.timezone ?? null
 
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
+  // Rows of another tab or page are never shown while the right ones load, so no action can be taken on a row that is not the one asked for.
+  const settled = query.data !== undefined && !query.isPlaceholderData
+  const rows = settled ? query.data!.payments : null
+  const total = settled ? query.data!.total : 0
+  const counts = query.data?.counts
+  const totalPages = pageCount(total)
+  const currentPage = Math.min(page, totalPages - 1) + 1
+  const selected = rows?.find((r) => r.id === selectedId) ?? null
 
-  const usage = getPaymentUsage()
-  const query = search.trim().toLowerCase()
-  const hasActiveFilters =
-    search.length > 0 ||
-    branchFilter !== "all" ||
-    methodFilter !== "all" ||
-    studentFilter !== "all" ||
-    submittedFrom !== "" ||
-    submittedTo !== ""
+  // A page past the end (a filter narrowed the list, or payments moved on) falls back to the last one.
+  useEffect(() => {
+    if (query.data && !query.isPlaceholderData && page > clampPage(page, total))
+      setPage(clampPage(page, total))
+  }, [query.data, query.isPlaceholderData, page, total])
 
-  const filtered = useMemo(() => {
-    return paymentDirectory.filter((payment) => {
-      if (payment.status !== activeStatus) return false
-      if (branchFilter !== "all" && payment.branchId !== branchFilter) {
-        return false
-      }
-      if (methodFilter !== "all" && payment.method !== methodFilter) {
-        return false
-      }
-      if (studentFilter !== "all" && payment.studentId !== studentFilter) {
-        return false
-      }
+  const { pages, showLeftEllipsis, showRightEllipsis } = usePagination({
+    currentPage,
+    totalPages,
+    paginationItemsToDisplay: 5,
+  })
 
-      const submittedOn = payment.submittedAt.slice(0, 10)
-      if (submittedFrom !== "" && submittedOn < submittedFrom) return false
-      if (submittedTo !== "" && submittedOn > submittedTo) return false
+  const anyFilter = hasActiveFilters({ search, branchId, methodId, from, to })
+  const listError = query.error
+    ? query.error instanceof ApiError
+      ? query.error.message
+      : "Could not load the payments."
+    : null
+  const busy = query.isFetching && !query.isError
+  const range = rows ? shownRange(currentPage - 1, rows.length, total) : null
+  const branchOptions = branchFilterOptions(options.data?.branches)
+  const methodOptions = methodFilterOptions(options.data?.methods)
 
-      if (query.length === 0) return true
+  function changeTab(tab: PaymentTab) {
+    setActiveTab(tab)
+    setPage(0)
+  }
 
-      return [
-        payment.studentName,
-        payment.studentNo,
-        payment.branchName,
-        payment.referenceNo ?? "",
-        payment.submittedByLabel,
-        payment.submittedVia,
-        paymentMethodLabels[payment.method],
-        payment.gatewayTransaction?.provider ?? "",
-        payment.gatewayTransaction?.providerRef ?? "",
-        ...getTargetInvoiceNumbers(payment),
-        ...payment.allocations.map((allocation) => allocation.invoiceNo),
-        ...payment.allocations.map((allocation) => allocation.itemDescription),
-      ].some((value) => value.toLowerCase().includes(query))
-    })
-  }, [
-    activeStatus,
-    branchFilter,
-    methodFilter,
-    studentFilter,
-    submittedFrom,
-    submittedTo,
-    query,
-  ])
-
-  const filteredAmount = filtered.reduce(
-    (total, payment) => total + payment.amount,
-    0
-  )
-  const selectedPayment =
-    paymentDirectory.find((payment) => payment.id === selectedId) ?? null
-
-  const tabCounts: Record<PaymentStatus, number> = {
-    pending_verification: usage.pending,
-    verified: usage.verified,
-    rejected: usage.rejected,
-    voided: usage.voided,
+  function changeFilter(set: (v: string) => void) {
+    return (value: string | null) => {
+      set(value ?? ALL)
+      setPage(0)
+    }
   }
 
   function clearFilters() {
+    setInput("")
     setSearch("")
-    setBranchFilter("all")
-    setMethodFilter("all")
-    setStudentFilter("all")
-    setSubmittedFrom("")
-    setSubmittedTo("")
+    setBranchId(ALL)
+    setMethodId(ALL)
+    setFrom("")
+    setTo("")
+    setPage(0)
   }
 
-  function openDetail(payment: PaymentRecord) {
-    setSelectedId(payment.id)
-    setDetailOpen(true)
-  }
-
-  function openAction(
-    nextAction: PaymentAction,
-    payment: PaymentRecord | null
-  ) {
-    setDetailOpen(false)
+  function act(next: Action) {
     setSelectedId(null)
-    setActionPayment(payment)
-    setAction(nextAction)
+    setAction(next)
   }
 
-  function closeAction(open: boolean) {
-    if (!open) {
-      setAction(null)
-      setActionPayment(null)
-    }
-  }
-
-  async function copyReference(payment: PaymentRecord) {
-    const reference = payment.referenceNo ?? payment.id
-
-    try {
-      await navigator.clipboard.writeText(reference)
-      setNotice(`${reference} copied to the clipboard.`)
-    } catch {
-      setNotice(`Payment reference: ${reference}`)
-    }
+  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const next = nextTab(activeTab, event.key)
+    if (!next) return
+    event.preventDefault()
+    changeTab(next)
+    document.getElementById(`pay-tab-${next}`)?.focus()
   }
 
   return (
@@ -188,30 +217,15 @@ export function PaymentDirectory() {
           <div className="flex flex-col gap-1">
             <h1 className="text-2xl font-semibold tracking-tight">Payments</h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
-              Verification queue and payment register from <code>payment</code>,{" "}
-              <code>payment_allocation</code>, <code>invoice</code>,{" "}
-              <code>bank_account</code>, <code>file</code> and{" "}
-              <code>gateway_transaction</code>. This is sample data; actions
-              only open local previews and nothing is saved.
+              Bank transfers wait here until they are checked against the slip
+              and allocated to what the student owes. Verifying issues the
+              receipt; a verified payment can later be voided.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={() => setIsRefreshing(true)}
-              disabled={isRefreshing}
-            >
-              <RefreshCwIcon
-                data-icon="inline-start"
-                className={isRefreshing ? "animate-spin" : undefined}
-              />
-              {isRefreshing ? "Refreshing" : "Refresh"}
-            </Button>
-            <Button onClick={() => openAction("cash", null)}>
-              <BanknoteIcon data-icon="inline-start" />
-              Record cash
-            </Button>
-          </div>
+          <Button onClick={() => setCashOpen(true)}>
+            <BanknoteIcon data-icon="inline-start" />
+            Record cash
+          </Button>
         </div>
 
         {notice ? (
@@ -237,194 +251,562 @@ export function PaymentDirectory() {
           </div>
         ) : null}
 
-        <PaymentSummary usage={usage} />
+        <div
+          role="tablist"
+          aria-label="Payment status"
+          onKeyDown={handleTabKeyDown}
+          className="inline-flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border bg-muted/40 p-1"
+        >
+          {paymentTabs.map((tab) => (
+            <TabButton
+              key={tab}
+              id={`pay-tab-${tab}`}
+              controls="pay-panel"
+              isActive={activeTab === tab}
+              icon={tabIcons[tab]}
+              label={tabLabel(tab)}
+              count={tabCount(counts, tab)}
+              onClick={() => changeTab(tab)}
+            />
+          ))}
+        </div>
 
-        <PaymentFilters
-          search={search}
-          onSearchChange={setSearch}
-          branch={branchFilter}
-          onBranchChange={setBranchFilter}
-          method={methodFilter}
-          onMethodChange={setMethodFilter}
-          student={studentFilter}
-          onStudentChange={setStudentFilter}
-          submittedFrom={submittedFrom}
-          onSubmittedFromChange={setSubmittedFrom}
-          submittedTo={submittedTo}
-          onSubmittedToChange={setSubmittedTo}
-          hasActiveFilters={hasActiveFilters}
-          onReset={clearFilters}
-        />
-
-        <Card className="gap-0 py-0">
+        <Card
+          id="pay-panel"
+          role="tabpanel"
+          aria-labelledby={`pay-tab-${activeTab}`}
+          tabIndex={0}
+          className="gap-0 py-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6">
             <div className="flex flex-col gap-0.5">
-              <CardTitle className="flex items-center gap-2">
-                <CreditCardIcon
-                  className="size-4 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                Payment register
-              </CardTitle>
+              <CardTitle>{statusLabels[activeTab]} payments</CardTitle>
               <CardDescription>
-                {filtered.length} of {paymentDirectory.length}{" "}
-                {paymentDirectory.length === 1 ? "payment" : "payments"} ·{" "}
-                {formatLkr(filteredAmount)} in view · {usage.cashRecorded} cash{" "}
-                {usage.cashRecorded === 1 ? "entry" : "entries"} at the desk
+                {settled
+                  ? `${total} ${total === 1 ? "payment matches" : "payments match"} the current filters.`
+                  : listError
+                    ? "The payments could not be loaded."
+                    : "Loading payments…"}
               </CardDescription>
             </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void query.refetch()}
+              disabled={busy}
+            >
+              <RefreshCwIcon
+                data-icon="inline-start"
+                className={busy ? "animate-spin" : undefined}
+              />
+              {busy ? "Refreshing" : "Refresh"}
+            </Button>
           </CardHeader>
 
-          <div
-            role="tablist"
-            aria-label="Payment status"
-            className="flex flex-wrap items-center gap-1.5 border-b px-4 py-3 sm:px-6"
-          >
-            {paymentStatusTabs.map((tab) => {
-              const isActive = activeStatus === tab.value
+          <div className="border-b px-4 py-3 sm:px-6">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="relative">
+                <SearchIcon
+                  className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <Input
+                  type="search"
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                  placeholder="Search by student, number or reference"
+                  aria-label="Search payments"
+                  maxLength={100}
+                  className="pl-8"
+                />
+              </div>
 
-              return (
-                <button
-                  key={tab.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => setActiveStatus(tab.value)}
-                  className={
-                    isActive
-                      ? "inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-primary/10 px-3 py-1 text-xs font-medium text-foreground transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      : "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  }
+              <Select
+                items={branchOptions}
+                value={branchId}
+                onValueChange={changeFilter(setBranchId)}
+              >
+                <SelectTrigger className="w-full" aria-label="Filter by branch">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {branchOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select
+                items={methodOptions}
+                value={methodId}
+                onValueChange={changeFilter(setMethodId)}
+              >
+                <SelectTrigger className="w-full" aria-label="Filter by method">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {methodOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-3">
+                <label className="flex items-center gap-2 text-sm text-muted-foreground">
+                  Submitted from
+                  <Input
+                    type="date"
+                    value={from}
+                    onChange={(e) => {
+                      setFrom(e.target.value)
+                      setPage(0)
+                    }}
+                    aria-label="Submitted from"
+                    aria-invalid={rangeError ? true : undefined}
+                    className="w-auto"
+                  />
+                </label>
+                <label className="flex items-center gap-2 text-sm text-muted-foreground">
+                  to
+                  <Input
+                    type="date"
+                    value={to}
+                    onChange={(e) => {
+                      setTo(e.target.value)
+                      setPage(0)
+                    }}
+                    aria-label="Submitted to"
+                    aria-invalid={rangeError ? true : undefined}
+                    className="w-auto"
+                  />
+                </label>
+                <Button
+                  variant="outline"
+                  onClick={clearFilters}
+                  disabled={!anyFilter && input.length === 0}
                 >
-                  {tab.label}
-                  <span className="tabular-nums opacity-70">
-                    {tabCounts[tab.value]}
-                  </span>
-                </button>
-              )
-            })}
+                  Reset
+                </Button>
+              </div>
+            </div>
+            {rangeError ? (
+              <p role="alert" className="mt-2 text-xs text-destructive">
+                {rangeError} The days are not applied until they are in order.
+              </p>
+            ) : null}
+            {options.isError ? (
+              <div
+                role="alert"
+                className="mt-2 flex items-center gap-3 text-xs text-destructive"
+              >
+                <p>Could not load the branches and methods for the filters.</p>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => void options.refetch()}
+                >
+                  Try again
+                </Button>
+              </div>
+            ) : null}
           </div>
 
-          {isRefreshing ? (
-            <PaymentSkeleton />
-          ) : filtered.length === 0 ? (
-            <PaymentEmptyState
-              status={activeStatus}
-              hasActiveFilters={hasActiveFilters}
-              onClearFilters={clearFilters}
-            />
-          ) : (
-            <PaymentTable
-              payments={filtered}
-              onView={openDetail}
-              onCopy={copyReference}
-              onAction={openAction}
-            />
-          )}
+          {listError ? (
+            <div
+              role="alert"
+              className="flex items-center gap-3 border-b px-4 py-3 text-sm text-destructive sm:px-6"
+            >
+              <p>{listError}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void query.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : null}
 
-          <div className="flex items-start gap-2 border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
-            <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              Bank transfers and gateway payments wait for verification. Cash is
-              recorded by staff and is immediately verified. Voiding reverses
-              allocations instead of deleting the payment or its audit trail.
-            </span>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="h-11 pl-4 text-muted-foreground sm:pl-6">
+                  Student
+                </TableHead>
+                <TableHead className="text-muted-foreground">Amount</TableHead>
+                <TableHead className="text-muted-foreground">Method</TableHead>
+                <TableHead className="text-muted-foreground">Reference</TableHead>
+                <TableHead className="text-muted-foreground">Submitted</TableHead>
+                <TableHead className="text-muted-foreground">Status</TableHead>
+                <TableHead className="w-12 pr-4 text-right sm:pr-6">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody aria-busy={busy}>
+              {!settled && !listError ? (
+                <PaymentTableSkeleton />
+              ) : rows && rows.length > 0 ? (
+                rows.map((payment) => (
+                  <TableRow key={payment.id}>
+                    <TableCell className="py-3 pl-4 sm:pl-6">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(payment.id)}
+                        className="flex flex-col text-left focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <span className="font-medium text-card-foreground hover:underline">
+                          {payment.studentName}
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {payment.studentNo} · {payment.branchName}
+                        </span>
+                      </button>
+                    </TableCell>
+                    <TableCell>
+                      <span className="text-sm font-medium tabular-nums">
+                        {formatMoney(payment.amount)}
+                      </span>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-col gap-1">
+                        <PaymentMethodLabel
+                          method={payment.methodType}
+                          className="w-fit"
+                        />
+                        <span className="text-xs text-muted-foreground">
+                          {bankText(payment)}
+                        </span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      <div className="flex flex-col">
+                        <span>{payment.referenceNo ?? "—"}</span>
+                        {payment.receiptNo ? (
+                          <span className="text-xs">
+                            Receipt {payment.receiptNo}
+                          </span>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {formatInstant(payment.submittedAt, timeZone)}
+                    </TableCell>
+                    <TableCell>
+                      <PaymentStatusBadge status={payment.status} />
+                    </TableCell>
+                    <TableCell className="pr-4 text-right sm:pr-6">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`Actions for ${payment.studentName}, ${formatMoney(payment.amount)}`}
+                            />
+                          }
+                        >
+                          <EllipsisVerticalIcon
+                            className="size-4"
+                            aria-hidden="true"
+                          />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-52">
+                          <DropdownMenuGroup>
+                            <DropdownMenuLabel className="truncate">
+                              {payment.studentName}
+                            </DropdownMenuLabel>
+                            <DropdownMenuItem
+                              onClick={() => setSelectedId(payment.id)}
+                            >
+                              <InfoIcon aria-hidden="true" />
+                              View details
+                            </DropdownMenuItem>
+                            {payment.status === "pending_verification" ? (
+                              <>
+                                <DropdownMenuItem
+                                  onClick={() => act({ kind: "verify", payment })}
+                                >
+                                  <BadgeCheckIcon aria-hidden="true" />
+                                  Verify
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  onClick={() => act({ kind: "reject", payment })}
+                                >
+                                  <XIcon aria-hidden="true" />
+                                  Reject
+                                </DropdownMenuItem>
+                              </>
+                            ) : null}
+                            {payment.status === "verified" ? (
+                              <DropdownMenuItem
+                                onClick={() => act({ kind: "void", payment })}
+                              >
+                                <BanIcon aria-hidden="true" />
+                                Void
+                              </DropdownMenuItem>
+                            ) : null}
+                          </DropdownMenuGroup>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </TableCell>
+                  </TableRow>
+                ))
+              ) : (
+                <TableRow>
+                  <TableCell colSpan={7} className="h-64 text-center">
+                    <div className="flex flex-col items-center gap-3">
+                      <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                        {listError ? (
+                          <TriangleAlertIcon className="size-5" aria-hidden="true" />
+                        ) : (
+                          <WalletIcon className="size-5" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <p className="text-sm font-medium">
+                          {listError
+                            ? "The payments could not be loaded"
+                            : `No ${statusLabels[activeTab].toLowerCase()} payments`}
+                        </p>
+                        <p className="text-sm text-muted-foreground">
+                          {listError
+                            ? "Use Try again above once the problem is fixed."
+                            : anyFilter
+                              ? "Try a different search, branch, method or range of days."
+                              : activeTab === "pending_verification"
+                                ? "Nothing is waiting to be verified."
+                                : "Nothing here."}
+                        </p>
+                      </div>
+                      {anyFilter && !listError ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={clearFilters}
+                        >
+                          Clear filters
+                        </Button>
+                      ) : null}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:px-6">
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {range ? (
+                <>
+                  Showing{" "}
+                  <span className="tabular-nums">
+                    {range.from}–{range.to}
+                  </span>{" "}
+                  of <span className="tabular-nums">{range.total}</span>{" "}
+                  payments
+                </>
+              ) : (
+                "No payments to show"
+              )}
+            </p>
+
+            <Pagination className="mx-0 w-auto justify-start sm:justify-end">
+              <PaginationContent>
+                <PaginationItem>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setPage(Math.max(0, currentPage - 2))}
+                    disabled={currentPage === 1 || busy}
+                    aria-label="Go to previous page"
+                  >
+                    <ChevronLeftIcon aria-hidden="true" />
+                    Previous
+                  </Button>
+                </PaginationItem>
+
+                {showLeftEllipsis ? (
+                  <PaginationItem>
+                    <PaginationEllipsis />
+                  </PaginationItem>
+                ) : null}
+
+                {pages.map((pageNumber) => {
+                  const isActive = pageNumber === currentPage
+
+                  return (
+                    <PaginationItem key={pageNumber}>
+                      <Button
+                        variant={isActive ? "outline" : "ghost"}
+                        size="icon-sm"
+                        onClick={() => setPage(pageNumber - 1)}
+                        disabled={busy}
+                        aria-current={isActive ? "page" : undefined}
+                        aria-label={`Go to page ${pageNumber}`}
+                        className="tabular-nums"
+                      >
+                        {pageNumber}
+                      </Button>
+                    </PaginationItem>
+                  )
+                })}
+
+                {showRightEllipsis ? (
+                  <PaginationItem>
+                    <PaginationEllipsis />
+                  </PaginationItem>
+                ) : null}
+
+                <PaginationItem>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setPage(currentPage)}
+                    disabled={currentPage === totalPages || busy}
+                    aria-label="Go to next page"
+                  >
+                    Next
+                    <ChevronRightIcon aria-hidden="true" />
+                  </Button>
+                </PaginationItem>
+              </PaginationContent>
+            </Pagination>
           </div>
         </Card>
+
+        <div className="flex items-start gap-2 rounded-lg border border-dashed px-4 py-3 text-xs text-muted-foreground">
+          <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            Verifying allocates the whole payment to what the student owes and
+            cannot be undone except by voiding, which reverses the allocations,
+            the receipt and any commission accrued from them. A payment is
+            never edited or deleted. You see the payments of the branches you
+            may verify in.
+          </span>
+        </div>
       </div>
 
       <PaymentDetailSheet
-        payment={selectedPayment}
-        open={detailOpen}
-        onOpenChange={setDetailOpen}
-        onVerify={(payment) => openAction("verify", payment)}
-        onReject={(payment) => openAction("reject", payment)}
-        onVoid={(payment) => openAction("void", payment)}
-        onAdjustAllocation={(payment) => openAction("allocation", payment)}
-        onCopy={copyReference}
+        payment={selected}
+        open={selected !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedId(null)
+        }}
+        onVerify={(payment) => act({ kind: "verify", payment })}
+        onReject={(payment) => act({ kind: "reject", payment })}
+        onVoid={(payment) => act({ kind: "void", payment })}
       />
 
-      <PaymentActionDialog
-        action={action}
-        payment={actionPayment}
-        onOpenChange={closeAction}
-        onCompleted={(message) => {
-          setAction(null)
-          setActionPayment(null)
-          setNotice(message)
+      <VerifyPaymentDialog
+        payment={action?.kind === "verify" ? action.payment : null}
+        open={action?.kind === "verify"}
+        onOpenChange={(open) => {
+          if (!open) setAction(null)
         }}
+        onDone={setNotice}
+      />
+      <ReasonDialog
+        kind={action?.kind === "void" ? "void" : "reject"}
+        payment={
+          action?.kind === "reject" || action?.kind === "void"
+            ? action.payment
+            : null
+        }
+        open={action?.kind === "reject" || action?.kind === "void"}
+        onOpenChange={(open) => {
+          if (!open) setAction(null)
+        }}
+        onDone={setNotice}
+      />
+      <CashPaymentDialog
+        open={cashOpen}
+        onOpenChange={setCashOpen}
+        onDone={setNotice}
       />
     </main>
   )
 }
 
-function PaymentEmptyState({
-  status,
-  hasActiveFilters,
-  onClearFilters,
+function TabButton({
+  id,
+  controls,
+  isActive,
+  icon,
+  label,
+  count,
+  onClick,
 }: {
-  status: PaymentStatus
-  hasActiveFilters: boolean
-  onClearFilters: () => void
+  id: string
+  controls: string
+  isActive: boolean
+  icon: ReactNode
+  label: string
+  count: number | null
+  onClick: () => void
 }) {
-  const Icon =
-    status === "pending_verification"
-      ? ClockIcon
-      : status === "verified"
-        ? ShieldCheckIcon
-        : status === "rejected"
-          ? TriangleAlertIcon
-          : BanIcon
-
-  const hint =
-    status === "pending_verification"
-      ? "Every submitted slip in view has been reviewed."
-      : status === "rejected"
-        ? "Rejected payments keep their reason and stay in the register."
-        : status === "voided"
-          ? "Voided payments stay in the register with reversed allocations."
-          : "Try a different branch, method, student, date range or search."
-
   return (
-    <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
-      <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-        <Icon className="size-5" aria-hidden="true" />
-      </div>
-      <div className="flex flex-col gap-1">
-        <p className="text-sm font-medium">
-          No {paymentStatusLabels[status].toLowerCase()} payments match these
-          filters
-        </p>
-        <p className="max-w-md text-sm text-muted-foreground">{hint}</p>
-      </div>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={onClearFilters}
-        disabled={!hasActiveFilters}
-      >
-        Clear filters
-      </Button>
-    </div>
+    <button
+      id={id}
+      type="button"
+      role="tab"
+      aria-selected={isActive}
+      aria-controls={controls}
+      tabIndex={isActive ? 0 : -1}
+      onClick={onClick}
+      className={
+        isActive
+          ? "inline-flex items-center gap-1.5 rounded-md bg-background px-3 py-1.5 text-sm font-medium text-foreground shadow-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [&>svg]:size-4"
+          : "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [&>svg]:size-4"
+      }
+    >
+      {icon}
+      {label}
+      <span className="rounded-full bg-muted px-1.5 text-xs text-muted-foreground tabular-nums">
+        {count ?? "–"}
+      </span>
+    </button>
   )
 }
 
-function PaymentSkeleton() {
+function PaymentTableSkeleton() {
   return (
-    <div className="flex flex-col">
+    <>
       {Array.from({ length: 6 }).map((_, index) => (
-        <div
-          key={index}
-          className="flex items-center gap-4 border-b px-4 py-3 last:border-0 sm:px-6"
-        >
-          <Skeleton className="h-3.5 w-28" />
-          <Skeleton className="h-3.5 w-32" />
-          <Skeleton className="h-3.5 w-16" />
-          <Skeleton className="h-5 w-24 rounded-full" />
-          <Skeleton className="h-3.5 w-24" />
-          <Skeleton className="h-5 w-24 rounded-full" />
-        </div>
+        <TableRow key={index}>
+          <TableCell className="py-3 pl-4 sm:pl-6">
+            <div className="flex flex-col gap-1.5">
+              <Skeleton className="h-3.5 w-32" />
+              <Skeleton className="h-3 w-24" />
+            </div>
+          </TableCell>
+          <TableCell>
+            <Skeleton className="h-3.5 w-20" />
+          </TableCell>
+          <TableCell>
+            <div className="flex flex-col gap-1.5">
+              <Skeleton className="h-5 w-24 rounded-full" />
+              <Skeleton className="h-3 w-20" />
+            </div>
+          </TableCell>
+          <TableCell>
+            <Skeleton className="h-3.5 w-20" />
+          </TableCell>
+          <TableCell>
+            <Skeleton className="h-3.5 w-28" />
+          </TableCell>
+          <TableCell>
+            <Skeleton className="h-5 w-20 rounded-full" />
+          </TableCell>
+          <TableCell className="pr-4 sm:pr-6">
+            <Skeleton className="ml-auto size-7 rounded-md" />
+          </TableCell>
+        </TableRow>
       ))}
-    </div>
+    </>
   )
 }

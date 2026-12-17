@@ -4,6 +4,7 @@ import {
   buildSave,
   enabledCount,
   isDirty,
+  settingsActions,
   settingsView,
   timeZoneOptions,
   toForm,
@@ -128,5 +129,24 @@ describe("settingsView", () => {
   test("a refusal blocks even with settings in hand", () => {
     expect(settingsView({ isPending: false, isError: true, hasData: true, status: 401 })).toBe("blocked")
     expect(settingsView({ isPending: false, isError: true, hasData: true, status: 403 })).toBe("blocked")
+  })
+})
+
+describe("settingsActions", () => {
+  const idle = { dirty: true, saving: false, reloading: false }
+  test("at rest, edits can be saved, reset or thrown away by a reload", () => {
+    expect(settingsActions(idle)).toEqual({ canSave: true, canReset: true, canReload: true, locked: false })
+  })
+  test("nothing to save or reset without edits, but a reload is still allowed", () => {
+    const a = settingsActions({ ...idle, dirty: false })
+    expect(a.canSave).toBe(false)
+    expect(a.canReset).toBe(false)
+    expect(a.canReload).toBe(true)
+  })
+  test("while a save runs: no second save, no reset, no reload, and the fields stay as sent", () => {
+    expect(settingsActions({ ...idle, saving: true })).toEqual({ canSave: false, canReset: false, canReload: false, locked: true })
+  })
+  test("while a reload runs: no save, no reset, no second reload, and the fields stay put", () => {
+    expect(settingsActions({ ...idle, reloading: true })).toEqual({ canSave: false, canReset: false, canReload: false, locked: true })
   })
 })

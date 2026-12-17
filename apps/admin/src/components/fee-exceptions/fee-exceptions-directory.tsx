@@ -82,7 +82,7 @@ import {
   tabCount,
   tabLabel,
 } from "@/hooks/fee-exceptions/fee-exception-view"
-import type { FeeExceptionStatus } from "@/hooks/fee-exceptions/types"
+import type { FeeExceptionRow, FeeExceptionStatus } from "@/hooks/fee-exceptions/types"
 import {
   useFeeExceptions,
   useFeeExceptionSummary,
@@ -116,7 +116,8 @@ export function FeeExceptionsDirectory() {
   const [kind, setKind] = useState(ALL)
   const [page, setPage] = useState(0)
   const [formOpen, setFormOpen] = useState(false)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  // The exception open in the sheet, held as the row itself: a refresh still on its way (the organization's day rolled over) must not take it away while an End form is open.
+  const [selected, setSelected] = useState<FeeExceptionRow | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
   // Wait for a pause in typing before asking the server, and go back to the first page for a new search.
@@ -147,13 +148,14 @@ export function FeeExceptionsDirectory() {
   const currentPage = Math.min(page, totalPages - 1) + 1
   const moduleOn = summary.data?.enabled === true
   const moduleOff = summary.data?.enabled === false
-  const selected = rows?.find((r) => r.id === selectedId) ?? null
 
-  // A selected exception that a settled answer no longer holds (ended out of the tab, removed) is forgotten, so it cannot reopen later.
+  // Once an answer settles, the open exception follows it: refreshed if it is still there, forgotten if it is not (ended out of the tab, removed), so it cannot reopen later.
   useEffect(() => {
-    if (settled && selectedId !== null && !rows?.some((r) => r.id === selectedId))
-      setSelectedId(null)
-  }, [settled, rows, selectedId])
+    if (!settled || selected === null) return
+    const fresh = rows?.find((r) => r.id === selected.id) ?? null
+    if (fresh === null) setSelected(null)
+    else if (fresh !== selected) setSelected(fresh)
+  }, [settled, rows, selected])
 
   // A page past the end (a filter narrowed the list, or exceptions ended) falls back to the last one.
   useEffect(() => {
@@ -343,7 +345,9 @@ export function FeeExceptionsDirectory() {
               <CardDescription>
                 {settled
                   ? `${total} ${total === 1 ? "exception matches" : "exceptions match"} the current filters.`
-                  : "Loading exceptions…"}
+                  : listError
+                    ? "The exceptions could not be loaded."
+                    : "Loading exceptions…"}
               </CardDescription>
             </div>
             <Button
@@ -497,7 +501,7 @@ export function FeeExceptionsDirectory() {
                     <TableCell className="py-3 pl-4 sm:pl-6">
                       <button
                         type="button"
-                        onClick={() => setSelectedId(exception.id)}
+                        onClick={() => setSelected(exception)}
                         className="flex flex-col text-left focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                       >
                         <span className="font-medium text-card-foreground hover:underline">
@@ -572,7 +576,7 @@ export function FeeExceptionsDirectory() {
                             {exception.studentName}
                           </DropdownMenuLabel>
                           <DropdownMenuItem
-                            onClick={() => setSelectedId(exception.id)}
+                            onClick={() => setSelected(exception)}
                           >
                             <InfoIcon aria-hidden="true" />
                             View details
@@ -632,6 +636,8 @@ export function FeeExceptionsDirectory() {
                   of <span className="tabular-nums">{range.total}</span>{" "}
                   exceptions
                 </>
+              ) : listError ? (
+                "The exceptions could not be loaded"
               ) : settled ? (
                 "No exceptions to show"
               ) : (
@@ -726,7 +732,7 @@ export function FeeExceptionsDirectory() {
         exception={selected}
         open={selected !== null}
         onOpenChange={(open) => {
-          if (!open) setSelectedId(null)
+          if (!open) setSelected(null)
         }}
         canEnd={moduleOn}
         onNotice={(message) => setNotice(message)}

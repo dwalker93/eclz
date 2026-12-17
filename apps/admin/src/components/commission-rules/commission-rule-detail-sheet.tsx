@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { FormEvent, ReactNode } from "react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -43,6 +43,7 @@ import {
 import { OrganizationDayStatus } from "@/components/organization/organization-day-gate"
 import {
   defaultEndDay,
+  canShorten,
   validateEndDay,
 } from "@/hooks/commission-rules/commission-rule-form"
 import {
@@ -91,6 +92,12 @@ export function CommissionRuleDetailSheet({
   const [ending, setEnding] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const organization = useOrganization()
+  const ruleId = rule?.id ?? null
+  // An End or Delete in progress belongs to the rule it was opened for: another rule, or none, starts without it.
+  useEffect(() => {
+    setEnding(false)
+    setDeleting(false)
+  }, [ruleId])
   const timeZone = organization.data?.timezone ?? null
 
   return (
@@ -152,7 +159,7 @@ export function CommissionRuleDetailSheet({
                   </dl>
                   <p className="text-xs text-muted-foreground">
                     {calcTypeHints[rule.calcType]} The most specific rule that
-                    is active on the day of a charge applies: course, then
+                    is active on the day the payment is verified applies: course, then
                     subject and grade, then subject, then the lecturer&apos;s
                     default.
                   </p>
@@ -199,7 +206,7 @@ export function CommissionRuleDetailSheet({
                       <Button
                         variant="outline"
                         onClick={() => setEnding(true)}
-                        disabled={!canChange}
+                        disabled={!canChange || !canShorten(rule)}
                       >
                         <StopCircleIcon data-icon="inline-start" />
                         End rule
@@ -223,6 +230,11 @@ export function CommissionRuleDetailSheet({
                       Delete rule
                     </Button>
                   </div>
+                  {canChange && rule.status !== "ended" && !canShorten(rule) ? (
+                    <p className="text-xs text-muted-foreground">
+                      This rule already ends the day after it starts, so it cannot be shortened. Delete it if no earning has used it, or add the new rate for this scope.
+                    </p>
+                  ) : null}
                   <p className="text-xs text-muted-foreground">
                     {canChange
                       ? "A rate is never edited. End the rule from the day the new rate should start, then add the new rate. Ending keeps the record, and earnings already calculated keep the rule they used. Deleting only works for a rule no earning has used."
@@ -241,6 +253,8 @@ export function CommissionRuleDetailSheet({
         onOpenChange={setEnding}
         onEnded={(message) => {
           setEnding(false)
+          // The rule leaves its tab: close the sheet, so a later filter change cannot bring it back open. The notice then shows on the page.
+          onOpenChange(false)
           onNotice(message)
         }}
       />
@@ -343,10 +357,10 @@ function EndForm({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (inFlight.current) return
+    setServerError(null)
     const problem = validateEndDay(to, rule)
     if (problem) return setError(problem)
     setError(undefined)
-    setServerError(null)
     inFlight.current = true
     setSaving(true)
     onSaving(true)
@@ -393,6 +407,7 @@ function EndForm({
             onChange={(event) => {
               setTo(event.target.value)
               setError(undefined)
+              setServerError(null)
             }}
             disabled={saving}
             aria-invalid={error ? true : undefined}
@@ -432,6 +447,15 @@ function DeleteRuleDialog({
   const [serverError, setServerError] = useState<string | null>(null)
   const inFlight = useRef(false)
   const remove = useDeleteCommissionRule()
+  // A refusal belongs to the confirmation it came from: it goes when the dialog closes, however that happens (Cancel, Escape, the rule changing).
+  useEffect(() => {
+    if (!open) setServerError(null)
+  }, [open])
+  function handleOpenChange(next: boolean) {
+    if (!next && saving) return
+    if (!next) setServerError(null)
+    onOpenChange(next)
+  }
 
   async function confirm() {
     if (inFlight.current || !rule) return
@@ -454,11 +478,7 @@ function DeleteRuleDialog({
   return (
     <Dialog
       open={open}
-      onOpenChange={(next) => {
-        if (!next && saving) return
-        if (!next) setServerError(null)
-        onOpenChange(next)
-      }}
+      onOpenChange={handleOpenChange}
     >
       <DialogContent
         showCloseButton={!saving}
@@ -485,7 +505,7 @@ function DeleteRuleDialog({
         <DialogFooter className="gap-2">
           <Button
             variant="outline"
-            onClick={() => onOpenChange(false)}
+            onClick={() => handleOpenChange(false)}
             disabled={saving}
           >
             Cancel

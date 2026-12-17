@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation"
 
 import { SidebarProvider } from "@workspace/ui/components/sidebar"
+import { AccountGuard } from "./account-guard"
 import { AppSidebar } from "./app-sidebar"
 import { AppHeader } from "./app-header"
 import { useOrganization } from "@/hooks/organization/use-organization"
@@ -18,6 +19,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   if (usePathname() === "/login") return <>{children}</>
   return (
     <div className="flex min-h-dvh w-full">
+      <AccountGuard />
       <OrganizationPrefetch />
       <SidebarProvider className="min-w-0">
         <AppSidebar />

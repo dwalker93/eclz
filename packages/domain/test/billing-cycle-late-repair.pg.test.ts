@@ -88,6 +88,7 @@ describe.skipIf(!pgUrl)("the one-off repair for a late 0003 (real PostgreSQL, re
     ids.afterLooksBad = await item(cN, fN, ONE, "per_term", AFTER)
     ids.afterEmpty = await item(cT, fT, ["2027-04-01", "2027-05-01"], null, AFTER)
     ids.beforeLooksBad = await item(cN, fN, ONE, "per_term", BEFORE_JOURNAL)
+    ids.beforeEmptyMonth = await item(cT, fT, ["2027-04-01", "2027-05-01"], null, BEFORE_JOURNAL) // before the journal time and empty: 0004's business, so the fill step must leave it
   })
   afterAll(async () => {
     if (dir) rmSync(dir, { recursive: true, force: true })
@@ -125,6 +126,7 @@ describe.skipIf(!pgUrl)("the one-off repair for a late 0003 (real PostgreSQL, re
     expect(await cycle("afterLooksBad")).toBe("per_term") // after the cutoff: recorded at issue
     expect(await cycle("afterEmpty")).toBeNull() // after the cutoff: not this script's
     expect(await cycle("beforeLooksBad")).toBe("per_term") // before 0003's journal time: migration 0004's business
+    expect(await cycle("beforeEmptyMonth")).toBeNull() // likewise for an empty one: the fill step has the same lower bound
   })
 
   test("running it again changes nothing", async () => {
@@ -141,5 +143,6 @@ describe.skipIf(!pgUrl)("the one-off repair for a late 0003 (real PostgreSQL, re
     expect(await cycle("afterLooksBad")).toBe("monthly")
     expect(await cycle("afterEmpty")).toBe("monthly")
     expect(await cycle("beforeLooksBad")).toBe("per_term")
+    expect(await cycle("beforeEmptyMonth")).toBeNull()
   })
 })

@@ -47,6 +47,7 @@ import {
   timeZoneOptions,
   toForm,
   validateForm,
+  settingsActions,
   settingsView,
   type SettingsForm,
 } from "@/hooks/organization/organization-settings"
@@ -167,8 +168,9 @@ function SettingsEditor({
 
   const readOnly = !organization.canUpdate
   // While a save is on its way the fields stay as they were sent, so what the form shows after the answer is what was saved.
-  const locked = readOnly || save.isPending
   const dirty = isDirty(form, baseline, MODULE_NAMES)
+  const actions = settingsActions({ dirty, saving: save.isPending, reloading })
+  const locked = readOnly || actions.locked
   const errors = tried ? validateForm(form) : {}
   const zones = useMemo(
     () => timeZoneOptions(baseline.timezone),
@@ -191,6 +193,7 @@ function SettingsEditor({
   }
 
   function handleSave() {
+    if (!actions.canSave) return
     setTried(true)
     if (Object.keys(validateForm(form)).length > 0) return
     const body = buildSave(form, baseline, MODULE_NAMES)
@@ -206,6 +209,7 @@ function SettingsEditor({
   }
 
   function handleReset() {
+    if (!actions.canReset) return
     setForm(toForm(baseline, MODULE_NAMES))
     setTried(false)
     setNotice(null)
@@ -214,6 +218,8 @@ function SettingsEditor({
 
   /** Throws away the edits and starts again from what is stored now. */
   async function handleReload() {
+    // Never while a save is on its way (its answer would meet a form that was just replaced), and never twice.
+    if (!actions.canReload) return
     setReloading(true)
     try {
       const fresh = await reload()
@@ -267,12 +273,12 @@ function SettingsEditor({
               <Button
                 variant="outline"
                 onClick={handleReset}
-                disabled={!dirty || save.isPending}
+                disabled={!actions.canReset}
               >
                 <RotateCcwIcon data-icon="inline-start" />
                 Reset
               </Button>
-              <Button onClick={handleSave} disabled={!dirty || save.isPending}>
+              <Button onClick={handleSave} disabled={!actions.canSave}>
                 <SaveIcon data-icon="inline-start" />
                 {save.isPending ? "Saving" : "Save settings"}
               </Button>
@@ -341,7 +347,7 @@ function SettingsEditor({
                 variant="outline"
                 size="sm"
                 onClick={() => void handleReload()}
-                disabled={reloading}
+                disabled={!actions.canReload}
               >
                 {reloading ? "Reloading" : "Reload settings"}
               </Button>

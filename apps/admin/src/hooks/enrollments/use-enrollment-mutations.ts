@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 
 import { courseKeys } from "@/hooks/courses/keys"
+import { feeExceptionKeys } from "@/hooks/fee-exceptions/keys"
 import { feeStructureKeys } from "@/hooks/fee-structures/keys"
 import { intakeKeys } from "@/hooks/intakes/keys"
 import { studentKeys } from "@/hooks/students/keys"
@@ -9,16 +10,26 @@ import { enrollmentKeys } from "./keys"
 import type { EnrollInput, EnrollResult } from "./types"
 
 /** An enrolment changes the seat counts of courses and intakes and the active-enrolment counts of fee options, so those lists are refreshed too. The student directory shows each student's active enrolments, so its lists refresh as well. */
+export const keysToRefreshAfterChange = () =>
+  [
+    enrollmentKeys.all,
+    courseKeys.all,
+    intakeKeys.all,
+    feeStructureKeys.all,
+    studentKeys.lists(),
+    // The add-exception form offers only students and enrolments that are active now.
+    feeExceptionKeys.pickStudentsAll(),
+    feeExceptionKeys.pickEnrollmentsAll(),
+  ] as const
+
 function useRefreshAfterChange() {
   const queryClient = useQueryClient()
   return () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: enrollmentKeys.all }),
-      queryClient.invalidateQueries({ queryKey: courseKeys.all }),
-      queryClient.invalidateQueries({ queryKey: intakeKeys.all }),
-      queryClient.invalidateQueries({ queryKey: feeStructureKeys.all }),
-      queryClient.invalidateQueries({ queryKey: studentKeys.lists() }),
-    ])
+    Promise.all(
+      keysToRefreshAfterChange().map((queryKey) =>
+        queryClient.invalidateQueries({ queryKey })
+      )
+    )
 }
 
 /** `POST /admin/enrollments`: enrols a student. A one-time package also makes its invoice in the same step; a missing rate refuses the whole enrolment. */

@@ -1,5 +1,5 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
-import { commissionEntry, file, lecturer, teacherPayout } from "@workspace/db/schema";
+import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, lte, sql } from "drizzle-orm";
+import { commissionEntry, course, enrollment, file, invoiceItem, lecturer, payment, paymentAllocation, student, teacherPayout, user } from "@workspace/db/schema";
 import { writeAudit } from "./audit";
 import { addDays, isCalendarDay, localDate } from "./dates";
 import { loadOrganization, todayFor } from "./lookups";
@@ -70,6 +70,32 @@ export interface PreviewPayout {
   net: string;
   /** Null when a payout could be created from these entries now. */
   blocker: PayoutBlocker | null;
+}
+
+const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+export interface PayoutBalance {
+  lecturerId: string;
+  lecturerName: string;
+  entryCount: number;
+  gross: string;
+  commission: string;
+  net: string;
+  /** Null when a payout could be created from these entries now. */
+  blocker: PayoutBlocker | null;
+}
+
+export interface RegisterInput {
+  lecturerId?: string;
+  status?: PayoutRow["status"];
+  /** Part of the lecturer's name; `%` and `_` are plain characters. Cut at 100. */
+  search?: string;
+  /** Inclusive days, on the payout's period end. */
+  from?: string;
+  to?: string;
+  /** 1 to 100, default 20. */
+  limit?: number;
+  offset?: number;
 }
 
 async function requireCommissions(tx: Tx) {
@@ -367,6 +393,129 @@ export function createPayoutService(db: Db, opts: { now?: () => Date } = {}) {
           .from(teacherPayout)
           .where(conds.length ? and(...conds) : undefined)
           .orderBy(desc(teacherPayout.periodEnd), desc(teacherPayout.createdAt));
+      });
+    },
+
+    /**
+     * The payout register for a screen: a page of payouts with the lecturer's name, the total behind the filters, and the count of each status.
+     * The counts follow every filter except the status, so the tabs stay honest. Newest period end first.
+     */
+    async registerPayouts(input: RegisterInput = {}) {
+      for (const d of [input.from, input.to]) {
+        if (d && !isCalendarDay(d)) throw new ServiceError("invalid_input", "Dates must be real calendar days like 2027-03-31.");
+      }
+      const limit = Math.min(100, Math.max(1, Math.trunc(input.limit ?? 20)));
+      const offset = Math.max(0, Math.trunc(input.offset ?? 0));
+      const search = (input.search ?? "").trim().slice(0, 100);
+      return db.transaction(async (tx) => {
+        await requireCommissions(tx);
+        const base = [
+          input.lecturerId ? eq(teacherPayout.lecturerId, input.lecturerId) : undefined,
+          search ? ilike(lecturer.fullName, `%${likeEscape(search)}%`) : undefined,
+          input.from ? gte(teacherPayout.periodEnd, input.from) : undefined,
+          input.to ? lte(teacherPayout.periodEnd, input.to) : undefined,
+        ];
+        const where = (extra?: ReturnType<typeof eq>) => and(...[...base, extra].filter((c): c is NonNullable<typeof c> => c !== undefined));
+        const rows = await tx
+          .select({ payout: teacherPayout, lecturerName: lecturer.fullName })
+          .from(teacherPayout)
+          .innerJoin(lecturer, eq(lecturer.id, teacherPayout.lecturerId))
+          .where(where(input.status ? eq(teacherPayout.status, input.status) : undefined))
+          .orderBy(desc(teacherPayout.periodEnd), desc(teacherPayout.createdAt), desc(teacherPayout.id))
+          .limit(limit)
+          .offset(offset);
+        const grouped = await tx
+          .select({ status: teacherPayout.status, n: sql<number>`count(*)::int` })
+          .from(teacherPayout)
+          .innerJoin(lecturer, eq(lecturer.id, teacherPayout.lecturerId))
+          .where(where())
+          .groupBy(teacherPayout.status);
+        const counts = { draft: 0, approved: 0, paid: 0 };
+        for (const g of grouped) if (g.status === "draft" || g.status === "approved" || g.status === "paid") counts[g.status] = g.n;
+        const total = input.status ? ((counts as Record<string, number>)[input.status] ?? 0) : counts.draft + counts.approved + counts.paid;
+        return { payouts: rows.map((r) => ({ ...r.payout, lecturerName: r.lecturerName })), total, counts };
+      });
+    },
+
+    /**
+     * One payout for its screen: the payout with the lecturer's name and who approved it, and each entry with where it came from (student, course,
+     * payment reference and day). Every entry of the payout is listed even if a link of its chain is missing (the context is then null), so the list always
+     * adds up to the payout's totals. Entries come in the order they accrued. The applied rate, share and cap are the ones recorded when the entry accrued.
+     */
+    async payoutDetail(input: { payoutId: string }) {
+      return db.transaction(async (tx) => {
+        await requireCommissions(tx);
+        const [head] = await tx
+          .select({ payout: teacherPayout, lecturerName: lecturer.fullName })
+          .from(teacherPayout)
+          .innerJoin(lecturer, eq(lecturer.id, teacherPayout.lecturerId))
+          .where(eq(teacherPayout.id, input.payoutId));
+        if (!head) throw new ServiceError("not_found", "Payout not found.");
+        const entries = await tx
+          .select({
+            entry: commissionEntry,
+            studentNo: student.studentNo,
+            studentName: student.fullName,
+            courseName: course.name,
+            itemDescription: invoiceItem.description,
+            paymentReference: payment.referenceNo,
+            paymentPaidOn: payment.paidOn,
+          })
+          .from(commissionEntry)
+          .leftJoin(paymentAllocation, eq(paymentAllocation.id, commissionEntry.paymentAllocationId))
+          .leftJoin(payment, eq(payment.id, paymentAllocation.paymentId))
+          .leftJoin(student, eq(student.id, paymentAllocation.studentId))
+          .leftJoin(invoiceItem, eq(invoiceItem.id, paymentAllocation.invoiceItemId))
+          .leftJoin(enrollment, eq(enrollment.id, invoiceItem.enrollmentId))
+          .leftJoin(course, eq(course.id, enrollment.courseId))
+          .where(eq(commissionEntry.payoutId, input.payoutId))
+          .orderBy(asc(commissionEntry.createdAt), asc(commissionEntry.id));
+        let approvedByName: string | null = null;
+        if (head.payout.approvedBy) {
+          const [u] = await tx.select({ name: user.name, email: user.email }).from(user).where(eq(user.id, head.payout.approvedBy));
+          approvedByName = u ? u.name || u.email || null : null;
+        }
+        return {
+          payout: { ...head.payout, lecturerName: head.lecturerName },
+          approvedByName,
+          entries: entries.map((e) => ({
+            ...e.entry,
+            studentNo: e.studentNo,
+            studentName: e.studentName,
+            courseName: e.courseName,
+            itemDescription: e.itemDescription,
+            paymentReference: e.paymentReference,
+            paymentPaidOn: e.paymentPaidOn,
+          })),
+        };
+      });
+    },
+
+    /**
+     * Every lecturer with accrued entries no payout has taken yet, with what a payout would hold now and why it cannot be made yet, if so (H8).
+     * The same rule as `previewPayout`, for all lecturers in one query. Lecturers with nothing accrued are not listed.
+     */
+    async balances(): Promise<PayoutBalance[]> {
+      return db.transaction(async (tx) => {
+        await requireCommissions(tx);
+        const rows = await tx
+          .select({
+            lecturerId: commissionEntry.lecturerId,
+            lecturerName: lecturer.fullName,
+            entryCount: sql<number>`count(*)::int`,
+            gross: sql<string>`sum(${commissionEntry.baseAmount})`,
+            commission: sql<string>`sum(${commissionEntry.commissionAmount})`,
+            net: sql<string>`sum(${commissionEntry.teacherAmount})`,
+          })
+          .from(commissionEntry)
+          .innerJoin(lecturer, eq(lecturer.id, commissionEntry.lecturerId))
+          .where(and(eq(commissionEntry.status, "accrued"), isNull(commissionEntry.payoutId)))
+          .groupBy(commissionEntry.lecturerId, lecturer.fullName)
+          .orderBy(asc(lecturer.fullName), asc(commissionEntry.lecturerId));
+        return rows.map((r) => {
+          const t: PayoutTotals = { gross: toCents(r.gross), commission: toCents(r.commission), net: toCents(r.net), entryCount: r.entryCount };
+          return { lecturerId: r.lecturerId, lecturerName: r.lecturerName, entryCount: t.entryCount, ...money(t), blocker: payoutBlocker(t) };
+        });
       });
     },
   };

@@ -1,5 +1,5 @@
-import { and, asc, eq, inArray, isNull, or, gt, lte, sql } from "drizzle-orm";
-import { attendance, classSession, course, enrollment, student } from "@workspace/db/schema";
+import { and, asc, desc, eq, inArray, isNull, or, gt, lte, sql, type SQL } from "drizzle-orm";
+import { attendance, branch, classSession, course, enrollment, intake, student } from "@workspace/db/schema";
 import { canonicalUuid, requireModule } from "./authorization";
 import { isCalendarDay, normalizeClockTime } from "./dates";
 import { loadOrganization, todayFor } from "./lookups";
@@ -10,6 +10,41 @@ import { type Db, type Tx } from "./types";
 export type AttendanceStatus = "present" | "absent" | "late" | "excused";
 type SessionRow = typeof classSession.$inferSelect;
 type OrgRow = Awaited<ReturnType<typeof loadOrganization>>;
+
+type Scope = "all" | string[];
+export type SessionTab = "today" | "upcoming" | "past" | "cancelled";
+const SESSION_TABS: SessionTab[] = ["today", "upcoming", "past", "cancelled"];
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
+const hasNoBranch = (scope: Scope) => scope !== "all" && scope.length === 0;
+const inScope = (scope: Scope, branchId: string) => scope === "all" || scope.includes(branchId);
+
+/** One row of the sessions list: the session, its course and branch, and how its roster stands. */
+export interface SessionListRow {
+  id: string;
+  courseId: string;
+  courseName: string;
+  branchId: string;
+  branchName: string;
+  sessionDate: string;
+  startsAt: string;
+  endsAt: string;
+  topic: string | null;
+  deliveryMode: string;
+  meetingProvider: string | null;
+  status: string;
+  attendanceEnabled: boolean;
+  /** Students on the roster (the same rule as `getRoster`). */
+  expected: number;
+  present: number;
+  late: number;
+  absent: number;
+  excused: number;
+  /** Roster students with no mark yet. */
+  unmarked: number;
+  /** Whether the caller holds `attendance.mark` in this session's branch. */
+  canMark: boolean;
+}
 
 const STATUSES: AttendanceStatus[] = ["present", "absent", "late", "excused"];
 const attended = (s: AttendanceStatus) => s === "present" || s === "late";
@@ -293,6 +328,149 @@ export function createAttendanceService(db: Db, opts: { now?: () => Date } = {})
     },
 
     /** One student's counts and attendance rate, optionally for one course and a date range (from inclusive, to exclusive). Cancelled sessions are ignored. */
+    /**
+     * The sessions list of the admin screen: filtered, paged, with the tab counts (which ignore the tab) and how each session's roster stands.
+     * `scope` is the caller's `attendance.read` branches and `markScope` their `attendance.mark` branches (I2); `canMark` is worked out from the second.
+     * Today, upcoming and past leave cancelled sessions out (they have their own tab). Today and upcoming run soonest first, past and cancelled latest first.
+     */
+    async listSessions(input: { scope: Scope; markScope: Scope; tab: SessionTab; search?: string; branchId?: string; courseId?: string; from?: string; to?: string; limit?: number; offset?: number }) {
+      if (!SESSION_TABS.includes(input.tab)) throw new ServiceError("invalid_input", "Choose today, upcoming, past or cancelled.");
+      for (const d of [input.from, input.to]) if (d !== undefined && !(DAY.test(d) && isCalendarDay(d))) throw new ServiceError("invalid_input", "Dates are written YYYY-MM-DD.");
+      const zero = { today: 0, upcoming: 0, past: 0, cancelled: 0 };
+      if (hasNoBranch(input.scope)) return { sessions: [] as SessionListRow[], total: 0, counts: zero };
+      const today = await todayFor(db, now());
+      const base: SQL[] = [];
+      if (input.scope !== "all") base.push(inArray(course.branchId, input.scope));
+      if (input.branchId) base.push(eq(course.branchId, input.branchId));
+      if (input.courseId) base.push(eq(classSession.courseId, input.courseId));
+      const term = (input.search ?? "").trim().slice(0, 100);
+      if (term) {
+        const like = `%${likeEscape(term)}%`;
+        base.push(sql`(${course.name} ILIKE ${like} OR ${classSession.topic} ILIKE ${like})`);
+      }
+      if (input.from) base.push(sql`${classSession.sessionDate} >= ${input.from}::date`);
+      if (input.to) base.push(sql`${classSession.sessionDate} <= ${input.to}::date`);
+
+      const live = sql`${classSession.status} <> 'cancelled'`;
+      const tabWhere: Record<SessionTab, SQL> = {
+        today: sql`${live} AND ${classSession.sessionDate} = ${today}::date`,
+        upcoming: sql`${live} AND ${classSession.sessionDate} > ${today}::date`,
+        past: sql`${live} AND ${classSession.sessionDate} < ${today}::date`,
+        cancelled: sql`${classSession.status} = 'cancelled'`,
+      };
+      const [c] = await db
+        .select({
+          today: sql<number>`count(*) FILTER (WHERE ${tabWhere.today})::int`,
+          upcoming: sql<number>`count(*) FILTER (WHERE ${tabWhere.upcoming})::int`,
+          past: sql<number>`count(*) FILTER (WHERE ${tabWhere.past})::int`,
+          cancelled: sql<number>`count(*) FILTER (WHERE ${tabWhere.cancelled})::int`,
+        })
+        .from(classSession)
+        .innerJoin(course, eq(course.id, classSession.courseId))
+        .where(and(...base));
+      const counts = c ?? zero;
+      const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
+      const offset = Math.max(input.offset ?? 0, 0);
+      const order = input.tab === "today" || input.tab === "upcoming" ? [asc(classSession.sessionDate), asc(classSession.startsAt), asc(classSession.id)] : [desc(classSession.sessionDate), desc(classSession.startsAt), desc(classSession.id)];
+      const rows = await db
+        .select({
+          id: classSession.id,
+          courseId: course.id,
+          courseName: course.name,
+          branchId: branch.id,
+          branchName: branch.name,
+          sessionDate: classSession.sessionDate,
+          startsAt: classSession.startsAt,
+          endsAt: classSession.endsAt,
+          topic: classSession.topic,
+          deliveryMode: classSession.deliveryMode,
+          meetingProvider: classSession.meetingProvider,
+          status: classSession.status,
+          attendanceEnabled: course.attendanceEnabled,
+        })
+        .from(classSession)
+        .innerJoin(course, eq(course.id, classSession.courseId))
+        .innerJoin(branch, eq(branch.id, course.branchId))
+        .where(and(...base, tabWhere[input.tab]))
+        .orderBy(...order)
+        .limit(limit)
+        .offset(offset);
+
+      // How each roster stands: the roster rule of `enrolled`, applied to the whole page at once.
+      const ids = rows.map((r) => r.id);
+      const onRoster = (studentCol: typeof attendance.studentId | null) =>
+        and(
+          eq(enrollment.courseId, classSession.courseId),
+          eq(enrollment.status, "active"),
+          lte(enrollment.accessStartsOn, classSession.sessionDate),
+          or(isNull(enrollment.accessEndsOn), gt(enrollment.accessEndsOn, classSession.sessionDate)),
+          or(isNull(classSession.intakeId), eq(enrollment.intakeId, classSession.intakeId)),
+          studentCol ? eq(enrollment.studentId, studentCol) : undefined,
+        );
+      const expectedRows = ids.length === 0 ? [] : await db.select({ sessionId: classSession.id, n: sql<number>`count(DISTINCT ${enrollment.studentId})::int` }).from(classSession).innerJoin(enrollment, onRoster(null)).where(inArray(classSession.id, ids)).groupBy(classSession.id);
+      const markRows =
+        ids.length === 0
+          ? []
+          : await db
+              .select({ sessionId: attendance.sessionId, status: attendance.status, n: sql<number>`count(DISTINCT ${attendance.studentId})::int` })
+              .from(attendance)
+              .innerJoin(classSession, eq(classSession.id, attendance.sessionId))
+              .innerJoin(enrollment, onRoster(attendance.studentId))
+              .where(inArray(attendance.sessionId, ids))
+              .groupBy(attendance.sessionId, attendance.status);
+      const expected = new Map(expectedRows.map((r) => [r.sessionId, r.n]));
+      const sessions: SessionListRow[] = rows.map((r) => {
+        const n = { present: 0, late: 0, absent: 0, excused: 0 };
+        for (const m of markRows) if (m.sessionId === r.id && m.status in n) n[m.status as keyof typeof n] = m.n;
+        const exp = expected.get(r.id) ?? 0;
+        // Marks are counted for roster students only, so `exp` is never below the marked total.
+        return { ...r, expected: exp, ...n, unmarked: exp - (n.present + n.late + n.absent + n.excused), canMark: inScope(input.markScope, r.branchId) };
+      });
+      return { sessions, total: counts[input.tab], counts };
+    },
+
+    /**
+     * What the screen's pickers offer. Branches and courses are the caller's `attendance.read` ones (a course appears if attendance is on for it or it has sessions,
+     * so history of a course switched off since stays reachable). `creatable` says whether a session can be made now: the caller marks in the branch, attendance is on,
+     * and the course is a draft or active one (the server stays the authority). Intakes are listed for the create dialog.
+     */
+    async sessionOptions(input: { scope: Scope; markScope: Scope }) {
+      if (hasNoBranch(input.scope)) return { branches: [], courses: [], canCreate: false };
+      const inBranch = input.scope === "all" ? undefined : inArray(course.branchId, input.scope);
+      const branches = await db.select({ id: branch.id, name: branch.name }).from(branch).where(inBranch ? inArray(branch.id, input.scope as string[]) : undefined).orderBy(asc(branch.name), asc(branch.id));
+      const courseRows = await db
+        .select({
+          id: course.id,
+          name: course.name,
+          branchId: course.branchId,
+          branchName: branch.name,
+          kind: course.kind,
+          status: course.status,
+          deliveryMode: course.deliveryMode,
+          attendanceEnabled: course.attendanceEnabled,
+          hasSessions: sql<boolean>`EXISTS (SELECT 1 FROM class_session cs WHERE cs.course_id = ${course.id})`,
+        })
+        .from(course)
+        .innerJoin(branch, eq(branch.id, course.branchId))
+        .where(and(inBranch, or(eq(course.attendanceEnabled, true), sql`EXISTS (SELECT 1 FROM class_session cs WHERE cs.course_id = ${course.id})`)))
+        .orderBy(asc(course.name), asc(course.id));
+      const ids = courseRows.map((c) => c.id);
+      const intakes = ids.length === 0 ? [] : await db.select({ id: intake.id, courseId: intake.courseId, name: intake.name, status: intake.status }).from(intake).where(inArray(intake.courseId, ids)).orderBy(asc(intake.startsOn), asc(intake.id));
+      const courses = courseRows.map((c) => ({
+        id: c.id,
+        name: c.name,
+        branchId: c.branchId,
+        branchName: c.branchName,
+        kind: c.kind,
+        status: c.status,
+        deliveryMode: c.deliveryMode,
+        attendanceEnabled: c.attendanceEnabled,
+        creatable: inScope(input.markScope, c.branchId) && c.attendanceEnabled && (c.status === "draft" || c.status === "active"),
+        intakes: intakes.filter((i) => i.courseId === c.id).map((i) => ({ id: i.id, name: i.name, status: i.status })),
+      }));
+      return { branches, courses, canCreate: courses.some((c) => c.creatable) };
+    },
+
     async studentSummary(input: { studentId: string; courseId?: string; from?: string; to?: string; scope?: "all" | string[] }) {
       for (const d of [input.from, input.to]) if (d !== undefined && !isCalendarDay(d)) throw new ServiceError("invalid_input", "Dates must be real calendar days like 2027-03-31.");
       // Staff pass their attendance.read scope: only sessions of courses in those branches count, and a course outside them is refused.

@@ -29,3 +29,17 @@ describe("the add form's lookup keys", () => {
     expect(feeExceptionKeys.pickEnrollments("s1").slice(0, 1)).toEqual([...feeExceptionKeys.all])
   })
 })
+
+describe("the lookup prefixes an enrolment change refreshes", () => {
+  test("each prefix reaches every term and every student, and nothing else of the feature", () => {
+    const starts = (key: readonly unknown[], prefix: readonly unknown[]) => prefix.every((part, i) => key[i] === part)
+    expect(starts(feeExceptionKeys.pickStudents("al"), feeExceptionKeys.pickStudentsAll())).toBe(true)
+    expect(starts(feeExceptionKeys.pickStudents("zzz"), feeExceptionKeys.pickStudentsAll())).toBe(true)
+    expect(starts(feeExceptionKeys.pickEnrollments("s1"), feeExceptionKeys.pickEnrollmentsAll())).toBe(true)
+    expect(starts(feeExceptionKeys.pickEnrollments("s1"), feeExceptionKeys.pickStudentsAll())).toBe(false)
+    expect(starts(feeExceptionKeys.pickStudents("al"), feeExceptionKeys.pickEnrollmentsAll())).toBe(false)
+    // The lists and the cards are not touched by an enrolment change.
+    expect(starts(feeExceptionKeys.list(params, "d"), feeExceptionKeys.pickStudentsAll())).toBe(false)
+    expect(starts(feeExceptionKeys.summary("d"), feeExceptionKeys.pickEnrollmentsAll())).toBe(false)
+  })
+})
