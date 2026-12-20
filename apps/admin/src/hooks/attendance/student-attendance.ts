@@ -32,6 +32,12 @@ export function studentAttendanceQuery(p: { courseId: string; from: string; to: 
 export const studentRangeProblem = (from: string, to: string): string | null =>
   from !== "" && to !== "" && from > to ? "The first day is after the last day." : null
 
+export type StudentRange = { from: string; to: string }
+
+/** The days to ask for: what is typed when it is in order, else the last range that was (a reversed pair does not widen the numbers to the whole record). */
+export const appliedRange = (from: string, to: string, lastValid: StudentRange): StudentRange =>
+  studentRangeProblem(from, to) === null ? { from, to } : lastValid
+
 /** "92.5%", or "—" when there is nothing to judge. */
 export const rateText = (rate: number | null) => (rate === null ? "—" : `${rate}%`)
 

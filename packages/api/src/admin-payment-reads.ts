@@ -29,18 +29,21 @@ export function addPaymentReadRoutes(app: Hono<Env>, { db, payments }: { db: Db;
   app.get("/payments/options", async (c) => {
     const q = z.object({ purpose: z.enum(["verify", "cash"]).default("verify") }).strict().parse(c.req.query());
     const scope = await scopeOf(c.get("principal").userId, q.purpose === "cash" ? "payments.record_cash" : "payments.verify");
+    c.header("cache-control", "no-store");
     return c.json(await payments.options({ scope }));
   });
 
   app.get("/payments/cash-students", async (c) => {
     const scope = await scopeOf(c.get("principal").userId, "payments.record_cash");
     const q = z.object({ q: z.string().max(100).default(""), limit: z.coerce.number().int().min(1).max(20).optional() }).strict().parse(c.req.query());
+    c.header("cache-control", "no-store");
     return c.json(await payments.cashStudents({ scope, search: q.q, limit: q.limit }));
   });
 
   app.get("/payments/cash/open-items", async (c) => {
     const q = z.object({ studentId: uuid, branchId: uuid, amount: z.string().regex(/^\d{1,10}(\.\d{1,2})?$/).optional() }).strict().parse(c.req.query());
     await requirePermission(db, c.get("principal").userId, "payments.record_cash", { branchId: q.branchId });
+    c.header("cache-control", "no-store");
     return c.json(await payments.openItemsFor(q));
   });
 
@@ -60,18 +63,21 @@ export function addPaymentReadRoutes(app: Hono<Env>, { db, payments }: { db: Db;
       })
       .strict()
       .parse(c.req.query());
+    c.header("cache-control", "no-store");
     return c.json(await payments.list({ scope, status: q.status, search: q.q, branchId: q.branchId, methodId: q.methodId, from: q.submittedFrom, to: q.submittedTo, limit: q.limit, offset: q.offset }));
   });
 
   app.get("/payments/:id", async (c) => {
     const id = uuid.parse(c.req.param("id"));
     await verifyOn(c.get("principal").userId, id);
+    c.header("cache-control", "no-store");
     return c.json(await payments.detail(id));
   });
 
   app.get("/payments/:id/open-items", async (c) => {
     const id = uuid.parse(c.req.param("id"));
     await verifyOn(c.get("principal").userId, id);
+    c.header("cache-control", "no-store");
     return c.json(await payments.openItemsOf(id));
   });
 }

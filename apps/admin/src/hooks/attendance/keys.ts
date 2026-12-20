@@ -1,3 +1,4 @@
+import { timetableKeys } from "../timetable/keys"
 import type { SessionListParams } from "./types"
 
 /** Every query key of the attendance screen, from one root: invalidating `all` reaches the lists, the options and every roster. */
@@ -11,3 +12,6 @@ export const attendanceKeys = {
   student: (studentId: string, courseId: string, from: string, to: string) => [...attendanceKeys.all, "student", studentId, courseId, from, to] as const,
   roster: (sessionId: string) => [...attendanceKeys.all, "roster", sessionId] as const,
 }
+
+/** What a change to a session or its marks makes stale: the attendance screen and the timetable's dated sessions, which show each session's status. */
+export const attendanceRefreshKeys = () => [attendanceKeys.all, timetableKeys.all] as const

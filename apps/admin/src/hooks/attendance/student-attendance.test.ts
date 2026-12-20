@@ -55,3 +55,21 @@ describe("enrolledCourses", () => {
     expect(enrolledCourses([])).toEqual([])
   })
 })
+
+import { appliedRange } from "./student-attendance"
+
+describe("appliedRange", () => {
+  const last = { from: "2026-12-01", to: "2026-12-10" }
+  test("a range in order is used as typed", () => {
+    expect(appliedRange("2026-11-01", "2026-11-30", last)).toEqual({ from: "2026-11-01", to: "2026-11-30" })
+    expect(appliedRange("2026-11-05", "2026-11-05", last)).toEqual({ from: "2026-11-05", to: "2026-11-05" })
+  })
+  test("a reversed pair keeps the last good range, not the whole record", () => {
+    expect(appliedRange("2026-12-20", "2026-12-05", last)).toEqual(last)
+  })
+  test("cleared days are a valid range (the whole record), and one open end is fine", () => {
+    expect(appliedRange("", "", last)).toEqual({ from: "", to: "" })
+    expect(appliedRange("2026-12-20", "", last)).toEqual({ from: "2026-12-20", to: "" })
+    expect(appliedRange("", "2026-12-05", last)).toEqual({ from: "", to: "2026-12-05" })
+  })
+})

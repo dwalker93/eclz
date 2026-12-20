@@ -118,3 +118,23 @@ export function buildCashBody(d: CashDraft, lines: AllocationLine[]): CashPaymen
   if (d.referenceNo.trim()) body.referenceNo = d.referenceNo.trim()
   return body
 }
+
+/** What one cash entry is, apart from its operation id: if any of it changes, it is a different collection. */
+const cashKey = (body: CashPaymentInput) => JSON.stringify([body.studentId, body.branchId, body.amount, body.paidOn ?? "", body.referenceNo ?? "", body.allocations.map((a) => [a.invoiceItemId, a.amount])])
+
+export type CashOperation = { key: string; id: string }
+
+/**
+ * The operation id for a cash entry about to be sent. A retry of the same entry (an answer was lost, the person pressed again) keeps the id, so the server
+ * returns the first receipt; an entry that was changed since the last attempt gets a fresh one, so it is a new collection and not a conflict.
+ */
+export function cashOperation(previous: CashOperation | null, body: CashPaymentInput, newId: () => string): CashOperation {
+  const key = cashKey(body)
+  return previous && previous.key === key ? previous : { key, id: newId() }
+}
+
+/**
+ * Whether asking again can change a refusal. A 4xx answer (someone else acted first, the payment is no longer pending, no permission) is the server's
+ * final word; no answer at all (status 0, the network) and a 5xx may pass.
+ */
+export const isFinalRefusal = (status: number) => status >= 400 && status < 500

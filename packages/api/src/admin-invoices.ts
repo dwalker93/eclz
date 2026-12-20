@@ -1,5 +1,5 @@
 import { invoice, INVOICE_STATUSES } from "@workspace/db/schema";
-import { branchScope, isCalendarDay, requirePermission, ServiceError, type Db, type InvoiceAdminService } from "@workspace/domain";
+import { authorize, branchScope, isCalendarDay, requirePermission, ServiceError, type Db, type InvoiceAdminService } from "@workspace/domain";
 import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { z } from "zod";
@@ -40,13 +40,19 @@ export function addInvoiceRoutes(app: Hono<Env>, { db, invoices }: { db: Db; inv
       .strict()
       .parse(c.req.query());
     const { q: search, ...rest } = q;
+    c.header("cache-control", "no-store");
     return c.json(await invoices.list({ scope, search, ...rest }));
   });
 
   app.get("/invoices/:id", async (c) => {
     const id = uuid.parse(c.req.param("id"));
-    await inBranchOf(c.get("principal").userId, id, "invoices.read");
-    return c.json(await invoices.detail(id));
+    const user = c.get("principal").userId;
+    await inBranchOf(user, id, "invoices.read");
+    c.header("cache-control", "no-store");
+    const found = await invoices.detail(id);
+    // Whether the screen offers the two corrections. Only a hint for the buttons: the write routes check the permission again.
+    const canAdjust = await authorize(db, user, "invoices.adjust", { branchId: found.invoice.branchId });
+    return c.json({ ...found, canAdjust });
   });
 
   app.post("/invoices/:id/lines", async (c) => {

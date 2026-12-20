@@ -16,6 +16,8 @@ export type SessionTab = "today" | "upcoming" | "past" | "cancelled";
 const SESSION_TABS: SessionTab[] = ["today", "upcoming", "past", "cancelled"];
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
+/** One read-only snapshot for a response made of several queries, so its counts and rows describe the same moment. */
+const SNAPSHOT = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 const hasNoBranch = (scope: Scope) => scope !== "all" && scope.length === 0;
 const inScope = (scope: Scope, branchId: string) => scope === "all" || scope.includes(branchId);
 
@@ -338,95 +340,97 @@ export function createAttendanceService(db: Db, opts: { now?: () => Date } = {})
       for (const d of [input.from, input.to]) if (d !== undefined && !(DAY.test(d) && isCalendarDay(d))) throw new ServiceError("invalid_input", "Dates are written YYYY-MM-DD.");
       const zero = { today: 0, upcoming: 0, past: 0, cancelled: 0 };
       if (hasNoBranch(input.scope)) return { sessions: [] as SessionListRow[], total: 0, counts: zero };
-      const today = await todayFor(db, now());
-      const base: SQL[] = [];
-      if (input.scope !== "all") base.push(inArray(course.branchId, input.scope));
-      if (input.branchId) base.push(eq(course.branchId, input.branchId));
-      if (input.courseId) base.push(eq(classSession.courseId, input.courseId));
-      const term = (input.search ?? "").trim().slice(0, 100);
-      if (term) {
-        const like = `%${likeEscape(term)}%`;
-        base.push(sql`(${course.name} ILIKE ${like} OR ${classSession.topic} ILIKE ${like})`);
-      }
-      if (input.from) base.push(sql`${classSession.sessionDate} >= ${input.from}::date`);
-      if (input.to) base.push(sql`${classSession.sessionDate} <= ${input.to}::date`);
+      return db.transaction(async (tx) => {
+        const today = await todayFor(tx, now());
+        const base: SQL[] = [];
+        if (input.scope !== "all") base.push(inArray(course.branchId, input.scope));
+        if (input.branchId) base.push(eq(course.branchId, input.branchId));
+        if (input.courseId) base.push(eq(classSession.courseId, input.courseId));
+        const term = (input.search ?? "").trim().slice(0, 100);
+        if (term) {
+          const like = `%${likeEscape(term)}%`;
+          base.push(sql`(${course.name} ILIKE ${like} OR ${classSession.topic} ILIKE ${like})`);
+        }
+        if (input.from) base.push(sql`${classSession.sessionDate} >= ${input.from}::date`);
+        if (input.to) base.push(sql`${classSession.sessionDate} <= ${input.to}::date`);
 
-      const live = sql`${classSession.status} <> 'cancelled'`;
-      const tabWhere: Record<SessionTab, SQL> = {
-        today: sql`${live} AND ${classSession.sessionDate} = ${today}::date`,
-        upcoming: sql`${live} AND ${classSession.sessionDate} > ${today}::date`,
-        past: sql`${live} AND ${classSession.sessionDate} < ${today}::date`,
-        cancelled: sql`${classSession.status} = 'cancelled'`,
-      };
-      const [c] = await db
-        .select({
-          today: sql<number>`count(*) FILTER (WHERE ${tabWhere.today})::int`,
-          upcoming: sql<number>`count(*) FILTER (WHERE ${tabWhere.upcoming})::int`,
-          past: sql<number>`count(*) FILTER (WHERE ${tabWhere.past})::int`,
-          cancelled: sql<number>`count(*) FILTER (WHERE ${tabWhere.cancelled})::int`,
-        })
-        .from(classSession)
-        .innerJoin(course, eq(course.id, classSession.courseId))
-        .where(and(...base));
-      const counts = c ?? zero;
-      const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
-      const offset = Math.max(input.offset ?? 0, 0);
-      const order = input.tab === "today" || input.tab === "upcoming" ? [asc(classSession.sessionDate), asc(classSession.startsAt), asc(classSession.id)] : [desc(classSession.sessionDate), desc(classSession.startsAt), desc(classSession.id)];
-      const rows = await db
-        .select({
-          id: classSession.id,
-          courseId: course.id,
-          courseName: course.name,
-          branchId: branch.id,
-          branchName: branch.name,
-          sessionDate: classSession.sessionDate,
-          startsAt: classSession.startsAt,
-          endsAt: classSession.endsAt,
-          topic: classSession.topic,
-          deliveryMode: classSession.deliveryMode,
-          meetingProvider: classSession.meetingProvider,
-          status: classSession.status,
-          attendanceEnabled: course.attendanceEnabled,
-        })
-        .from(classSession)
-        .innerJoin(course, eq(course.id, classSession.courseId))
-        .innerJoin(branch, eq(branch.id, course.branchId))
-        .where(and(...base, tabWhere[input.tab]))
-        .orderBy(...order)
-        .limit(limit)
-        .offset(offset);
+        const live = sql`${classSession.status} <> 'cancelled'`;
+        const tabWhere: Record<SessionTab, SQL> = {
+          today: sql`${live} AND ${classSession.sessionDate} = ${today}::date`,
+          upcoming: sql`${live} AND ${classSession.sessionDate} > ${today}::date`,
+          past: sql`${live} AND ${classSession.sessionDate} < ${today}::date`,
+          cancelled: sql`${classSession.status} = 'cancelled'`,
+        };
+        const [c] = await tx
+          .select({
+            today: sql<number>`count(*) FILTER (WHERE ${tabWhere.today})::int`,
+            upcoming: sql<number>`count(*) FILTER (WHERE ${tabWhere.upcoming})::int`,
+            past: sql<number>`count(*) FILTER (WHERE ${tabWhere.past})::int`,
+            cancelled: sql<number>`count(*) FILTER (WHERE ${tabWhere.cancelled})::int`,
+          })
+          .from(classSession)
+          .innerJoin(course, eq(course.id, classSession.courseId))
+          .where(and(...base));
+        const counts = c ?? zero;
+        const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
+        const offset = Math.max(input.offset ?? 0, 0);
+        const order = input.tab === "today" || input.tab === "upcoming" ? [asc(classSession.sessionDate), asc(classSession.startsAt), asc(classSession.id)] : [desc(classSession.sessionDate), desc(classSession.startsAt), desc(classSession.id)];
+        const rows = await tx
+          .select({
+            id: classSession.id,
+            courseId: course.id,
+            courseName: course.name,
+            branchId: branch.id,
+            branchName: branch.name,
+            sessionDate: classSession.sessionDate,
+            startsAt: classSession.startsAt,
+            endsAt: classSession.endsAt,
+            topic: classSession.topic,
+            deliveryMode: classSession.deliveryMode,
+            meetingProvider: classSession.meetingProvider,
+            status: classSession.status,
+            attendanceEnabled: course.attendanceEnabled,
+          })
+          .from(classSession)
+          .innerJoin(course, eq(course.id, classSession.courseId))
+          .innerJoin(branch, eq(branch.id, course.branchId))
+          .where(and(...base, tabWhere[input.tab]))
+          .orderBy(...order)
+          .limit(limit)
+          .offset(offset);
 
-      // How each roster stands: the roster rule of `enrolled`, applied to the whole page at once.
-      const ids = rows.map((r) => r.id);
-      const onRoster = (studentCol: typeof attendance.studentId | null) =>
-        and(
-          eq(enrollment.courseId, classSession.courseId),
-          eq(enrollment.status, "active"),
-          lte(enrollment.accessStartsOn, classSession.sessionDate),
-          or(isNull(enrollment.accessEndsOn), gt(enrollment.accessEndsOn, classSession.sessionDate)),
-          or(isNull(classSession.intakeId), eq(enrollment.intakeId, classSession.intakeId)),
-          studentCol ? eq(enrollment.studentId, studentCol) : undefined,
-        );
-      const expectedRows = ids.length === 0 ? [] : await db.select({ sessionId: classSession.id, n: sql<number>`count(DISTINCT ${enrollment.studentId})::int` }).from(classSession).innerJoin(enrollment, onRoster(null)).where(inArray(classSession.id, ids)).groupBy(classSession.id);
-      const markRows =
-        ids.length === 0
-          ? []
-          : await db
-              .select({ sessionId: attendance.sessionId, status: attendance.status, n: sql<number>`count(DISTINCT ${attendance.studentId})::int` })
-              .from(attendance)
-              .innerJoin(classSession, eq(classSession.id, attendance.sessionId))
-              .innerJoin(enrollment, onRoster(attendance.studentId))
-              .where(inArray(attendance.sessionId, ids))
-              .groupBy(attendance.sessionId, attendance.status);
-      const expected = new Map(expectedRows.map((r) => [r.sessionId, r.n]));
-      const sessions: SessionListRow[] = rows.map((r) => {
-        const n = { present: 0, late: 0, absent: 0, excused: 0 };
-        for (const m of markRows) if (m.sessionId === r.id && m.status in n) n[m.status as keyof typeof n] = m.n;
-        const exp = expected.get(r.id) ?? 0;
-        // Marks are counted for roster students only, so `exp` is never below the marked total.
-        return { ...r, expected: exp, ...n, unmarked: exp - (n.present + n.late + n.absent + n.excused), canMark: inScope(input.markScope, r.branchId) };
-      });
-      return { sessions, total: counts[input.tab], counts };
+        // How each roster stands: the roster rule of `enrolled`, applied to the whole page at once.
+        const ids = rows.map((r) => r.id);
+        const onRoster = (studentCol: typeof attendance.studentId | null) =>
+          and(
+            eq(enrollment.courseId, classSession.courseId),
+            eq(enrollment.status, "active"),
+            lte(enrollment.accessStartsOn, classSession.sessionDate),
+            or(isNull(enrollment.accessEndsOn), gt(enrollment.accessEndsOn, classSession.sessionDate)),
+            or(isNull(classSession.intakeId), eq(enrollment.intakeId, classSession.intakeId)),
+            studentCol ? eq(enrollment.studentId, studentCol) : undefined,
+          );
+        const expectedRows = ids.length === 0 ? [] : await tx.select({ sessionId: classSession.id, n: sql<number>`count(DISTINCT ${enrollment.studentId})::int` }).from(classSession).innerJoin(enrollment, onRoster(null)).where(inArray(classSession.id, ids)).groupBy(classSession.id);
+        const markRows =
+          ids.length === 0
+            ? []
+            : await tx
+                .select({ sessionId: attendance.sessionId, status: attendance.status, n: sql<number>`count(DISTINCT ${attendance.studentId})::int` })
+                .from(attendance)
+                .innerJoin(classSession, eq(classSession.id, attendance.sessionId))
+                .innerJoin(enrollment, onRoster(attendance.studentId))
+                .where(inArray(attendance.sessionId, ids))
+                .groupBy(attendance.sessionId, attendance.status);
+        const expected = new Map(expectedRows.map((r) => [r.sessionId, r.n]));
+        const sessions: SessionListRow[] = rows.map((r) => {
+          const n = { present: 0, late: 0, absent: 0, excused: 0 };
+          for (const m of markRows) if (m.sessionId === r.id && m.status in n) n[m.status as keyof typeof n] = m.n;
+          const exp = expected.get(r.id) ?? 0;
+          // Marks are counted for roster students only, so `exp` is never below the marked total.
+          return { ...r, expected: exp, ...n, unmarked: exp - (n.present + n.late + n.absent + n.excused), canMark: inScope(input.markScope, r.branchId) };
+        });
+        return { sessions, total: counts[input.tab], counts };
+      }, SNAPSHOT);
     },
 
     /**

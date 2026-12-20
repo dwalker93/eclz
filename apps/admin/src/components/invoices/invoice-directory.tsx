@@ -1,9 +1,8 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
-import type { ReactNode } from "react"
+import { useEffect, useState } from "react"
+import type { KeyboardEvent, ReactNode } from "react"
 
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   Card,
@@ -11,17 +10,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@workspace/ui/components/card"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
-import { Label } from "@workspace/ui/components/label"
+import {
+  Pagination,
+  PaginationContent,
+  PaginationEllipsis,
+  PaginationItem,
+} from "@workspace/ui/components/pagination"
 import {
   Select,
   SelectContent,
@@ -39,199 +34,184 @@ import {
   TableRow,
 } from "@workspace/ui/components/table"
 import {
+  BadgeCheckIcon,
   BanIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   CircleDollarSignIcon,
-  CopyIcon,
-  EllipsisVerticalIcon,
-  EyeIcon,
+  ClockIcon,
   FileTextIcon,
   InfoIcon,
-  PrinterIcon,
+  LayersIcon,
+  PercentIcon,
   RefreshCwIcon,
   SearchIcon,
   TriangleAlertIcon,
-  WalletIcon,
-  WrenchIcon,
   XIcon,
 } from "lucide-react"
 
 import {
-  InvoiceActionDialog,
-  type InvoiceAction,
+  AdjustInvoiceDialog,
+  CancelInvoiceDialog,
 } from "@/components/invoices/invoice-action-dialogs"
 import { InvoiceDetailSheet } from "@/components/invoices/invoice-detail-sheet"
 import { InvoiceStatusBadge } from "@/components/invoices/invoice-status-badge"
-import { formatLkr } from "@/lib/courses-data"
+import { useBranches } from "@/hooks/branches/use-branches"
 import {
-  getInvoiceBalance,
-  getInvoiceById,
-  getInvoiceUsage,
-  invoiceBranchFilterOptions,
-  invoiceDirectory,
-  invoiceStatusFilterOptions,
-  invoiceStatusLabels,
-  invoiceStudentFilterOptions,
-  type InvoiceRecord,
-} from "@/lib/invoices-data"
+  ALL,
+  clampPage,
+  dateRangeError,
+  hasActiveFilters,
+  invoiceTabs,
+  nextTab,
+  pageCount,
+  shownRange,
+  statusLabels,
+  tabCount,
+  tabLabel,
+} from "@/hooks/invoices/invoice-view"
+import type { InvoiceItem, InvoiceRow, InvoiceTab } from "@/hooks/invoices/types"
+import { useInvoices } from "@/hooks/invoices/use-invoices"
+import { branchFilterOptions, formatMoney } from "@/hooks/payments/payment-view"
+import { usePagination } from "@/hooks/use-pagination"
+import { ApiError } from "@/lib/api-client"
 import { formatDisplayDate } from "@/lib/students-data"
 
+const tabIcons: Record<InvoiceTab, ReactNode> = {
+  all: <LayersIcon aria-hidden="true" />,
+  pending: <ClockIcon aria-hidden="true" />,
+  partial: <CircleDollarSignIcon aria-hidden="true" />,
+  overdue: <TriangleAlertIcon aria-hidden="true" />,
+  paid: <BadgeCheckIcon aria-hidden="true" />,
+  waived: <PercentIcon aria-hidden="true" />,
+  cancelled: <BanIcon aria-hidden="true" />,
+}
+
+type Action =
+  | { kind: "adjust"; invoice: InvoiceRow; items: InvoiceItem[] }
+  | { kind: "cancel"; invoice: InvoiceRow }
+
+/**
+ * Invoices: a tab for each standing with its count, a search, filters for branch and the days an invoice was issued and falls due, a paged table, the
+ * detail sheet and the two corrections an issued invoice allows (an adjustment or discount, and cancelling), all from the server. A caller sees the
+ * invoices of the branches they may read.
+ */
 export function InvoiceDirectory() {
+  const [activeTab, setActiveTab] = useState<InvoiceTab>("all")
+  const [input, setInput] = useState("")
   const [search, setSearch] = useState("")
-  const [studentFilter, setStudentFilter] = useState("all")
-  const [branchFilter, setBranchFilter] = useState("all")
-  const [statusFilter, setStatusFilter] = useState("all")
+  const [branchId, setBranchId] = useState(ALL)
   const [issuedFrom, setIssuedFrom] = useState("")
   const [issuedTo, setIssuedTo] = useState("")
   const [dueFrom, setDueFrom] = useState("")
   const [dueTo, setDueTo] = useState("")
-  const [selected, setSelected] = useState<InvoiceRecord | null>(null)
-  const [detailOpen, setDetailOpen] = useState(false)
-  const [action, setAction] = useState<InvoiceAction | null>(null)
-  const [actionInvoice, setActionInvoice] = useState<InvoiceRecord | null>(null)
+  const [page, setPage] = useState(0)
+  // The open invoice is a copy of the row it was opened from, so a refresh that moves or drops the row does not close the sheet under the reader.
+  const [selected, setSelected] = useState<InvoiceRow | null>(null)
+  const [action, setAction] = useState<Action | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
 
+  // Wait for a pause in typing before asking the server, and go back to the first page for a new search.
   useEffect(() => {
-    if (!isRefreshing) return
+    const t = window.setTimeout(() => {
+      setSearch(input.trim())
+      setPage(0)
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [input])
 
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Invoices refreshed from local mock data. No server request was made."
-      )
-    }, 500)
+  const issuedError = dateRangeError(issuedFrom, issuedTo, "issue")
+  const dueError = dateRangeError(dueFrom, dueTo, "due")
+  const query = useInvoices({
+    page,
+    tab: activeTab,
+    search,
+    branchId,
+    // A range that ends before it starts is not sent; the message below says why nothing changed.
+    issuedFrom: issuedError ? "" : issuedFrom,
+    issuedTo: issuedError ? "" : issuedTo,
+    dueFrom: dueError ? "" : dueFrom,
+    dueTo: dueError ? "" : dueTo,
+  })
+  const branches = useBranches()
 
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
+  // Rows of another tab or page are never shown while the right ones load.
+  const settled = query.data !== undefined && !query.isPlaceholderData
+  const rows = settled ? query.data!.invoices : null
+  const total = settled ? query.data!.total : 0
+  const counts = query.data?.counts
+  const totalPages = pageCount(total)
+  const currentPage = Math.min(page, totalPages - 1) + 1
 
-  const query = search.trim().toLowerCase()
-  const hasActiveFilters =
-    search.length > 0 ||
-    studentFilter !== "all" ||
-    branchFilter !== "all" ||
-    statusFilter !== "all" ||
-    issuedFrom !== "" ||
-    issuedTo !== "" ||
-    dueFrom !== "" ||
-    dueTo !== ""
+  // A page past the end (a filter narrowed the list, or invoices moved on) falls back to the last one.
+  useEffect(() => {
+    if (query.data && !query.isPlaceholderData && page > clampPage(page, total))
+      setPage(clampPage(page, total))
+  }, [query.data, query.isPlaceholderData, page, total])
 
-  const filtered = useMemo(() => {
-    return invoiceDirectory.filter((invoice) => {
-      if (studentFilter !== "all" && invoice.studentId !== studentFilter) {
-        return false
-      }
-      if (branchFilter !== "all" && invoice.branchId !== branchFilter) {
-        return false
-      }
-      if (statusFilter !== "all" && invoice.status !== statusFilter) {
-        return false
-      }
-      if (issuedFrom !== "" && invoice.issuedOn < issuedFrom) return false
-      if (issuedTo !== "" && invoice.issuedOn > issuedTo) return false
-      if (dueFrom !== "" && invoice.dueDate < dueFrom) return false
-      if (dueTo !== "" && invoice.dueDate > dueTo) return false
+  const { pages, showLeftEllipsis, showRightEllipsis } = usePagination({
+    currentPage,
+    totalPages,
+    paginationItemsToDisplay: 5,
+  })
 
-      if (query.length === 0) return true
+  const filters = { search, branchId, issuedFrom, issuedTo, dueFrom, dueTo }
+  const anyFilter = hasActiveFilters(filters)
+  const listError = query.error
+    ? query.error instanceof ApiError
+      ? query.error.message
+      : "Could not load the invoices."
+    : null
+  const busy = query.isFetching && !query.isError
+  const range = rows ? shownRange(currentPage - 1, rows.length, total) : null
+  const branchOptions = branchFilterOptions(branches.data)
 
-      return [
-        invoice.invoiceNo,
-        invoice.studentName,
-        invoice.studentNo,
-        invoice.branchName,
-        ...invoice.items.map((item) => item.description),
-      ].some((value) => value.toLowerCase().includes(query))
-    })
-  }, [
-    studentFilter,
-    branchFilter,
-    statusFilter,
-    issuedFrom,
-    issuedTo,
-    dueFrom,
-    dueTo,
-    query,
-  ])
+  function changeTab(tab: InvoiceTab) {
+    setActiveTab(tab)
+    setPage(0)
+  }
 
-  const usage = getInvoiceUsage()
-  const filteredBalance = filtered.reduce(
-    (total, invoice) => total + getInvoiceBalance(invoice),
-    0
-  )
+  function changeDay(set: (v: string) => void) {
+    return (value: string) => {
+      set(value)
+      setPage(0)
+    }
+  }
 
   function clearFilters() {
+    setInput("")
     setSearch("")
-    setStudentFilter("all")
-    setBranchFilter("all")
-    setStatusFilter("all")
+    setBranchId(ALL)
     setIssuedFrom("")
     setIssuedTo("")
     setDueFrom("")
     setDueTo("")
+    setPage(0)
   }
 
-  function openDetail(invoice: InvoiceRecord) {
-    setSelected(invoice)
-    setDetailOpen(true)
-  }
-
-  function openAction(nextAction: InvoiceAction, invoice: InvoiceRecord) {
+  function act(next: Action) {
     setSelected(null)
-    setDetailOpen(false)
-    setActionInvoice(invoice)
-    setAction(nextAction)
+    setAction(next)
   }
 
-  function closeAction(open: boolean) {
-    if (!open) {
-      setAction(null)
-      setActionInvoice(null)
-    }
+  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const next = nextTab(activeTab, event.key)
+    if (!next) return
+    event.preventDefault()
+    changeTab(next)
+    document.getElementById(`inv-tab-${next}`)?.focus()
   }
-
-  function printPlaceholder(invoice: InvoiceRecord) {
-    setNotice(
-      `Print preview for ${invoice.invoiceNo} — this demo does not start a print job or download a file.`
-    )
-  }
-
-  async function copyNumber(invoice: InvoiceRecord) {
-    try {
-      await navigator.clipboard.writeText(invoice.invoiceNo)
-      setNotice(`${invoice.invoiceNo} copied to the clipboard.`)
-    } catch {
-      setNotice(`Invoice reference: ${invoice.invoiceNo}`)
-    }
-  }
-
-  // Keep the selected invoice in sync with edits from the action previews.
-  const selectedInvoice = selected
-    ? (getInvoiceById(selected.id) ?? selected)
-    : null
 
   return (
     <main className="mx-auto size-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
       <div className="flex flex-col gap-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex flex-col gap-1">
-            <h1 className="text-2xl font-semibold tracking-tight">Invoices</h1>
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              Invoice register built from <code>invoice</code>,{" "}
-              <code>invoice_item</code> and <code>invoice_installment</code>.
-              Issued invoices are append-only; corrections are posted as new
-              adjustment or discount lines. Nothing on this page is saved.
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            onClick={() => setIsRefreshing(true)}
-            disabled={isRefreshing}
-          >
-            <RefreshCwIcon
-              data-icon="inline-start"
-              className={isRefreshing ? "animate-spin" : undefined}
-            />
-            {isRefreshing ? "Refreshing" : "Refresh"}
-          </Button>
+        <div className="flex flex-col gap-1">
+          <h1 className="text-2xl font-semibold tracking-tight">Invoices</h1>
+          <p className="max-w-2xl text-sm text-muted-foreground">
+            What each student has been billed and what is still owed. An issued
+            invoice is never edited: it is corrected with an adjustment or a
+            discount, or cancelled.
+          </p>
         </div>
 
         {notice ? (
@@ -257,133 +237,91 @@ export function InvoiceDirectory() {
           </div>
         ) : null}
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <SummaryCard
-            icon={<FileTextIcon aria-hidden="true" />}
-            value={usage.total}
-            label="Invoices"
-            hint={`${usage.open} still open`}
-          />
-          <SummaryCard
-            icon={<WalletIcon aria-hidden="true" />}
-            value={usage.outstanding}
-            label="Outstanding"
-            hint={`${usage.collected ? formatLkr(usage.collected) : formatLkr(0)} collected`}
-            isCurrency
-          />
-          <SummaryCard
-            icon={<TriangleAlertIcon aria-hidden="true" />}
-            value={usage.overdue}
-            label="Overdue"
-            hint={`${formatLkr(usage.overdueAmount)} past due`}
-          />
-          <SummaryCard
-            icon={<CircleDollarSignIcon aria-hidden="true" />}
-            value={usage.paid}
-            label="Paid in full"
-            hint={`${usage.waived} waived · ${usage.cancelled} cancelled`}
-          />
+        <div
+          role="tablist"
+          aria-label="Invoice status"
+          onKeyDown={handleTabKeyDown}
+          className="inline-flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border bg-muted/40 p-1"
+        >
+          {invoiceTabs.map((tab) => (
+            <TabButton
+              key={tab}
+              id={`inv-tab-${tab}`}
+              controls="inv-panel"
+              isActive={activeTab === tab}
+              icon={tabIcons[tab]}
+              label={tabLabel(tab)}
+              count={tabCount(counts, tab)}
+              onClick={() => changeTab(tab)}
+            />
+          ))}
         </div>
 
-        <Card className="gap-0 py-4">
-          <div className="flex flex-col gap-3 px-4 sm:px-6">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-col gap-0.5">
-                <span className="text-sm font-medium">Filters</span>
-                <span className="text-xs text-muted-foreground">
-                  Filter by student, branch, status, issue date or due date.
-                </span>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={clearFilters}
-                disabled={!hasActiveFilters}
-              >
-                Reset
-              </Button>
+        <Card
+          id="inv-panel"
+          role="tabpanel"
+          aria-labelledby={`inv-tab-${activeTab}`}
+          tabIndex={0}
+          className="gap-0 py-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6">
+            <div className="flex flex-col gap-0.5">
+              <CardTitle>
+                {activeTab === "all" ? "All invoices" : `${statusLabels[activeTab]} invoices`}
+              </CardTitle>
+              <CardDescription>
+                {settled
+                  ? `${total} ${total === 1 ? "invoice matches" : "invoices match"} the current filters.`
+                  : listError
+                    ? "The invoices could not be loaded."
+                    : "Loading invoices…"}
+              </CardDescription>
             </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void query.refetch()}
+              disabled={busy}
+            >
+              <RefreshCwIcon
+                data-icon="inline-start"
+                className={busy ? "animate-spin" : undefined}
+              />
+              {busy ? "Refreshing" : "Refresh"}
+            </Button>
+          </CardHeader>
 
-            <div className="flex flex-col gap-2 lg:flex-row lg:items-end">
-              <div className="relative flex-1">
+          <div className="border-b px-4 py-3 sm:px-6">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="relative">
                 <SearchIcon
                   className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
                   aria-hidden="true"
                 />
                 <Input
                   type="search"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search by reference, student or line description"
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                  placeholder="Search by student name or number"
                   aria-label="Search invoices"
+                  maxLength={100}
                   className="pl-8"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="flex flex-col gap-1">
-                  <Label
-                    htmlFor="invoices-issued-from"
-                    className="text-xs text-muted-foreground"
-                  >
-                    Issued from
-                  </Label>
-                  <Input
-                    id="invoices-issued-from"
-                    type="date"
-                    value={issuedFrom}
-                    onChange={(event) => setIssuedFrom(event.target.value)}
-                    className="w-full sm:w-40"
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label
-                    htmlFor="invoices-issued-to"
-                    className="text-xs text-muted-foreground"
-                  >
-                    Issued to
-                  </Label>
-                  <Input
-                    id="invoices-issued-to"
-                    type="date"
-                    value={issuedTo}
-                    onChange={(event) => setIssuedTo(event.target.value)}
-                    className="w-full sm:w-40"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-              <Select
-                items={invoiceStudentFilterOptions}
-                value={studentFilter}
-                onValueChange={(value) => setStudentFilter(value ?? "all")}
-              >
-                <SelectTrigger
-                  className="w-full"
-                  aria-label="Filter by student"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {invoiceStudentFilterOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
 
               <Select
-                items={invoiceBranchFilterOptions}
-                value={branchFilter}
-                onValueChange={(value) => setBranchFilter(value ?? "all")}
+                items={branchOptions}
+                value={branchId}
+                onValueChange={(value) => {
+                  setBranchId(value ?? ALL)
+                  setPage(0)
+                }}
               >
                 <SelectTrigger className="w-full" aria-label="Filter by branch">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {invoiceBranchFilterOptions.map((option) => (
+                  {branchOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -391,348 +329,412 @@ export function InvoiceDirectory() {
                 </SelectContent>
               </Select>
 
-              <Select
-                items={invoiceStatusFilterOptions}
-                value={statusFilter}
-                onValueChange={(value) => setStatusFilter(value ?? "all")}
-              >
-                <SelectTrigger className="w-full" aria-label="Filter by status">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {invoiceStatusFilterOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <div className="flex flex-col gap-1">
-                <Label
-                  htmlFor="invoices-due-from"
-                  className="text-xs text-muted-foreground"
-                >
-                  Due from
-                </Label>
-                <Input
-                  id="invoices-due-from"
-                  type="date"
-                  value={dueFrom}
-                  onChange={(event) => setDueFrom(event.target.value)}
-                  className="w-full"
-                />
-              </div>
-              <div className="flex flex-col gap-1">
-                <Label
-                  htmlFor="invoices-due-to"
-                  className="text-xs text-muted-foreground"
-                >
-                  Due to
-                </Label>
-                <Input
-                  id="invoices-due-to"
-                  type="date"
-                  value={dueTo}
-                  onChange={(event) => setDueTo(event.target.value)}
-                  className="w-full"
-                />
-              </div>
+              <DayRange
+                label="Issued"
+                from={issuedFrom}
+                to={issuedTo}
+                invalid={issuedError !== null}
+                onFrom={changeDay(setIssuedFrom)}
+                onTo={changeDay(setIssuedTo)}
+              />
+              <DayRange
+                label="Due"
+                from={dueFrom}
+                to={dueTo}
+                invalid={dueError !== null}
+                onFrom={changeDay(setDueFrom)}
+                onTo={changeDay(setDueTo)}
+              />
             </div>
-          </div>
-        </Card>
-
-        <Card className="gap-0 py-0">
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6">
-            <div className="flex flex-col gap-0.5">
-              <CardTitle className="flex items-center gap-2">
-                <FileTextIcon
-                  className="size-4 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                Invoice register
-              </CardTitle>
-              <CardDescription>
-                {filtered.length} of {invoiceDirectory.length}{" "}
-                {invoiceDirectory.length === 1 ? "invoice" : "invoices"} ·{" "}
-                {formatLkr(filteredBalance)} balance in view
-              </CardDescription>
-            </div>
-          </CardHeader>
-
-          {isRefreshing ? (
-            <InvoiceSkeleton />
-          ) : filtered.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
-              <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                <FileTextIcon className="size-5" aria-hidden="true" />
-              </div>
-              <div className="flex flex-col gap-1">
-                <p className="text-sm font-medium">
-                  No invoices match these filters
-                </p>
-                <p className="max-w-md text-sm text-muted-foreground">
-                  Try a different student, branch, status or date range.
-                </p>
-              </div>
+            <div className="mt-2 flex justify-end">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={clearFilters}
-                disabled={!hasActiveFilters}
+                disabled={!anyFilter && input.length === 0}
               >
-                Clear filters
+                Reset
               </Button>
             </div>
-          ) : (
-            <InvoiceTable
-              invoices={filtered}
-              onView={openDetail}
-              onPrint={printPlaceholder}
-              onCopy={copyNumber}
-              onAction={openAction}
-            />
-          )}
+            {issuedError || dueError ? (
+              <p role="alert" className="mt-2 text-xs text-destructive">
+                {[issuedError, dueError].filter(Boolean).join(" ")} The days are
+                not applied until they are in order.
+              </p>
+            ) : null}
+            {branches.isError ? (
+              <div
+                role="alert"
+                className="mt-2 flex items-center gap-3 text-xs text-destructive"
+              >
+                <p>Could not load the branches for the filter.</p>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => void branches.refetch()}
+                >
+                  Try again
+                </Button>
+              </div>
+            ) : null}
+          </div>
 
-          <div className="flex items-start gap-2 border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
-            <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              The invoice reference is a display value for this demo; the schema
-              does not model an invoice number. Totals, paid amounts and
-              balances are derived from signed lines and active allocations so
-              they stay coherent.
-            </span>
+          {listError ? (
+            <div
+              role="alert"
+              className="flex items-center gap-3 border-b px-4 py-3 text-sm text-destructive sm:px-6"
+            >
+              <p>{listError}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void query.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : null}
+
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="h-11 pl-4 text-muted-foreground sm:pl-6">
+                  Student
+                </TableHead>
+                <TableHead className="text-muted-foreground">Issued</TableHead>
+                <TableHead className="text-muted-foreground">Due</TableHead>
+                <TableHead className="text-right text-muted-foreground">Total</TableHead>
+                <TableHead className="text-right text-muted-foreground">Balance</TableHead>
+                <TableHead className="text-muted-foreground">Status</TableHead>
+                <TableHead className="w-20 pr-4 text-right sm:pr-6">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody aria-busy={busy}>
+              {!settled && !listError ? (
+                <InvoiceTableSkeleton />
+              ) : rows && rows.length > 0 ? (
+                rows.map((invoice) => (
+                  <TableRow key={invoice.id}>
+                    <TableCell className="py-3 pl-4 sm:pl-6">
+                      <button
+                        type="button"
+                        onClick={() => setSelected(invoice)}
+                        className="flex flex-col text-left focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <span className="font-medium text-card-foreground hover:underline">
+                          {invoice.studentName}
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {invoice.studentNo} · {invoice.branchName}
+                        </span>
+                      </button>
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {formatDisplayDate(invoice.issuedOn)}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {formatDisplayDate(invoice.dueDate)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <span className="text-sm font-medium tabular-nums">
+                        {formatMoney(invoice.total)}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <span className="text-sm tabular-nums">
+                        {formatMoney(invoice.balance)}
+                      </span>
+                    </TableCell>
+                    <TableCell>
+                      <InvoiceStatusBadge status={invoice.status} />
+                    </TableCell>
+                    <TableCell className="pr-4 text-right sm:pr-6">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setSelected(invoice)}
+                        aria-label={`View invoice of ${invoice.studentName}, ${formatMoney(invoice.total)}`}
+                      >
+                        View
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))
+              ) : (
+                <TableRow>
+                  <TableCell colSpan={7} className="h-64 text-center">
+                    <div className="flex flex-col items-center gap-3">
+                      <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                        {listError ? (
+                          <TriangleAlertIcon className="size-5" aria-hidden="true" />
+                        ) : (
+                          <FileTextIcon className="size-5" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <p className="text-sm font-medium">
+                          {listError
+                            ? "The invoices could not be loaded"
+                            : activeTab === "all"
+                              ? "No invoices"
+                              : `No ${statusLabels[activeTab].toLowerCase()} invoices`}
+                        </p>
+                        <p className="text-sm text-muted-foreground">
+                          {listError
+                            ? "Use Try again above once the problem is fixed."
+                            : anyFilter
+                              ? "Try a different search, branch or range of days."
+                              : "Nothing here."}
+                        </p>
+                      </div>
+                      {anyFilter && !listError ? (
+                        <Button variant="outline" size="sm" onClick={clearFilters}>
+                          Clear filters
+                        </Button>
+                      ) : null}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:px-6">
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {listError ? (
+                "The invoices could not be loaded"
+              ) : range ? (
+                <>
+                  Showing{" "}
+                  <span className="tabular-nums">
+                    {range.from}–{range.to}
+                  </span>{" "}
+                  of <span className="tabular-nums">{range.total}</span>{" "}
+                  invoices
+                </>
+              ) : (
+                "No invoices to show"
+              )}
+            </p>
+
+            <Pagination className="mx-0 w-auto justify-start sm:justify-end">
+              <PaginationContent>
+                <PaginationItem>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setPage(Math.max(0, currentPage - 2))}
+                    disabled={currentPage === 1 || busy}
+                    aria-label="Go to previous page"
+                  >
+                    <ChevronLeftIcon aria-hidden="true" />
+                    Previous
+                  </Button>
+                </PaginationItem>
+
+                {showLeftEllipsis ? (
+                  <PaginationItem>
+                    <PaginationEllipsis />
+                  </PaginationItem>
+                ) : null}
+
+                {pages.map((pageNumber) => {
+                  const isActive = pageNumber === currentPage
+                  return (
+                    <PaginationItem key={pageNumber}>
+                      <Button
+                        variant={isActive ? "outline" : "ghost"}
+                        size="icon-sm"
+                        onClick={() => setPage(pageNumber - 1)}
+                        disabled={busy}
+                        aria-current={isActive ? "page" : undefined}
+                        aria-label={`Go to page ${pageNumber}`}
+                        className="tabular-nums"
+                      >
+                        {pageNumber}
+                      </Button>
+                    </PaginationItem>
+                  )
+                })}
+
+                {showRightEllipsis ? (
+                  <PaginationItem>
+                    <PaginationEllipsis />
+                  </PaginationItem>
+                ) : null}
+
+                <PaginationItem>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setPage(currentPage)}
+                    disabled={currentPage === totalPages || busy}
+                    aria-label="Go to next page"
+                  >
+                    Next
+                    <ChevronRightIcon aria-hidden="true" />
+                  </Button>
+                </PaginationItem>
+              </PaginationContent>
+            </Pagination>
           </div>
         </Card>
+
+        <div className="flex items-start gap-2 rounded-lg border border-dashed px-4 py-3 text-xs text-muted-foreground">
+          <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            An adjustment or discount changes the total; it never goes below
+            what has been paid. Cancelling an invoice lets the billing job bill
+            that period again, and is not offered while a payment counts toward
+            the invoice. You see the invoices of the branches you may read.
+          </span>
+        </div>
       </div>
 
       <InvoiceDetailSheet
-        invoice={selectedInvoice}
-        open={detailOpen}
-        onOpenChange={setDetailOpen}
-        onAddAdjustment={(invoice) => openAction("adjustment", invoice)}
-        onCancelInvoice={(invoice) => openAction("cancel", invoice)}
-        onReissue={(invoice) => openAction("reissue", invoice)}
-        onPrint={printPlaceholder}
+        invoice={selected}
+        open={selected !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelected(null)
+        }}
+        onAdjust={(invoice, items) => act({ kind: "adjust", invoice, items })}
+        onCancel={(invoice) => act({ kind: "cancel", invoice })}
       />
 
-      <InvoiceActionDialog
-        action={action}
-        invoice={actionInvoice}
-        onOpenChange={closeAction}
-        onCompleted={(message) => setNotice(message)}
+      <AdjustInvoiceDialog
+        invoice={action?.kind === "adjust" ? action.invoice : null}
+        items={action?.kind === "adjust" ? action.items : []}
+        open={action?.kind === "adjust"}
+        onOpenChange={(open) => {
+          if (!open) setAction(null)
+        }}
+        onDone={setNotice}
+      />
+      <CancelInvoiceDialog
+        invoice={action?.kind === "cancel" ? action.invoice : null}
+        open={action?.kind === "cancel"}
+        onOpenChange={(open) => {
+          if (!open) setAction(null)
+        }}
+        onDone={setNotice}
       />
     </main>
   )
 }
 
-function InvoiceTable({
-  invoices,
-  onView,
-  onPrint,
-  onCopy,
-  onAction,
+function DayRange({
+  label,
+  from,
+  to,
+  invalid,
+  onFrom,
+  onTo,
 }: {
-  invoices: InvoiceRecord[]
-  onView: (invoice: InvoiceRecord) => void
-  onPrint: (invoice: InvoiceRecord) => void
-  onCopy: (invoice: InvoiceRecord) => void
-  onAction: (action: InvoiceAction, invoice: InvoiceRecord) => void
+  label: string
+  from: string
+  to: string
+  invalid: boolean
+  onFrom: (value: string) => void
+  onTo: (value: string) => void
 }) {
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead className="h-11 pl-4 text-muted-foreground sm:pl-6">
-            Invoice / student
-          </TableHead>
-          <TableHead className="text-muted-foreground">Branch</TableHead>
-          <TableHead className="text-muted-foreground">Issue / due</TableHead>
-          <TableHead className="text-right text-muted-foreground">
-            Total
-          </TableHead>
-          <TableHead className="text-right text-muted-foreground">
-            Paid
-          </TableHead>
-          <TableHead className="text-right text-muted-foreground">
-            Balance
-          </TableHead>
-          <TableHead className="text-muted-foreground">Status</TableHead>
-          <TableHead className="w-12 pr-4 text-right sm:pr-6">
-            <span className="sr-only">Actions</span>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {invoices.map((invoice) => {
-          const balance = getInvoiceBalance(invoice)
-          const canCorrect =
-            invoice.status !== "cancelled" && invoice.status !== "waived"
-
-          return (
-            <TableRow key={invoice.id}>
-              <TableCell className="py-3 pl-4 sm:pl-6">
-                <button
-                  type="button"
-                  onClick={() => onView(invoice)}
-                  className="w-fit font-medium text-card-foreground hover:underline focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  {invoice.invoiceNo}
-                </button>
-                <div className="max-w-[220px] truncate text-xs text-muted-foreground">
-                  {invoice.studentName} · {invoice.studentNo}
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  {invoice.items.length}{" "}
-                  {invoice.items.length === 1 ? "line" : "lines"}
-                  {invoice.installmentOptionName
-                    ? ` · ${invoice.installmentOptionName}`
-                    : ""}
-                </div>
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {invoice.branchName}
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                <div className="flex flex-col gap-0.5">
-                  <span>{formatDisplayDate(invoice.issuedOn)}</span>
-                  <span className="text-xs">
-                    due {formatDisplayDate(invoice.dueDate)}
-                  </span>
-                </div>
-              </TableCell>
-              <TableCell className="text-right tabular-nums">
-                {formatLkr(invoice.total)}
-              </TableCell>
-              <TableCell className="text-right tabular-nums">
-                {formatLkr(invoice.amountPaid)}
-              </TableCell>
-              <TableCell className="text-right tabular-nums">
-                <span
-                  className={
-                    balance > 0 && canCorrect ? "font-medium" : undefined
-                  }
-                >
-                  {formatLkr(balance)}
-                </span>
-              </TableCell>
-              <TableCell>
-                <InvoiceStatusBadge status={invoice.status} />
-              </TableCell>
-              <TableCell className="pr-4 text-right sm:pr-6">
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Actions for ${invoice.invoiceNo}`}
-                      />
-                    }
-                  >
-                    <EllipsisVerticalIcon
-                      className="size-4"
-                      aria-hidden="true"
-                    />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-56">
-                    <DropdownMenuGroup>
-                      <DropdownMenuLabel>
-                        {invoiceStatusLabels[invoice.status]}
-                      </DropdownMenuLabel>
-                      <DropdownMenuItem onClick={() => onView(invoice)}>
-                        <EyeIcon aria-hidden="true" />
-                        View details
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onPrint(invoice)}>
-                        <PrinterIcon aria-hidden="true" />
-                        Print / export (demo)
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCopy(invoice)}>
-                        <CopyIcon aria-hidden="true" />
-                        Copy reference
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        disabled={!canCorrect}
-                        onClick={() => onAction("adjustment", invoice)}
-                      >
-                        <WrenchIcon aria-hidden="true" />
-                        Add adjustment
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        disabled={invoice.status !== "cancelled"}
-                        onClick={() => onAction("reissue", invoice)}
-                      >
-                        <RefreshCwIcon aria-hidden="true" />
-                        Reissue invoice
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        variant="destructive"
-                        disabled={!canCorrect}
-                        onClick={() => onAction("cancel", invoice)}
-                      >
-                        <BanIcon aria-hidden="true" />
-                        Cancel invoice
-                      </DropdownMenuItem>
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </TableCell>
-            </TableRow>
-          )
-        })}
-      </TableBody>
-    </Table>
-  )
-}
-
-function InvoiceSkeleton() {
-  return (
-    <div className="flex flex-col">
-      {Array.from({ length: 6 }).map((_, index) => (
-        <div
-          key={index}
-          className="flex items-center gap-4 border-b px-4 py-3 last:border-0 sm:px-6"
-        >
-          <Skeleton className="h-3.5 w-40" />
-          <Skeleton className="h-3.5 w-20" />
-          <Skeleton className="h-3.5 w-28" />
-          <Skeleton className="h-3.5 w-20" />
-          <Skeleton className="h-5 w-24 rounded-full" />
-        </div>
-      ))}
+    <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+      <span className="w-14">{label}</span>
+      <Input
+        type="date"
+        value={from}
+        onChange={(e) => onFrom(e.target.value)}
+        aria-label={`${label} from`}
+        aria-invalid={invalid ? true : undefined}
+        className="w-auto"
+      />
+      <span>to</span>
+      <Input
+        type="date"
+        value={to}
+        onChange={(e) => onTo(e.target.value)}
+        aria-label={`${label} to`}
+        aria-invalid={invalid ? true : undefined}
+        className="w-auto"
+      />
     </div>
   )
 }
 
-function SummaryCard({
+function TabButton({
+  id,
+  controls,
+  isActive,
   icon,
-  value,
   label,
-  hint,
-  isCurrency,
+  count,
+  onClick,
 }: {
+  id: string
+  controls: string
+  isActive: boolean
   icon: ReactNode
-  value: number
   label: string
-  hint: string
-  isCurrency?: boolean
+  count: number | null
+  onClick: () => void
 }) {
   return (
-    <Card size="sm" className="gap-1.5">
-      <CardHeader className="flex flex-row items-center gap-2">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-sm bg-primary/10 text-primary [&>svg]:size-4">
-          {icon}
-        </div>
-        <span className="text-2xl font-semibold tabular-nums">
-          {isCurrency ? formatLkr(value) : value}
-        </span>
-      </CardHeader>
-      <div className="flex flex-col gap-0.5 px-4">
-        <span className="text-sm font-medium">{label}</span>
-        <span className="text-xs text-muted-foreground">{hint}</span>
-      </div>
-    </Card>
+    <button
+      id={id}
+      type="button"
+      role="tab"
+      aria-selected={isActive}
+      aria-controls={controls}
+      tabIndex={isActive ? 0 : -1}
+      onClick={onClick}
+      className={
+        isActive
+          ? "inline-flex items-center gap-1.5 rounded-md bg-background px-3 py-1.5 text-sm font-medium text-foreground shadow-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [&>svg]:size-4"
+          : "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [&>svg]:size-4"
+      }
+    >
+      {icon}
+      {label}
+      <span className="rounded-full bg-muted px-1.5 text-xs text-muted-foreground tabular-nums">
+        {count ?? "–"}
+      </span>
+    </button>
+  )
+}
+
+function InvoiceTableSkeleton() {
+  return (
+    <>
+      {Array.from({ length: 6 }).map((_, index) => (
+        <TableRow key={index}>
+          <TableCell className="py-3 pl-4 sm:pl-6">
+            <div className="flex flex-col gap-1.5">
+              <Skeleton className="h-3.5 w-32" />
+              <Skeleton className="h-3 w-24" />
+            </div>
+          </TableCell>
+          <TableCell>
+            <Skeleton className="h-3.5 w-20" />
+          </TableCell>
+          <TableCell>
+            <Skeleton className="h-3.5 w-20" />
+          </TableCell>
+          <TableCell>
+            <Skeleton className="ml-auto h-3.5 w-20" />
+          </TableCell>
+          <TableCell>
+            <Skeleton className="ml-auto h-3.5 w-20" />
+          </TableCell>
+          <TableCell>
+            <Skeleton className="h-5 w-20 rounded-full" />
+          </TableCell>
+          <TableCell className="pr-4 sm:pr-6">
+            <Skeleton className="ml-auto h-7 w-12 rounded-md" />
+          </TableCell>
+        </TableRow>
+      ))}
+    </>
   )
 }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
-import { REASON_MAX, REFERENCE_MAX, allocationCheck, buildCashBody, draftFromSplit, fromCents, toCents, validateCash, validateReason } from "./payment-form"
-import type { OpenItem } from "./types"
+import { REASON_MAX, REFERENCE_MAX, allocationCheck, buildCashBody, cashOperation, draftFromSplit, fromCents, isFinalRefusal, toCents, validateCash, validateReason } from "./payment-form"
+import type { CashPaymentInput, OpenItem } from "./types"
 
 const item = (itemId: string, outstanding: string): OpenItem => ({ invoiceId: "inv", itemId, kind: "package_fee", description: null, outstanding })
 const items = [item("a", "1700.00"), item("b", "1000.00"), item("c", "250.50")]
@@ -136,5 +136,53 @@ describe("buildCashBody", () => {
       referenceNo: "R-1",
       allocations: lines,
     })
+  })
+})
+
+describe("cashOperation", () => {
+  const body = (over: Partial<CashPaymentInput> = {}): CashPaymentInput => ({
+    studentId: "s1",
+    branchId: "b1",
+    amount: "500.00",
+    allocations: [{ invoiceItemId: "i1", amount: "500.00" }],
+    ...over,
+  })
+  let n = 0
+  const fresh = () => `op-${++n}`
+
+  test("the first attempt gets a new id", () => {
+    expect(cashOperation(null, body(), fresh).id).toMatch(/^op-/)
+  })
+  test("a retry of the same entry keeps its id", () => {
+    const first = cashOperation(null, body(), fresh)
+    expect(cashOperation(first, body(), fresh)).toEqual(first)
+  })
+  test("any change to the entry is a new collection with a new id", () => {
+    const first = cashOperation(null, body(), fresh)
+    const changes: Partial<CashPaymentInput>[] = [
+      { studentId: "s2" },
+      { branchId: "b2" },
+      { amount: "400.00" },
+      { paidOn: "2026-12-01" },
+      { referenceNo: "R-1" },
+      { allocations: [{ invoiceItemId: "i2", amount: "500.00" }] },
+      { allocations: [{ invoiceItemId: "i1", amount: "400.00" }] },
+    ]
+    for (const change of changes) {
+      const next = cashOperation(first, body(change), fresh)
+      expect(next.id).not.toBe(first.id)
+      expect(next.key).not.toBe(first.key)
+    }
+  })
+  test("an absent optional field and an empty one are the same entry", () => {
+    const first = cashOperation(null, body(), fresh)
+    expect(cashOperation(first, body({ paidOn: undefined, referenceNo: undefined }), fresh)).toEqual(first)
+  })
+})
+
+describe("isFinalRefusal", () => {
+  test("4xx answers are final; the network and 5xx may pass", () => {
+    for (const s of [400, 403, 404, 409, 429, 499]) expect(isFinalRefusal(s)).toBe(true)
+    for (const s of [0, 200, 399, 500, 502, 503]) expect(isFinalRefusal(s)).toBe(false)
   })
 })

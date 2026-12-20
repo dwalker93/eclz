@@ -32,7 +32,7 @@ const [e1, e2, e3] = [await enr(s1), await enr(s2), await enr(s3)];
 const svc = createPaymentService(db, { signer: hmacSigner("test-secret") });
 
 const mkInvoice = (student: string, branch: string, due: string, total: number, discount = 0, status = "pending") =>
-  id(`INSERT INTO invoice (student_id, branch_id, due_date, subtotal, discount_total, total, status) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [student, branch, due, total + discount, discount, total, status]);
+  id(`INSERT INTO invoice (student_id, branch_id, issued_on, due_date, subtotal, discount_total, total, status) VALUES ($1, $2, '2026-12-01', $3, $4, $5, $6, $7)`, [student, branch, due, total + discount, discount, total, status]);
 const mkItem = (invoice: string, enrollment: string, amount: number, description: string) =>
   id(`INSERT INTO invoice_item (invoice_id, kind, amount, enrollment_id, fee_structure_id, description) VALUES ($1, 'package_fee', $3, $2, '${fee}', $4)`, [invoice, enrollment, amount, description]);
 const submit = (student: string, amount: string, ref: string, branch = b1, bankAccountId = bank1) =>
@@ -116,6 +116,25 @@ describe("The register", () => {
     eq((await svc.list({ scope: "all", search: "  perera  " })).total, 1);
   });
 
+  test("searches the receipt number, including the number of a voided payment's receipt", async () => {
+    const no = async (paymentId: string) => String((await q(`SELECT receipt_no FROM receipt WHERE payment_id = $1`, [paymentId]))[0]!.receipt_no);
+    const [r2, r4] = [await no(p2.id), await no(p4.id)];
+    eq(ids(await svc.list({ scope: "all", search: r2 })), [p2.id]);
+    eq(ids(await svc.list({ scope: "all", search: r4.toLowerCase() })), [p4.id]);
+    eq(ids(await svc.list({ scope: "all", search: r4, status: "voided" })), [p4.id]);
+    eq(ids(await svc.list({ scope: "all", search: r4, status: "verified" })), []);
+    // the counts follow the receipt search too, and a branch scope still hides what is outside it
+    eq((await svc.list({ scope: "all", search: r4 })).counts, { pending_verification: 0, verified: 0, rejected: 0, voided: 1 });
+    eq(ids(await svc.list({ scope: [b2], search: r2 })), []);
+    // a receipt number with letters (a branch prefix) is found whatever the case typed
+    await q(`UPDATE receipt SET receipt_no = 'Kdy-000777' WHERE payment_id = $1`, [p2.id]);
+    eq(ids(await svc.list({ scope: "all", search: "KDY-0007" })), [p2.id]);
+    eq(ids(await svc.list({ scope: "all", search: "kdy-000777" })), [p2.id]);
+    await q(`UPDATE receipt SET receipt_no = $2 WHERE payment_id = $1`, [p2.id, r2]);
+    // one payment with two receipts is still one row
+    eq((await svc.list({ scope: "all", search: r2.slice(0, 3) })).payments.filter((p) => p.id === p2.id).length, 1);
+  });
+
   test("% and _ in a search are plain characters", async () => {
     eq(ids(await svc.list({ scope: "all", search: "100%" })), [p4.id, p2.id]);
     eq(ids(await svc.list({ scope: "all", search: "%" })), [p4.id, p2.id]);
@@ -136,6 +155,11 @@ describe("The register", () => {
   });
 
   test("a malformed day is invalid_input", () => fails("invalid_input", () => svc.list({ scope: "all", from: "12/11/2026" })));
+  test("a day that is not on the calendar is invalid_input, for either end", async () => {
+    await fails("invalid_input", () => svc.list({ scope: "all", from: "2026-02-31" }));
+    await fails("invalid_input", () => svc.list({ scope: "all", to: "2026-13-01" }));
+    eq((await svc.list({ scope: "all", from: "2028-02-29", to: "2028-02-29" })).total, 0);
+  });
 
   test("pages by limit and offset, with the total of the whole filter", async () => {
     const first = await svc.list({ scope: "all", limit: 2 });

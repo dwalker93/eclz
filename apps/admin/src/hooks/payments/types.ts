@@ -96,4 +96,6 @@ export type CashPaymentInput = {
   paidOn?: string
   referenceNo?: string
   allocations: AllocationLine[]
+  /** Names one collection of cash: the same id on every retry of it, so the server makes one payment. */
+  operationId?: string
 }

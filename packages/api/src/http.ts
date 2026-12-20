@@ -4,7 +4,7 @@ import { ZodError, type ZodType } from "zod";
 
 export class HttpError extends Error {
   constructor(
-    readonly status: 400 | 401 | 403 | 404 | 413 | 429,
+    readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 429,
     readonly code: string,
     message: string,
   ) {
@@ -28,9 +28,12 @@ const STATUS: Partial<Record<ServiceErrorCode, Status>> = {
   weak_password: 400,
   invalid_code: 400,
   last_root_admin: 409,
+  role_exists: 409,
+  role_in_use: 409,
   already_purchased: 409,
   already_handed_over: 409,
   payment_not_pending: 409,
+  operation_conflict: 409,
   guardian_linked: 409,
   student_has_login: 409,
   

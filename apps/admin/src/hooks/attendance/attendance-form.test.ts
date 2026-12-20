@@ -227,3 +227,104 @@ describe("mergeDrafts and isDirty", () => {
     expect(isDirty(before, d)).toBe(false)
   })
 })
+
+import { normalizeMeeting, restAbsentBlock, sameDraft, submittedDrafts } from "./attendance-form"
+
+describe("draftProblem looks only at rows Save would send", () => {
+  const long = "x".repeat(NOTE_MAX + 1)
+  test("a long note on an unmarked student does not block", () => {
+    const r = [student("1")]
+    expect(draftProblem(r, { "1": { status: null, attendedVia: "", note: long } })).toBeNull()
+  })
+  test("a long note on a row that is not changed does not block", () => {
+    const r = [student("1", { status: "present", note: long })]
+    expect(draftProblem(r, draftsFromRoster(r))).toBeNull()
+  })
+  test("a long note on a marked, changed row blocks and names the student", () => {
+    const r = [student("1", { status: "present" })]
+    expect(draftProblem(r, { "1": { status: "late", attendedVia: "", note: long } })).toContain("Student 1")
+  })
+  test("the first blocking row is the one named, whatever comes before it", () => {
+    const r = [student("1"), student("2"), student("3")]
+    const d = {
+      "1": { status: null, attendedVia: "", note: long },
+      "2": { status: "absent", attendedVia: "", note: long },
+      "3": { status: "absent", attendedVia: "", note: long },
+    } as Record<string, DraftMark>
+    expect(draftProblem(r, d)).toContain("Student 2")
+  })
+})
+
+describe("restAbsentBlock", () => {
+  test("is free when nothing is unsaved, nothing is in flight and someone is unmarked", () => {
+    expect(restAbsentBlock({ unsaved: 0, unmarked: 3, busy: false })).toBeNull()
+  })
+  test("unsaved marks must be dealt with first", () => {
+    expect(restAbsentBlock({ unsaved: 1, unmarked: 3, busy: false })).toContain("Save or discard")
+  })
+  test("anything in flight blocks it, and says to wait", () => {
+    expect(restAbsentBlock({ unsaved: 0, unmarked: 3, busy: true })).toContain("Wait")
+    expect(restAbsentBlock({ unsaved: 2, unmarked: 3, busy: true })).toContain("Wait")
+  })
+  test("nobody to mark says so", () => {
+    expect(restAbsentBlock({ unsaved: 0, unmarked: 0, busy: false })).toContain("already marked")
+  })
+})
+
+describe("mergeDrafts after a save", () => {
+  const before = [student("1"), student("2"), student("3")]
+  test("a row still as it was sent takes what the server now holds (a note trimmed, a via settled)", () => {
+    const drafts: Record<string, DraftMark> = { ...draftsFromRoster(before), "1": { status: "present", attendedVia: "online", note: "  late bus " } }
+    const sent = submittedDrafts([{ studentId: "1", status: "present" }], drafts)
+    const after = [student("1", { status: "present", attendedVia: "physical", note: "late bus" }), student("2"), student("3")]
+    expect(mergeDrafts(before, after, drafts, sent)["1"]).toEqual({ status: "present", attendedVia: "physical", note: "late bus" })
+  })
+  test("a row edited after it was sent keeps the edit", () => {
+    const drafts: Record<string, DraftMark> = { ...draftsFromRoster(before), "1": { status: "present", attendedVia: "", note: "a" } }
+    const sent = submittedDrafts([{ studentId: "1", status: "present" }], drafts)
+    const edited = { ...drafts, "1": { status: "late", attendedVia: "", note: "a" } } as Record<string, DraftMark>
+    const after = [student("1", { status: "present", note: "a" }), student("2"), student("3")]
+    expect(mergeDrafts(before, after, edited, sent)["1"]).toEqual({ status: "late", attendedVia: "", note: "a" })
+  })
+  test("without a sent snapshot a touched row keeps its draft, as before", () => {
+    const drafts: Record<string, DraftMark> = { ...draftsFromRoster(before), "1": { status: "present", attendedVia: "online", note: " x " } }
+    const after = [student("1", { status: "present", attendedVia: "physical", note: "x" }), student("2"), student("3")]
+    expect(mergeDrafts(before, after, drafts)["1"]).toEqual({ status: "present", attendedVia: "online", note: " x " })
+  })
+  test("only the rows that were sent are in the snapshot, and an unknown id is ignored", () => {
+    const drafts = draftsFromRoster(before)
+    expect(Object.keys(submittedDrafts([{ studentId: "2", status: "absent" }, { studentId: "nope", status: "absent" }], drafts))).toEqual(["2"])
+  })
+  test("sameDraft compares status, via and the note exactly", () => {
+    const a: DraftMark = { status: "present", attendedVia: "online", note: "n" }
+    expect(sameDraft(a, { ...a })).toBe(true)
+    expect(sameDraft(a, { ...a, status: "late" })).toBe(false)
+    expect(sameDraft(a, { ...a, attendedVia: "" })).toBe(false)
+    expect(sameDraft(a, { ...a, note: "n " })).toBe(false)
+  })
+})
+
+describe("normalizeMeeting", () => {
+  const course = (deliveryMode: OptionCourse["deliveryMode"]) => ({ id: "c1", deliveryMode }) as OptionCourse
+  const form = (over: Partial<ReturnType<typeof emptyCreateForm>>) => ({ ...emptyCreateForm("2026-12-17"), courseId: "c1", ...over })
+  const withLink = { meetingProvider: "zoom" as const, meetingUrl: "https://z.example/1" }
+
+  test("a session that will be in person loses the provider and link, whether chosen or the course's own", () => {
+    expect(normalizeMeeting(form({ deliveryMode: "physical", ...withLink }), course("online"))).toMatchObject({ meetingProvider: "", meetingUrl: "" })
+    expect(normalizeMeeting(form({ deliveryMode: "", ...withLink }), course("physical"))).toMatchObject({ meetingProvider: "", meetingUrl: "" })
+  })
+  test("online and hybrid keep them, chosen or inherited", () => {
+    const f1 = form({ deliveryMode: "hybrid", ...withLink })
+    expect(normalizeMeeting(f1, course("physical"))).toBe(f1)
+    const f2 = form({ deliveryMode: "", ...withLink })
+    expect(normalizeMeeting(f2, course("online"))).toBe(f2)
+  })
+  test("a form with no meeting is returned as it is, and the rest of the form is untouched", () => {
+    const f = form({ deliveryMode: "physical", topic: "t" })
+    expect(normalizeMeeting(f, course("physical"))).toBe(f)
+    expect(normalizeMeeting({ ...f, meetingUrl: "https://x.example" }, course("physical"))).toMatchObject({ topic: "t", meetingUrl: "", meetingProvider: "" })
+  })
+  test("a link with no provider is cleared too", () => {
+    expect(normalizeMeeting(form({ deliveryMode: "physical", meetingUrl: "https://x.example" }), undefined)).toMatchObject({ meetingUrl: "" })
+  })
+})

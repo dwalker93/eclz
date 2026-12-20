@@ -228,11 +228,14 @@ describe("A payout's detail", () => {
     const sc = await scenario([{ lec, share: 100 }]);
     const p = await payIt(sc, "10000");
     await payIt(await scenario([{ lec, share: 100 }]), "6000");
+    await ago(lec, "2027-03-01T10:00:00Z");
     const r = await payouts.createPayout({ lecturerId: lec, periodEnd, createdBy: staff });
     if (r.status !== "created") throw new Error("expected created");
     await pay.voidPayment({ paymentId: p, voidedBy: staff, reason: "bounced" });
     const refreshed = await payouts.refreshDraft({ payoutId: r.payout.id });
     eq(refreshed.pulledReversals, 1);
+    // The reversal was made later than the accruals, whatever the clock says today.
+    await q(`UPDATE commission_entry SET created_at = '2027-03-02T10:00:00Z' WHERE lecturer_id = $1 AND entry_type = 'reversal'`, [lec]);
     const d = await payouts.payoutDetail({ payoutId: r.payout.id });
     eq(d.entries.length, 3);
     const rev = d.entries.find((e) => e.entryType === "reversal")!;

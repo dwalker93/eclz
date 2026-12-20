@@ -545,9 +545,15 @@ export const payment = pgTable(
     voidedBy: uuid("voided_by").references((): AnyPgColumn => user.id),
     voidedAt: tstz("voided_at"),
     submittedAt: tstz("submitted_at").notNull().defaultNow(),
+    /** Chosen by the browser for one cash collection and sent again on a retry, so one collection makes one payment (see `payment_operation_uq`). Null for every other payment. */
+    operationId: uuid("operation_id"),
   },
   (t) => [
     unique("payment_id_student_uq").on(t.id, t.studentId),
+    // A retried cash entry finds the payment it already made instead of making a second one.
+    uniqueIndex("payment_operation_uq")
+      .on(t.submittedBy, t.operationId)
+      .where(sql`${t.operationId} IS NOT NULL`),
     // E15: a bank transfer's branch is its bank account's branch.
     foreignKey({
       name: "payment_bank_account_branch_fk",

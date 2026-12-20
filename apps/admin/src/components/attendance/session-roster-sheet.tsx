@@ -31,9 +31,12 @@ import {
   draftsFromRoster,
   isDirty,
   mergeDrafts,
+  restAbsentBlock,
+  submittedDrafts,
   tallyText,
   unmarkedCount,
 } from "@/hooks/attendance/attendance-form"
+import { PartialSaveError } from "@/hooks/attendance/mark-batches"
 import {
   ATTENDANCE_STATUSES,
   ATTENDANCE_STATUS_LABELS,
@@ -63,6 +66,9 @@ import { ApiError } from "@/lib/api-client"
 type Notice = (message: string) => void
 
 function errorText(e: unknown, fallback: string): string {
+  if (e instanceof PartialSaveError) {
+    return `Saved ${e.saved} of ${e.total} marks before it stopped: ${errorText(e.failure, fallback)} The rest are still here. Save again to send them.`
+  }
   if (!(e instanceof ApiError)) return fallback
   // A student who left the roster since it was read: the screen's copy is out of date.
   return e.code === "student_not_enrolled" ? `${e.message} Reload the roster and try again.` : e.message
@@ -125,7 +131,11 @@ function SessionBody({
 }) {
   const query = useSessionRoster(session.id)
   const today = useOrganizationDay().today
-  const phase = sessionPhase(session, today)
+  // The roster read carries the session's own standing: a cancellation made elsewhere shows after a reload, in the banner, the controls and the phase,
+  // while the row the sheet was opened from keeps naming the session (so its drafts and its place are not lost).
+  const liveStatus = query.data?.session.status ?? session.status
+  const current: SessionRow = liveStatus === session.status ? session : { ...session, status: liveStatus }
+  const phase = sessionPhase(current, today)
   const reason = phaseReason(phase, session.sessionDate)
   const canEdit = session.canMark && phase === "open"
 
@@ -137,7 +147,7 @@ function SessionBody({
           <Badge variant="outline" className="rounded-full">
             {deliveryLabels[session.deliveryMode]}
           </Badge>
-          {session.status === "cancelled" ? (
+          {current.status === "cancelled" ? (
             <Badge variant="outline" className="rounded-full border-destructive/30 text-destructive">
               Cancelled
             </Badge>
@@ -162,7 +172,7 @@ function SessionBody({
           </div>
         ) : null}
 
-        {query.isError ? (
+        {query.isError && !query.data ? (
           <div role="alert" className="flex flex-col items-start gap-2 text-sm text-destructive">
             <p>{query.error instanceof ApiError ? query.error.message : "Could not load the roster."}</p>
             <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
@@ -176,8 +186,18 @@ function SessionBody({
             ))}
           </div>
         ) : (
-          <RosterForm
-            session={session}
+          <>
+            {/* A failed re-read leaves the roster and the drafts where they are; the error sits above them with its own retry. */}
+            {query.isError ? (
+              <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-sm text-destructive">
+                <p>{query.error instanceof ApiError ? query.error.message : "Could not reload the roster."} What is shown may be out of date.</p>
+                <Button variant="outline" size="sm" onClick={() => void query.refetch()} disabled={query.isFetching}>
+                  Try again
+                </Button>
+              </div>
+            ) : null}
+            <RosterForm
+            session={current}
             data={query.data}
             canEdit={canEdit}
             canCancel={session.canMark && phase !== "cancelled"}
@@ -187,7 +207,8 @@ function SessionBody({
             onBusy={onBusy}
             onClose={onClose}
             onNotice={onNotice}
-          />
+            />
+          </>
         )}
       </div>
     </>
@@ -220,19 +241,26 @@ function RosterForm({
   const mark = useMarkAttendance()
   const rest = useMarkRemainingAbsent()
   const cancel = useCancelSession()
+  const scan = useScanQr()
   const students = data.students
   const mode = session.deliveryMode
   const [drafts, setDrafts] = useState<Record<string, DraftMark>>(() => draftsFromRoster(students))
   const baseline = useRef(students)
   const [confirm, setConfirm] = useState<"rest" | "cancel" | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const pending = mark.isPending || rest.isPending || cancel.isPending
+  const pending = mark.isPending || rest.isPending || cancel.isPending || scan.isPending
+  // What the last accepted save sent, until the roster read after it has been merged in.
+  const sent = useRef<Record<string, DraftMark> | null>(null)
 
-  // After a save, a scan or a reload the saved values change: rows the person has not touched follow them, touched rows keep their draft.
+  // After a save, a scan or a reload the saved values change: rows the person has not touched, or has not touched since they were saved, follow them;
+  // rows edited since keep their draft. The old roster and the sent rows are taken here, not inside the updater, which React may run later.
   useEffect(() => {
-    if (baseline.current === students) return
-    setDrafts((d) => mergeDrafts(baseline.current, students, d))
+    const previous = baseline.current
+    if (previous === students) return
     baseline.current = students
+    const submitted = sent.current ?? undefined
+    sent.current = null
+    setDrafts((d) => mergeDrafts(previous, students, d, submitted))
   }, [students])
 
   useEffect(() => onBusy(pending), [pending, onBusy])
@@ -241,6 +269,7 @@ function RosterForm({
   const problem = draftProblem(students, drafts)
   const dirty = isDirty(students, drafts)
   const unmarked = unmarkedCount(students)
+  const restBlock = restAbsentBlock({ unsaved: entries.length, unmarked, busy: pending || fetching })
 
   function setDraft(studentId: string, patch: Partial<DraftMark>) {
     setDrafts((d) => ({ ...d, [studentId]: { ...(d[studentId] ?? { status: null, attendedVia: "", note: "" }), ...patch } }))
@@ -251,19 +280,24 @@ function RosterForm({
     event?.preventDefault()
     if (pending || entries.length === 0 || problem) return
     setError(null)
+    const snapshot = submittedDrafts(entries, drafts)
     mark.mutate(
       { id: session.id, entries },
       {
-        onSuccess: (r) =>
+        onSuccess: (r) => {
+          sent.current = snapshot
           onNotice(
             `Saved ${r.marked} ${r.marked === 1 ? "mark" : "marks"}.${r.notifications > 0 ? ` ${r.notifications} guardian ${r.notifications === 1 ? "notice" : "notices"} sent.` : ""}`
-          ),
+          )
+        },
         onError: (e) => setError(errorText(e, "Could not save the attendance.")),
       }
     )
   }
 
   function markRest() {
+    // The count was worked out from saved marks, so nothing unsaved or in flight may sit under it.
+    if (restBlock) return
     setError(null)
     rest.mutate(session.id, {
       onSuccess: (r) => {
@@ -311,7 +345,7 @@ function RosterForm({
         </Button>
       </div>
 
-      {qrEnabled ? <QrScan sessionId={session.id} disabled={pending} onNotice={onNotice} /> : null}
+      {qrEnabled ? <QrScan sessionId={session.id} scan={scan} disabled={pending} onNotice={onNotice} /> : null}
 
       {students.length === 0 ? (
         <p role="status" className="rounded-lg border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
@@ -398,13 +432,19 @@ function RosterForm({
         </p>
       ) : null}
 
+      {confirm === "rest" && restBlock ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {restBlock}
+        </p>
+      ) : null}
+
       {confirm === "rest" ? (
         <div role="alertdialog" aria-label="Mark the rest absent" className="flex flex-col gap-2 rounded-lg border border-amber-600/30 bg-amber-500/5 p-3 text-sm">
           <p>
             Mark {unmarked} {unmarked === 1 ? "student" : "students"} absent? Their guardians are notified once. Students already marked are not changed.
           </p>
           <div className="flex gap-2">
-            <Button type="button" size="sm" onClick={markRest} disabled={pending}>
+            <Button type="button" size="sm" onClick={markRest} disabled={pending || restBlock !== null}>
               {rest.isPending ? "Marking…" : "Mark absent"}
             </Button>
             <Button type="button" size="sm" variant="outline" onClick={() => setConfirm(null)} disabled={pending}>
@@ -432,7 +472,7 @@ function RosterForm({
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-4">
           <div className="flex flex-wrap gap-2">
             {canEdit ? (
-              <Button type="button" variant="outline" onClick={() => setConfirm("rest")} disabled={pending || unmarked === 0}>
+              <Button type="button" variant="outline" onClick={() => setConfirm("rest")} disabled={restBlock !== null} title={restBlock ?? undefined}>
                 Mark rest absent
               </Button>
             ) : null}
@@ -472,12 +512,20 @@ function StatusButton({ status, active, onClick }: { status: AttendanceStatus; a
 }
 
 /** A card reader that types the token and presses Enter works here; there is no camera. The student's name comes back so the scanner sees who was marked. */
-function QrScan({ sessionId, disabled, onNotice }: { sessionId: string; disabled: boolean; onNotice: Notice }) {
-  const scan = useScanQr()
+function QrScan({ sessionId, scan, disabled, onNotice }: { sessionId: string; scan: ReturnType<typeof useScanQr>; disabled: boolean; onNotice: Notice }) {
   const [token, setToken] = useState("")
+  // After a scan the field is disabled until the answer is in; the wish to be back in it is kept, and acted on once it can take focus again.
+  const [refocus, setRefocus] = useState(false)
   const [late, setLate] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
   const input = useRef<HTMLInputElement>(null)
+  const blocked = disabled || scan.isPending
+
+  useEffect(() => {
+    if (!refocus || blocked) return
+    input.current?.focus()
+    setRefocus(false)
+  }, [refocus, blocked])
 
   function submit(event: FormEvent) {
     event.preventDefault()
@@ -502,7 +550,7 @@ function QrScan({ sessionId, disabled, onNotice }: { sessionId: string; disabled
         onError: (e) => setResult({ ok: false, text: errorText(e, "Could not read the card.") }),
         onSettled: () => {
           setToken("")
-          input.current?.focus()
+          setRefocus(true)
         },
       }
     )
@@ -526,7 +574,7 @@ function QrScan({ sessionId, disabled, onNotice }: { sessionId: string; disabled
           aria-label="Card code"
           autoComplete="off"
           maxLength={200}
-          disabled={disabled || scan.isPending}
+          disabled={blocked}
           className="h-8 min-w-48 flex-1 text-sm"
         />
         <label className="flex items-center gap-1.5 text-sm">

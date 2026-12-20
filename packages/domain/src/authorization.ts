@@ -240,6 +240,27 @@ export async function examResultScope(q: Q, userId: string, code: PermissionCode
   return [...new Set(staff.flatMap((a) => (a.branchId && facts.branchIds.includes(a.branchId) ? [a.branchId] : [])))].sort();
 }
 
+/** Who a caller is when they look at exams: all-branches staff, staff of some branches, and/or the lecturer who owns exams. */
+export interface ExamViewer {
+  all: boolean;
+  branchIds: string[];
+  /** Set only for an active lecturer whose `lecturer` role carries `exams.manage` and whose portal is open (A5). */
+  lecturerId: string | null;
+}
+
+/** I2 for reading exams: the same standing `authorizeResource` gives for `exams.manage`, as a list so a register can be filtered by it. */
+export async function examViewer(q: Q, userId: string): Promise<ExamViewer> {
+  if (!(await isActive(q, userId))) return { all: false, branchIds: [], lecturerId: null };
+  const staff = await assignmentsWith(q, userId, "exams.manage", false);
+  const lec = await activeLecturerOf(q, userId);
+  const owns = lec && (await assignmentsWith(q, userId, "exams.manage", true)).some((a) => a.roleName === LECTURER_ROLE);
+  return {
+    all: staff.some((a) => a.branchId === null),
+    branchIds: [...new Set(staff.flatMap((a) => (a.branchId ? [a.branchId] : [])))].sort(),
+    lecturerId: owns && lec ? lec.id : null,
+  };
+}
+
 /**
  * For a change that reaches every place a content item is listed (price, archive): staff need the permission in all-branches, or in EVERY
  * branch the item is currently listed in (an item listed nowhere needs an all-branches assignment). A manager of only one of two listing
@@ -453,7 +474,8 @@ export function createAccessControlService(db: Db) {
       return db.transaction(async (tx) => {
         const [u] = await tx.select({ id: user.id }).from(user).where(eq(user.id, input.userId));
         if (!u) throw new ServiceError("not_found", "User not found.");
-        const [r] = await tx.select().from(role).where(eq(role.name, input.roleName));
+        // A share lock on the role row, so deleting the role (which locks it for update) waits for this assignment and then sees it.
+        const [r] = await tx.select().from(role).where(eq(role.name, input.roleName)).for("share");
         if (!r) throw new ServiceError("not_found", "Role not found.");
         const branchId = input.branchId ?? null;
         if (r.name === "root_admin" && branchId) throw new ServiceError("invalid_input", "root_admin applies to all branches.");
@@ -499,6 +521,7 @@ export function createAccessControlService(db: Db) {
         const [u] = await tx.select().from(user).where(eq(user.id, input.userId)).for("update");
         if (!u) throw new ServiceError("not_found", "User not found.");
         if (u.status === input.status) return u;
+        if (input.status === "disabled" && u.id === canonicalUuid(input.actor)) throw new ServiceError("forbidden", "You cannot disable your own account.");
         if (input.status === "disabled") {
           const [r] = await tx.select({ id: role.id }).from(role).where(eq(role.name, "root_admin"));
           if (r) {

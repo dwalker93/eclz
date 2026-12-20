@@ -1,0 +1,2 @@
+ALTER TABLE "payment" ADD COLUMN "operation_id" uuid;--> statement-breakpoint
+CREATE UNIQUE INDEX "payment_operation_uq" ON "payment" USING btree ("submitted_by","operation_id") WHERE "payment"."operation_id" IS NOT NULL;
