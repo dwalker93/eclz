@@ -1,1058 +1,486 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
-import type { ReactNode } from "react"
+import { useEffect, useState } from "react"
 
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
-import {
-  Card,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@workspace/ui/components/card"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@workspace/ui/components/dropdown-menu"
+import { Card, CardDescription, CardHeader, CardTitle } from "@workspace/ui/components/card"
 import { Input } from "@workspace/ui/components/input"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
+import { Pagination, PaginationContent, PaginationEllipsis, PaginationItem } from "@workspace/ui/components/pagination"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@workspace/ui/components/select"
 import { Skeleton } from "@workspace/ui/components/skeleton"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@workspace/ui/components/table"
-import {
-  AwardIcon,
-  BookOpenIcon,
-  Building2Icon,
-  CalendarDaysIcon,
-  CheckCheckIcon,
-  CopyIcon,
-  EllipsisVerticalIcon,
-  EyeIcon,
-  InfoIcon,
-  LockIcon,
-  PencilIcon,
-  RefreshCwIcon,
-  SearchIcon,
-  SendIcon,
-  ShieldCheckIcon,
-  TrendingUpIcon,
-  UsersRoundIcon,
-  XIcon,
-} from "lucide-react"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@workspace/ui/components/table"
+import { ChevronLeftIcon, ChevronRightIcon, InfoIcon, LockIcon, PencilIcon, RefreshCwIcon, SearchIcon, SendIcon, TriangleAlertIcon, UsersIcon, XIcon } from "lucide-react"
 
-import {
-  ExamControlDialog,
-  type ExamControlMode,
-} from "@/components/results/exam-control-dialog"
-import {
-  EnterMarksDialog,
-  type MarksEntryDraft,
-} from "@/components/results/enter-marks-dialog"
+import { CloseExamDialog } from "@/components/exams/exam-confirm-dialogs"
+import { ExamModeBadge, ExamStatusBadge } from "@/components/exams/exam-status-badge"
+import { EnterMarksDialog } from "@/components/results/enter-marks-dialog"
+import { OverrideResultDialog } from "@/components/results/override-result-dialog"
+import { ReleaseResultsDialog } from "@/components/results/release-results-dialog"
 import { ResultDetailSheet } from "@/components/results/result-detail-sheet"
-import {
-  ExamStatusBadge,
-  ReleaseStateBadge,
-  ResultSourceBadge,
-} from "@/components/results/result-status-badge"
-import {
-  RESULTS_MOCK_NOW,
-  canCloseExam,
-  canReleaseResults,
-  examBranchFilterOptions,
-  examCourseOptions,
-  examModeLabels,
-  examReleaseFilterOptions,
-  examScoringLabels,
-  examSourceFilterOptions,
-  exams,
-  examVisibilityLabels,
-  getDefaultExamId,
-  getExamResultRows,
-  getExamUsage,
-  gradeFromPercentage,
-  type ExamRecord,
-  type ExamResultRecord,
-  type ExamResultRow,
-  type ExamStatus,
-  type ReleaseState,
-  type ResultSource,
-} from "@/lib/results-data"
-import {
-  formatDateTime,
-  formatDisplayDate,
-  getInitials,
-} from "@/lib/students-data"
+import { ResultSourceBadge, ResultStateBadge } from "@/components/results/result-status-badge"
+import { useBranches } from "@/hooks/branches/use-branches"
+import { branchFilterOptions } from "@/hooks/attendance/attendance-view"
+import { useCourses } from "@/hooks/courses/use-courses"
+import { clampPage, pageCount, shownRange } from "@/hooks/exams/exam-view"
+import { ALL, RESULT_PAGE_SIZE, hasActiveFilters, marksText, resultActions, sourceLabels, stateLabels, visibilityLabels } from "@/hooks/results/results-view"
+import type { ResultDetail, RosterRow } from "@/hooks/results/types"
+import { useResultExams, useRoster } from "@/hooks/results/use-results"
+import { usePagination } from "@/hooks/use-pagination"
+import { ApiError } from "@/lib/api-client"
 
-/** Local, session-only edit of a result. Cleared when the page is reloaded. */
-type ResultOverride = {
-  marks: number
-  remarks: string | null
-  source: ResultSource
-  reason: string | null
-  releasedAt: string | null
-  updatedAt: string
-}
+type Dialog = { kind: "marks"; rows: RosterRow[] } | { kind: "override"; detail: ResultDetail } | { kind: "release" } | { kind: "close" }
 
+const stateOptions = [{ value: ALL, label: "Any state" }, ...Object.entries(stateLabels).map(([value, label]) => ({ value, label }))]
+const sourceOptions = [{ value: ALL, label: "Any source" }, ...Object.entries(sourceLabels).map(([value, label]) => ({ value, label }))]
+
+/**
+ * Results: pick a published or closed exam and see every enrolled student with their result, or without one yet. Marks of a paper exam are entered here;
+ * an online exam's results come from the attempts. A manager sees only the results of their branches. Closing and releasing are done from this screen.
+ */
 export function ResultsDirectory() {
-  const [examId, setExamId] = useState(getDefaultExamId())
-  const [examStatusOverrides, setExamStatusOverrides] = useState<
-    Record<string, ExamStatus>
-  >({})
-  const [resultOverrides, setResultOverrides] = useState<
-    Record<string, ResultOverride>
-  >({})
-
+  const [pickerInput, setPickerInput] = useState("")
+  const [pickerSearch, setPickerSearch] = useState("")
+  const [examId, setExamId] = useState<string | null>(null)
+  const [input, setInput] = useState("")
   const [search, setSearch] = useState("")
-  const [courseFilter, setCourseFilter] = useState("all")
-  const [branchFilter, setBranchFilter] = useState("all")
-  const [sourceFilter, setSourceFilter] = useState("all")
-  const [releaseFilter, setReleaseFilter] = useState("all")
-
-  const [selected, setSelected] = useState<ExamResultRow | null>(null)
-  const [detailOpen, setDetailOpen] = useState(false)
-  const [marksOpen, setMarksOpen] = useState(false)
-  const [marksRow, setMarksRow] = useState<ExamResultRow | null>(null)
-  const [controlMode, setControlMode] = useState<ExamControlMode | null>(null)
+  const [courseId, setCourseId] = useState(ALL)
+  const [branchId, setBranchId] = useState(ALL)
+  const [state, setState] = useState(ALL)
+  const [source, setSource] = useState(ALL)
+  const [page, setPage] = useState(0)
+  // The open student is a copy of the row it was opened from, so a refresh that moves or drops the row does not close the sheet under the reader.
+  const [selected, setSelected] = useState<RosterRow | null>(null)
+  const [dialog, setDialog] = useState<Dialog | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
 
+  // Wait for a pause in typing before asking the server.
   useEffect(() => {
-    if (!isRefreshing) return
+    const t = window.setTimeout(() => {
+      setSearch(input.trim())
+      setPage(0)
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [input])
+  useEffect(() => {
+    const t = window.setTimeout(() => setPickerSearch(pickerInput.trim()), 300)
+    return () => window.clearTimeout(t)
+  }, [pickerInput])
 
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Results refreshed from local mock data. No server request was made."
-      )
-    }, 500)
+  const exams = useResultExams(pickerSearch)
+  const branches = useBranches()
+  const courses = useCourses()
 
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
+  // Start on the first exam of the list, so the screen is not empty while there is something to show.
+  useEffect(() => {
+    if (examId === null && exams.data && !exams.isPlaceholderData && exams.data.exams.length > 0) setExamId(exams.data.exams[0]!.id)
+  }, [examId, exams.data, exams.isPlaceholderData])
 
-  const resolvedExam = useMemo(() => {
-    const base = exams.find((exam) => exam.id === examId) ?? exams[0] ?? null
-    if (!base) return null
-    const statusOverride = examStatusOverrides[base.id]
-    return statusOverride ? { ...base, status: statusOverride } : base
-  }, [examId, examStatusOverrides])
+  const query = useRoster(examId ? { examId, page, search, courseId, branchId, state, source } : null)
 
-  const baseRows = useMemo(
-    () => (resolvedExam ? getExamResultRows(resolvedExam) : []),
-    [resolvedExam]
-  )
+  // Rows of another exam, page or filter are never shown while the right ones load.
+  const settled = query.data !== undefined && !query.isPlaceholderData
+  const roster = settled ? query.data! : null
+  const rows = roster?.rows ?? null
+  const total = roster?.total ?? 0
+  const totalPages = pageCount(total, RESULT_PAGE_SIZE)
+  const currentPage = Math.min(page, totalPages - 1) + 1
 
-  // Fold any local edits onto the sample rows so the table stays coherent.
-  const rows = useMemo<ExamResultRow[]>(() => {
-    if (!resolvedExam) return []
+  // A page past the end (a filter narrowed the list) falls back to the last one.
+  useEffect(() => {
+    if (query.data && !query.isPlaceholderData && page > clampPage(page, total, RESULT_PAGE_SIZE)) setPage(clampPage(page, total, RESULT_PAGE_SIZE))
+  }, [query.data, query.isPlaceholderData, page, total])
 
-    return baseRows.map((row) => {
-      const override = resultOverrides[row.key]
-      if (!override) return row
+  const { pages, showLeftEllipsis, showRightEllipsis } = usePagination({ currentPage, totalPages, paginationItemsToDisplay: 5 })
 
-      const percentage =
-        resolvedExam.maxMarks > 0
-          ? (override.marks / resolvedExam.maxMarks) * 100
-          : 0
+  const anyFilter = hasActiveFilters({ search, courseId, branchId, state, source })
+  const listError = query.error ? (query.error instanceof ApiError ? query.error.message : "Could not load the results.") : null
+  const examsError = exams.error ? (exams.error instanceof ApiError ? exams.error.message : "Could not load the exams.") : null
+  const busy = query.isFetching && !query.isError
+  const range = rows ? shownRange(currentPage - 1, rows.length, total, RESULT_PAGE_SIZE) : null
+  const exam = roster?.exam ?? null
+  const actions = roster ? resultActions(roster.exam, roster.summary, roster.canRelease) : null
 
-      const result: ExamResultRecord = {
-        id: row.result?.id ?? `res-${row.key}`,
-        examId: resolvedExam.id,
-        studentId: row.studentId,
-        enrollmentId: row.result?.enrollmentId ?? null,
-        courseId: row.result?.courseId ?? row.courseId,
-        attemptId: row.result?.attemptId ?? row.countedAttempt?.id ?? null,
-        marks: override.marks,
-        maxMarks: resolvedExam.maxMarks,
-        percentage,
-        grade: gradeFromPercentage(percentage),
-        remarks: override.remarks,
-        source: override.source,
-        releasedAt: override.releasedAt,
-        updatedAt: override.updatedAt,
-      }
+  const pickerOptions = (() => {
+    const list = (exams.data?.exams ?? []).map((e) => ({ value: e.id, label: `${e.title} · ${e.status === "closed" ? "closed" : "published"}` }))
+    // The chosen exam stays selectable even when a search no longer lists it.
+    if (exam && !list.some((o) => o.value === exam.id)) list.unshift({ value: exam.id, label: `${exam.title} · ${exam.status === "closed" ? "closed" : "published"}` })
+    return list
+  })()
+  const courseOptions = [{ value: ALL, label: "All courses" }, ...(courses.data ?? []).map((c) => ({ value: c.id, label: `${c.name} · ${c.branch.name}` }))]
+  const branchOptions = branchFilterOptions(branches.data)
 
-      const releaseState: ReleaseState = override.releasedAt
-        ? "released"
-        : "provisional"
-
-      return { ...row, result, releaseState }
-    })
-  }, [baseRows, resultOverrides, resolvedExam])
-
-  const query = search.trim().toLowerCase()
-  const hasActiveFilters =
-    search.length > 0 ||
-    courseFilter !== "all" ||
-    branchFilter !== "all" ||
-    sourceFilter !== "all" ||
-    releaseFilter !== "all"
-
-  const filtered = useMemo(() => {
-    return rows.filter((row) => {
-      if (courseFilter !== "all" && row.courseId !== courseFilter) return false
-      if (branchFilter !== "all" && row.branchName !== branchFilter)
-        return false
-      if (sourceFilter !== "all" && row.result?.source !== sourceFilter) {
-        return false
-      }
-      if (releaseFilter !== "all" && row.releaseState !== releaseFilter) {
-        return false
-      }
-
-      if (query.length === 0) return true
-
-      return [
-        row.studentName,
-        row.studentNo,
-        row.courseName ?? "",
-        row.branchName,
-      ].some((value) => value.toLowerCase().includes(query))
-    })
-  }, [rows, courseFilter, branchFilter, sourceFilter, releaseFilter, query])
-
-  const usage = resolvedExam ? getExamUsage(resolvedExam, rows) : null
-  const canClose = resolvedExam ? canCloseExam(resolvedExam) : false
-  const canRelease = resolvedExam
-    ? canReleaseResults(resolvedExam, rows)
-    : false
-
-  const courseFilterOptions = useMemo(
-    () => [{ value: "all", label: "All courses" }, ...examCourseOptions],
-    []
-  )
-
-  const selectedRow = selected
-    ? (rows.find((row) => row.key === selected.key) ?? selected)
-    : null
-  const activeMarksRow = marksRow
-    ? (rows.find((row) => row.key === marksRow.key) ?? marksRow)
-    : null
+  function chooseExam(id: string) {
+    setExamId(id)
+    setCourseId(ALL)
+    setBranchId(ALL)
+    setState(ALL)
+    setSource(ALL)
+    setInput("")
+    setSearch("")
+    setPage(0)
+    setSelected(null)
+  }
 
   function clearFilters() {
+    setInput("")
     setSearch("")
-    setCourseFilter("all")
-    setBranchFilter("all")
-    setSourceFilter("all")
-    setReleaseFilter("all")
-  }
-
-  function handleExamChange(value: string) {
-    setExamId(value)
-    setSelected(null)
-    setDetailOpen(false)
-  }
-
-  function openDetail(row: ExamResultRow) {
-    setSelected(row)
-    setDetailOpen(true)
-  }
-
-  function openMarks(row: ExamResultRow) {
-    setSelected(null)
-    setDetailOpen(false)
-    setMarksRow(row)
-    setMarksOpen(true)
-  }
-
-  function handleMarksSubmit(draft: MarksEntryDraft) {
-    if (!activeMarksRow || !resolvedExam) return
-
-    setResultOverrides((previous) => ({
-      ...previous,
-      [activeMarksRow.key]: {
-        marks: draft.marks,
-        remarks: draft.remarks,
-        source: draft.source,
-        reason: draft.reason,
-        releasedAt: activeMarksRow.result?.releasedAt ?? null,
-        updatedAt: RESULTS_MOCK_NOW,
-      },
-    }))
-
-    const wasReleased = activeMarksRow.result?.releasedAt != null
-    setNotice(
-      wasReleased
-        ? `${activeMarksRow.studentName}'s released result was edited and an audit reason was recorded. Local demo only — nothing was saved.`
-        : `Result for ${activeMarksRow.studentName} updated to ${draft.marks} / ${
-            resolvedExam.maxMarks
-          }. Local demo only — nothing was saved.`
-    )
-    setMarksOpen(false)
-    setMarksRow(null)
-  }
-
-  function handleControlConfirm(mode: ExamControlMode, exam: ExamRecord) {
-    if (mode === "close") {
-      setExamStatusOverrides((previous) => ({
-        ...previous,
-        [exam.id]: "closed",
-      }))
-      setNotice(
-        `“${exam.title}” is now closed for this session, so results can be released. Local demo only — nothing was saved.`
-      )
-      return
-    }
-
-    const releasable = rows.filter(
-      (row) => row.result !== null && row.releaseState !== "released"
-    )
-
-    setResultOverrides((previous) => {
-      const next = { ...previous }
-
-      releasable.forEach((row) => {
-        if (!row.result) return
-        next[row.key] = {
-          marks: row.result.marks,
-          remarks: row.result.remarks,
-          source: row.result.source,
-          reason: previous[row.key]?.reason ?? null,
-          releasedAt: RESULTS_MOCK_NOW,
-          updatedAt: RESULTS_MOCK_NOW,
-        }
-      })
-
-      return next
-    })
-
-    setNotice(
-      `Released ${releasable.length} ${
-        releasable.length === 1 ? "result" : "results"
-      } for “${exam.title}” in this session view. Local demo only — nothing was saved.`
-    )
-  }
-
-  async function copyStudentNo(row: ExamResultRow) {
-    try {
-      await navigator.clipboard.writeText(row.studentNo)
-      setNotice(`${row.studentNo} copied to the clipboard.`)
-    } catch {
-      setNotice(`Student number: ${row.studentNo}`)
-    }
+    setCourseId(ALL)
+    setBranchId(ALL)
+    setState(ALL)
+    setSource(ALL)
+    setPage(0)
   }
 
   return (
     <main className="mx-auto size-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
       <div className="flex flex-col gap-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex flex-col gap-1">
-            <h1 className="text-2xl font-semibold tracking-tight">Results</h1>
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              Result workspace built from <code>exam_result</code>,{" "}
-              <code>exam_attempt</code> and <code>attempt_answer</code>. Select
-              an exam, then review or preview-entering marks. Nothing on this
-              page is saved.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={() => setIsRefreshing(true)}
-              disabled={isRefreshing}
-            >
-              <RefreshCwIcon
-                data-icon="inline-start"
-                className={isRefreshing ? "animate-spin" : undefined}
-              />
-              {isRefreshing ? "Refreshing" : "Refresh"}
-            </Button>
-          </div>
+        <div className="flex flex-col gap-1">
+          <h1 className="text-2xl font-semibold tracking-tight">Results</h1>
+          <p className="max-w-2xl text-sm text-muted-foreground">
+            Every student enrolled in an exam&apos;s courses, with their result or without one yet. Paper marks are entered here; an online exam&apos;s results come from
+            the attempts. You see the results of your own branches.
+          </p>
         </div>
 
         {notice ? (
-          <div
-            role="status"
-            className="flex items-start justify-between gap-3 rounded-lg border bg-muted/40 px-4 py-3 text-sm"
-          >
+          <div role="status" className="flex items-start justify-between gap-3 rounded-lg border bg-muted/40 px-4 py-3 text-sm">
             <div className="flex items-start gap-2">
-              <InfoIcon
-                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
+              <InfoIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span>{notice}</span>
             </div>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => setNotice(null)}
-              aria-label="Dismiss notice"
-            >
+            <Button variant="ghost" size="icon-xs" onClick={() => setNotice(null)} aria-label="Dismiss notice">
               <XIcon />
             </Button>
           </div>
         ) : null}
 
-        <Card className="gap-0 py-4">
-          <div className="flex flex-col gap-3 px-4 sm:px-6">
-            <div className="flex flex-col gap-0.5">
-              <span className="text-sm font-medium">Exam</span>
-              <span className="text-xs text-muted-foreground">
-                Results are scoped to one exam; its courses and branches set the
-                candidate set.
-              </span>
-            </div>
-
-            <Select
-              items={exams.map((exam) => ({
-                value: exam.id,
-                label: exam.title,
-              }))}
-              value={resolvedExam?.id ?? null}
-              onValueChange={(value) => handleExamChange(value ?? "")}
-            >
-              <SelectTrigger className="w-full" aria-label="Select exam">
-                <AwardIcon
-                  className="size-4 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <SelectValue placeholder="Select exam" />
-              </SelectTrigger>
-              <SelectContent>
-                {exams.map((exam) => (
-                  <SelectItem key={exam.id} value={exam.id}>
-                    {exam.title}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            {resolvedExam ? <ExamMeta exam={resolvedExam} /> : null}
-          </div>
-        </Card>
-
-        {resolvedExam ? (
-          <ExamControls
-            exam={resolvedExam}
-            canClose={canClose}
-            canRelease={canRelease}
-            unreleased={usage?.provisional ?? 0}
-            onClose={() => setControlMode("close")}
-            onRelease={() => setControlMode("release")}
-          />
-        ) : null}
-
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <SummaryCard
-            icon={<UsersRoundIcon aria-hidden="true" />}
-            value={usage?.candidates ?? 0}
-            label="Candidates"
-            hint="Students attached to this exam"
-          />
-          <SummaryCard
-            icon={<CheckCheckIcon aria-hidden="true" />}
-            value={usage?.entered ?? 0}
-            label="Results recorded"
-            hint={`${usage?.notEntered ?? 0} without marks yet`}
-          />
-          <SummaryCard
-            icon={<ShieldCheckIcon aria-hidden="true" />}
-            value={usage?.released ?? 0}
-            label="Released"
-            hint={`${usage?.provisional ?? 0} provisional`}
-          />
-          <SummaryCard
-            icon={<TrendingUpIcon aria-hidden="true" />}
-            value={usage?.average ?? 0}
-            label="Average score"
-            hint={`High ${usage?.highest ?? 0}% · low ${usage?.lowest ?? 0}%`}
-            isPercent
-          />
-        </div>
-
-        <Card className="gap-0 py-4">
-          <div className="flex flex-col gap-3 px-4 sm:px-6">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-col gap-0.5">
-                <span className="text-sm font-medium">Filters</span>
-                <span className="text-xs text-muted-foreground">
-                  Filter candidates by course, branch, source or release state.
-                </span>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={clearFilters}
-                disabled={!hasActiveFilters}
-              >
-                Reset
-              </Button>
-            </div>
-
-            <div className="relative">
-              <SearchIcon
-                className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                type="search"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search by student or student number"
-                aria-label="Search results"
-                className="pl-8"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              <Select
-                items={courseFilterOptions}
-                value={courseFilter}
-                onValueChange={(value) => setCourseFilter(value ?? "all")}
-              >
-                <SelectTrigger className="w-full" aria-label="Filter by course">
-                  <BookOpenIcon
-                    className="size-4 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {courseFilterOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <Select
-                items={examBranchFilterOptions}
-                value={branchFilter}
-                onValueChange={(value) => setBranchFilter(value ?? "all")}
-              >
-                <SelectTrigger className="w-full" aria-label="Filter by branch">
-                  <Building2Icon
-                    className="size-4 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {examBranchFilterOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <Select
-                items={examSourceFilterOptions}
-                value={sourceFilter}
-                onValueChange={(value) => setSourceFilter(value ?? "all")}
-              >
-                <SelectTrigger className="w-full" aria-label="Filter by source">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {examSourceFilterOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <Select
-                items={examReleaseFilterOptions}
-                value={releaseFilter}
-                onValueChange={(value) => setReleaseFilter(value ?? "all")}
-              >
-                <SelectTrigger
-                  className="w-full"
-                  aria-label="Filter by release state"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {examReleaseFilterOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-        </Card>
-
         <Card className="gap-0 py-0">
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6">
-            <div className="flex flex-col gap-0.5">
-              <CardTitle className="flex items-center gap-2">
-                <AwardIcon
-                  className="size-4 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                Result register
-              </CardTitle>
-              <CardDescription>
-                {filtered.length} of {rows.length}{" "}
-                {rows.length === 1 ? "candidate" : "candidates"}
-                {resolvedExam ? ` · ${examModeLabels[resolvedExam.mode]}` : ""}
-              </CardDescription>
+          <CardHeader className="flex flex-col gap-3 border-b px-4 py-4 sm:px-6">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="relative">
+                <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                <Input type="search" value={pickerInput} onChange={(e) => setPickerInput(e.target.value)} placeholder="Search exams by title" aria-label="Search exams" maxLength={100} className="pl-8" />
+              </div>
+              <Select items={pickerOptions} value={examId ?? ""} onValueChange={(v) => v && chooseExam(v)}>
+                <SelectTrigger className="w-full" aria-label="Select exam">
+                  <SelectValue placeholder={exams.isPending ? "Loading exams…" : "Select an exam"} />
+                </SelectTrigger>
+                <SelectContent>
+                  {pickerOptions.map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {o.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
+            {examsError ? (
+              <div role="alert" className="flex items-center gap-3 text-sm text-destructive">
+                <p>{examsError}</p>
+                <Button variant="outline" size="sm" onClick={() => void exams.refetch()}>
+                  Try again
+                </Button>
+              </div>
+            ) : exams.data && exams.data.exams.length === 0 && !pickerSearch && examId === null ? (
+              <p className="text-sm text-muted-foreground">No exam has been published yet, so there are no results to show.</p>
+            ) : null}
+            {exam ? (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CardTitle>{exam.title}</CardTitle>
+                    <ExamModeBadge mode={exam.mode} />
+                    <ExamStatusBadge status={exam.status} />
+                  </div>
+                  <CardDescription>
+                    {exam.maxMarks ? `Out of ${exam.maxMarks}. ` : ""}
+                    {visibilityLabels[exam.resultsVisibility]}.
+                  </CardDescription>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="ghost" size="sm" onClick={() => void query.refetch()} disabled={busy}>
+                    <RefreshCwIcon data-icon="inline-start" className={busy ? "animate-spin" : undefined} />
+                    {busy ? "Refreshing" : "Refresh"}
+                  </Button>
+                  {actions?.enterMarks && rows && rows.length > 0 ? (
+                    <Button variant="outline" size="sm" onClick={() => setDialog({ kind: "marks", rows })}>
+                      <PencilIcon data-icon="inline-start" />
+                      Enter marks
+                    </Button>
+                  ) : null}
+                  {actions?.close ? (
+                    <Button variant="outline" size="sm" onClick={() => setDialog({ kind: "close" })}>
+                      <LockIcon data-icon="inline-start" />
+                      Close exam
+                    </Button>
+                  ) : null}
+                  {actions?.release ? (
+                    <Button size="sm" onClick={() => setDialog({ kind: "release" })}>
+                      <SendIcon data-icon="inline-start" />
+                      Release {actions.waiting === 1 ? "1 result" : `${actions.waiting} results`}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
           </CardHeader>
 
-          {isRefreshing ? (
-            <ResultsSkeleton />
-          ) : filtered.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
-              <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                <AwardIcon className="size-5" aria-hidden="true" />
-              </div>
-              <div className="flex flex-col gap-1">
-                <p className="text-sm font-medium">
-                  No candidates match these filters
-                </p>
-                <p className="max-w-md text-sm text-muted-foreground">
-                  Try a different course, branch, source or release state.
-                </p>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={clearFilters}
-                disabled={!hasActiveFilters}
-              >
-                Clear filters
-              </Button>
-            </div>
-          ) : (
-            <ResultsTable
-              rows={filtered}
-              maxMarks={resolvedExam?.maxMarks ?? 0}
-              onView={openDetail}
-              onEnter={openMarks}
-              onCopy={copyStudentNo}
-            />
-          )}
+          {roster ? (
+            <dl className="grid grid-cols-2 gap-px border-b bg-border sm:grid-cols-5">
+              {[
+                ["Students", String(roster.summary.students)],
+                ["Entered", String(roster.summary.entered)],
+                ["Not entered", String(roster.summary.notEntered)],
+                ["Released", String(roster.summary.released)],
+                ["Average / highest", roster.summary.average ? `${roster.summary.average} / ${roster.summary.highest}` : "–"],
+              ].map(([label, value]) => (
+                <div key={label} className="flex flex-col gap-0.5 bg-card px-4 py-3 sm:px-6">
+                  <dt className="text-xs text-muted-foreground">{label}</dt>
+                  <dd className="text-lg font-semibold tabular-nums">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
 
-          <div className="flex items-start gap-2 border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
-            <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              Grade is derived from the percentage band (≥75 A, ≥65 B, ≥55 C,
-              ≥40 S, else F). Online MCQ marks come from the counted attempt; a
-              manual change is stored as an override and keeps the attempt
-              unchanged.
-            </span>
+          {examId ? (
+            <>
+              <div className="border-b px-4 py-3 sm:px-6">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                  <div className="relative lg:col-span-1">
+                    <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                    <Input type="search" value={input} onChange={(e) => setInput(e.target.value)} placeholder="Student or number" aria-label="Search students" maxLength={100} className="pl-8" />
+                  </div>
+                  <FilterSelect label="Filter by course" value={courseId} options={courseOptions} onChange={(v) => { setCourseId(v); setPage(0) }} />
+                  <FilterSelect label="Filter by branch" value={branchId} options={branchOptions} onChange={(v) => { setBranchId(v); setPage(0) }} />
+                  <FilterSelect label="Filter by state" value={state} options={stateOptions} onChange={(v) => { setState(v); setPage(0) }} />
+                  <FilterSelect label="Filter by source" value={source} options={sourceOptions} onChange={(v) => { setSource(v); setPage(0) }} />
+                </div>
+                <div className="mt-2 flex items-center justify-between gap-3">
+                  <p className="text-xs text-muted-foreground">
+                    {settled ? `${total} ${total === 1 ? "student matches" : "students match"} the current filters.` : listError ? "The results could not be loaded." : "Loading results…"}
+                  </p>
+                  <Button variant="outline" size="sm" onClick={clearFilters} disabled={!anyFilter && input.length === 0}>
+                    Reset
+                  </Button>
+                </div>
+              </div>
+
+              {listError ? (
+                <div role="alert" className="flex items-center gap-3 border-b px-4 py-3 text-sm text-destructive sm:px-6">
+                  <p>{listError}</p>
+                  <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
+                    Try again
+                  </Button>
+                </div>
+              ) : null}
+
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="h-11 pl-4 text-muted-foreground sm:pl-6">Student</TableHead>
+                    <TableHead className="text-muted-foreground">Course</TableHead>
+                    <TableHead className="text-right text-muted-foreground">Marks</TableHead>
+                    <TableHead className="text-muted-foreground">Grade</TableHead>
+                    <TableHead className="text-muted-foreground">State</TableHead>
+                    <TableHead className="text-muted-foreground">Source</TableHead>
+                    <TableHead className="w-20 pr-4 text-right sm:pr-6">
+                      <span className="sr-only">Actions</span>
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody aria-busy={busy}>
+                  {!settled && !listError ? (
+                    <ResultsTableSkeleton />
+                  ) : rows && rows.length > 0 ? (
+                    rows.map((r) => (
+                      <TableRow key={r.studentId}>
+                        <TableCell className="py-3 pl-4 sm:pl-6">
+                          <button type="button" onClick={() => setSelected(r)} className="flex flex-col text-left focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+                            <span className="font-medium text-card-foreground hover:underline">{r.name}</span>
+                            <span className="text-xs text-muted-foreground">{r.studentNo}</span>
+                          </button>
+                        </TableCell>
+                        <TableCell className="text-sm text-muted-foreground">
+                          {r.courseName}
+                          <span className="block text-xs">{r.branchName}</span>
+                        </TableCell>
+                        <TableCell className="text-right text-sm tabular-nums">{marksText(r.marks, exam?.maxMarks ?? null)}</TableCell>
+                        <TableCell className="text-sm">{r.grade ?? "–"}</TableCell>
+                        <TableCell><ResultStateBadge state={r.state} /></TableCell>
+                        <TableCell><ResultSourceBadge source={r.source} /></TableCell>
+                        <TableCell className="pr-4 text-right sm:pr-6">
+                          <Button variant="ghost" size="sm" onClick={() => setSelected(r)} aria-label={`View the result of ${r.name}`}>
+                            View
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  ) : (
+                    <TableRow>
+                      <TableCell colSpan={7} className="h-64 text-center">
+                        <div className="flex flex-col items-center gap-3">
+                          <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                            {listError ? <TriangleAlertIcon className="size-5" aria-hidden="true" /> : <UsersIcon className="size-5" aria-hidden="true" />}
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <p className="text-sm font-medium">{listError ? "The results could not be loaded" : "No students"}</p>
+                            <p className="text-sm text-muted-foreground">
+                              {listError ? "Use Try again above once the problem is fixed." : anyFilter ? "Try different filters." : "No student is enrolled in this exam's courses in your branches."}
+                            </p>
+                          </div>
+                          {anyFilter && !listError ? (
+                            <Button variant="outline" size="sm" onClick={clearFilters}>
+                              Clear filters
+                            </Button>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:px-6">
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {listError ? (
+                "The results could not be loaded"
+              ) : range ? (
+                <>
+                  Showing <span className="tabular-nums">{range.from}–{range.to}</span> of <span className="tabular-nums">{range.total}</span> students
+                </>
+              ) : (
+                "No students to show"
+              )}
+            </p>
+
+            <Pagination className="mx-0 w-auto justify-start sm:justify-end">
+              <PaginationContent>
+                <PaginationItem>
+                  <Button variant="ghost" size="sm" onClick={() => setPage(Math.max(0, currentPage - 2))} disabled={currentPage === 1 || busy} aria-label="Go to previous page">
+                    <ChevronLeftIcon aria-hidden="true" />
+                    Previous
+                  </Button>
+                </PaginationItem>
+                {showLeftEllipsis ? (
+                  <PaginationItem>
+                    <PaginationEllipsis />
+                  </PaginationItem>
+                ) : null}
+                {pages.map((pageNumber) => {
+                  const isActive = pageNumber === currentPage
+                  return (
+                    <PaginationItem key={pageNumber}>
+                      <Button variant={isActive ? "outline" : "ghost"} size="icon-sm" onClick={() => setPage(pageNumber - 1)} disabled={busy} aria-current={isActive ? "page" : undefined} aria-label={`Go to page ${pageNumber}`} className="tabular-nums">
+                        {pageNumber}
+                      </Button>
+                    </PaginationItem>
+                  )
+                })}
+                {showRightEllipsis ? (
+                  <PaginationItem>
+                    <PaginationEllipsis />
+                  </PaginationItem>
+                ) : null}
+                <PaginationItem>
+                  <Button variant="ghost" size="sm" onClick={() => setPage(currentPage)} disabled={currentPage === totalPages || busy} aria-label="Go to next page">
+                    Next
+                    <ChevronRightIcon aria-hidden="true" />
+                  </Button>
+                </PaginationItem>
+              </PaginationContent>
+            </Pagination>
           </div>
+            </>
+          ) : null}
         </Card>
       </div>
 
       <ResultDetailSheet
-        exam={resolvedExam}
-        row={selectedRow}
-        open={detailOpen}
-        onOpenChange={setDetailOpen}
-        onEnterMarks={openMarks}
+        exam={exam}
+        row={selected}
+        open={selected !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelected(null)
+        }}
+        onEnterMarks={(row) => {
+          setSelected(null)
+          setDialog({ kind: "marks", rows: [row] })
+        }}
+        onOverride={(detail) => {
+          setSelected(null)
+          setDialog({ kind: "override", detail })
+        }}
       />
 
       <EnterMarksDialog
-        open={marksOpen}
-        onOpenChange={setMarksOpen}
-        exam={resolvedExam}
-        row={activeMarksRow}
-        onSubmit={handleMarksSubmit}
-      />
-
-      <ExamControlDialog
-        mode={controlMode}
-        exam={resolvedExam}
-        usage={usage}
+        exam={exam}
+        rows={dialog?.kind === "marks" ? dialog.rows : []}
+        open={dialog?.kind === "marks"}
         onOpenChange={(open) => {
-          if (!open) setControlMode(null)
+          if (!open) setDialog(null)
         }}
-        onConfirm={handleControlConfirm}
+        onDone={setNotice}
+      />
+      <OverrideResultDialog
+        detail={dialog?.kind === "override" ? dialog.detail : null}
+        open={dialog?.kind === "override"}
+        onOpenChange={(open) => {
+          if (!open) setDialog(null)
+        }}
+        onDone={setNotice}
+      />
+      <ReleaseResultsDialog
+        exam={exam}
+        waiting={actions?.waiting ?? 0}
+        open={dialog?.kind === "release"}
+        onOpenChange={(open) => {
+          if (!open) setDialog(null)
+        }}
+        onDone={setNotice}
+      />
+      <CloseExamDialog
+        exam={exam ? { id: exam.id, title: exam.title } : null}
+        open={dialog?.kind === "close"}
+        onOpenChange={(open) => {
+          if (!open) setDialog(null)
+        }}
+        onDone={setNotice}
       />
     </main>
   )
 }
 
-function ExamMeta({ exam }: { exam: ExamRecord }) {
-  const windowLabel =
-    exam.mode === "paper"
-      ? exam.examDate
-        ? formatDisplayDate(exam.examDate)
-        : "—"
-      : exam.opensAt && exam.closesAt
-        ? `${formatDateTime(exam.opensAt)} → ${formatDateTime(exam.closesAt)}`
-        : "—"
-
+function FilterSelect({ label, value, options, onChange }: { label: string; value: string; options: { value: string; label: string }[]; onChange: (value: string) => void }) {
   return (
-    <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <ExamStatusBadge status={exam.status} />
-        <Badge variant="outline" className="rounded-full">
-          {examModeLabels[exam.mode]}
-        </Badge>
-        <Badge variant="outline" className="rounded-full">
-          Max {exam.maxMarks}
-        </Badge>
-        {exam.weight ? (
-          <Badge variant="outline" className="rounded-full">
-            Weight {exam.weight}%
-          </Badge>
-        ) : null}
-      </div>
-      <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
-        <MetaField label="Owner" value={exam.lecturerName} />
-        <MetaField label="Courses" value={exam.courseNames.join(", ")} />
-        <MetaField label="Branches" value={exam.branchNames.join(", ")} />
-        <MetaField label="Window" value={windowLabel} />
-        <MetaField
-          label="Scoring"
-          value={examScoringLabels[exam.attemptScoring]}
-        />
-        <MetaField
-          label="Result visibility"
-          value={examVisibilityLabels[exam.resultsVisibility]}
-        />
-        {exam.mode === "online_mcq" ? (
-          <>
-            <MetaField
-              label="Time limit"
-              value={
-                exam.timeLimitMinutes ? `${exam.timeLimitMinutes} minutes` : "—"
-              }
-            />
-            <MetaField
-              label="Attempt limit"
-              value={exam.maxAttempts ? `${exam.maxAttempts}` : "Unlimited"}
-            />
-            <MetaField label="Questions" value={`${exam.questions.length}`} />
-          </>
-        ) : (
-          <MetaField
-            label="Marking"
-            value="Manual entry; grade derived from percentage"
-          />
-        )}
-      </dl>
-    </div>
+    <Select items={options} value={value} onValueChange={(v) => onChange(v ?? ALL)}>
+      <SelectTrigger className="w-full" aria-label={label}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }
 
-function ExamControls({
-  exam,
-  canClose,
-  canRelease,
-  unreleased,
-  onClose,
-  onRelease,
-}: {
-  exam: ExamRecord
-  canClose: boolean
-  canRelease: boolean
-  unreleased: number
-  onClose: () => void
-  onRelease: () => void
-}) {
-  const closeReason = canClose
-    ? "The window has passed; closing stops new attempts and unlocks release."
-    : exam.status === "closed"
-      ? "This exam is already closed."
-      : exam.status === "draft"
-        ? "Publish the exam before it can be closed."
-        : "Available once the open/close window has passed."
-
-  const releaseReason = canRelease
-    ? `${unreleased} recorded ${
-        unreleased === 1 ? "result is" : "results are"
-      } not yet released.`
-    : exam.status !== "closed"
-      ? "Close the exam first; results can only be released afterwards."
-      : "Every recorded result is already released."
-
+function ResultsTableSkeleton() {
   return (
-    <Card className="gap-0 py-4">
-      <div className="flex flex-col gap-3 px-4 sm:px-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-medium">Exam controls</span>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" onClick={onClose} disabled={!canClose}>
-              <LockIcon data-icon="inline-start" />
-              Close exam
-            </Button>
-            <Button onClick={onRelease} disabled={!canRelease}>
-              <SendIcon data-icon="inline-start" />
-              Release results
-            </Button>
-          </div>
-        </div>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <ControlHint
-            icon={<LockIcon />}
-            text={closeReason}
-            muted={!canClose}
-          />
-          <ControlHint
-            icon={<SendIcon />}
-            text={releaseReason}
-            muted={!canRelease}
-          />
-        </div>
-      </div>
-    </Card>
-  )
-}
-
-function ControlHint({
-  icon,
-  text,
-  muted,
-}: {
-  icon: ReactNode
-  text: string
-  muted: boolean
-}) {
-  return (
-    <div className="flex items-start gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-      <span className="mt-0.5 shrink-0 [&>svg]:size-3.5">{icon}</span>
-      <span>
-        {text}
-        {muted ? " Disabled in this state." : ""}
-      </span>
-    </div>
-  )
-}
-
-function ResultsTable({
-  rows,
-  maxMarks,
-  onView,
-  onEnter,
-  onCopy,
-}: {
-  rows: ExamResultRow[]
-  maxMarks: number
-  onView: (row: ExamResultRow) => void
-  onEnter: (row: ExamResultRow) => void
-  onCopy: (row: ExamResultRow) => void
-}) {
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead className="h-11 pl-4 text-muted-foreground sm:pl-6">
-            Student
-          </TableHead>
-          <TableHead className="text-muted-foreground">
-            Course / branch
-          </TableHead>
-          <TableHead className="text-right text-muted-foreground">
-            Marks / max
-          </TableHead>
-          <TableHead className="text-muted-foreground">Grade</TableHead>
-          <TableHead className="text-muted-foreground">Source</TableHead>
-          <TableHead className="text-muted-foreground">Remarks</TableHead>
-          <TableHead className="text-muted-foreground">Released</TableHead>
-          <TableHead className="w-12 pr-4 text-right sm:pr-6">
-            <span className="sr-only">Actions</span>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((row) => {
-          const result = row.result
-
-          return (
-            <TableRow key={row.key}>
-              <TableCell className="py-3 pl-4 sm:pl-6">
-                <button
-                  type="button"
-                  onClick={() => onView(row)}
-                  className="flex items-center gap-2 text-left font-medium text-card-foreground hover:underline focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-[0.65rem] font-medium text-muted-foreground">
-                    {getInitials(row.studentName)}
-                  </span>
-                  {row.studentName}
-                </button>
-                <div className="text-xs text-muted-foreground">
-                  {row.studentNo}
-                </div>
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                <div className="flex flex-col gap-0.5">
-                  <span>{row.courseName ?? "—"}</span>
-                  <span className="text-xs">{row.branchName}</span>
-                </div>
-              </TableCell>
-              <TableCell className="text-right tabular-nums">
-                {result ? (
-                  <div className="flex flex-col items-end gap-0.5">
-                    <span className="font-medium">
-                      {result.marks} / {maxMarks}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {result.percentage.toFixed(0)}%
-                    </span>
-                  </div>
-                ) : (
-                  <span className="text-muted-foreground">Not entered</span>
-                )}
-              </TableCell>
-              <TableCell>
-                {result ? (
-                  <Badge variant="outline" className="rounded-full">
-                    {result.grade}
-                  </Badge>
-                ) : (
-                  <span className="text-muted-foreground">—</span>
-                )}
-              </TableCell>
-              <TableCell>
-                {result ? (
-                  <ResultSourceBadge source={result.source} />
-                ) : (
-                  <span className="text-muted-foreground">—</span>
-                )}
-              </TableCell>
-              <TableCell className="max-w-[200px] text-muted-foreground">
-                {result?.remarks ? (
-                  <span className="line-clamp-2 text-xs">{result.remarks}</span>
-                ) : (
-                  <span className="text-xs">—</span>
-                )}
-              </TableCell>
-              <TableCell>
-                <div className="flex flex-col gap-1">
-                  <ReleaseStateBadge state={row.releaseState} />
-                  {result?.releasedAt ? (
-                    <span className="text-xs text-muted-foreground">
-                      {formatDateTime(result.releasedAt)}
-                    </span>
-                  ) : null}
-                </div>
-              </TableCell>
-              <TableCell className="pr-4 text-right sm:pr-6">
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Actions for ${row.studentName}`}
-                      />
-                    }
-                  >
-                    <EllipsisVerticalIcon
-                      className="size-4"
-                      aria-hidden="true"
-                    />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-56">
-                    <DropdownMenuGroup>
-                      <DropdownMenuLabel>{row.studentName}</DropdownMenuLabel>
-                      <DropdownMenuItem onClick={() => onView(row)}>
-                        <EyeIcon aria-hidden="true" />
-                        View result & attempts
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onEnter(row)}>
-                        <PencilIcon aria-hidden="true" />
-                        {result ? "Edit result (demo)" : "Enter marks (demo)"}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCopy(row)}>
-                        <CopyIcon aria-hidden="true" />
-                        Copy student number
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem disabled>
-                        <CalendarDaysIcon aria-hidden="true" />
-                        {row.attempts.length}{" "}
-                        {row.attempts.length === 1 ? "attempt" : "attempts"}
-                      </DropdownMenuItem>
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </TableCell>
-            </TableRow>
-          )
-        })}
-      </TableBody>
-    </Table>
-  )
-}
-
-function ResultsSkeleton() {
-  return (
-    <div className="flex flex-col">
+    <>
       {Array.from({ length: 6 }).map((_, index) => (
-        <div
-          key={index}
-          className="flex items-center gap-4 border-b px-4 py-3 last:border-0 sm:px-6"
-        >
-          <Skeleton className="h-3.5 w-48" />
-          <Skeleton className="h-3.5 w-32" />
-          <Skeleton className="h-3.5 w-16" />
-          <Skeleton className="h-5 w-20 rounded-full" />
-          <Skeleton className="h-5 w-24 rounded-full" />
-        </div>
+        <TableRow key={index}>
+          <TableCell className="py-3 pl-4 sm:pl-6"><Skeleton className="h-3.5 w-40" /></TableCell>
+          <TableCell><Skeleton className="h-3.5 w-28" /></TableCell>
+          <TableCell><Skeleton className="ml-auto h-3.5 w-16" /></TableCell>
+          <TableCell><Skeleton className="h-3.5 w-8" /></TableCell>
+          <TableCell><Skeleton className="h-5 w-24 rounded-full" /></TableCell>
+          <TableCell><Skeleton className="h-5 w-24 rounded-full" /></TableCell>
+          <TableCell className="pr-4 sm:pr-6"><Skeleton className="ml-auto h-7 w-12 rounded-md" /></TableCell>
+        </TableRow>
       ))}
-    </div>
-  )
-}
-
-function MetaField({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-        {label}
-      </dt>
-      <dd className="text-sm">{value}</dd>
-    </div>
-  )
-}
-
-function SummaryCard({
-  icon,
-  value,
-  label,
-  hint,
-  isPercent,
-}: {
-  icon: ReactNode
-  value: number
-  label: string
-  hint: string
-  isPercent?: boolean
-}) {
-  return (
-    <Card size="sm" className="gap-1.5">
-      <CardHeader className="flex flex-row items-center gap-2">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-sm bg-primary/10 text-primary [&>svg]:size-4">
-          {icon}
-        </div>
-        <span className="flex items-baseline gap-1 text-2xl font-semibold tabular-nums">
-          {value}
-          {isPercent ? (
-            <span className="text-sm text-muted-foreground">%</span>
-          ) : null}
-        </span>
-      </CardHeader>
-      <div className="flex flex-col gap-0.5 px-4">
-        <span className="text-sm font-medium">{label}</span>
-        <span className="text-xs text-muted-foreground">{hint}</span>
-      </div>
-    </Card>
+    </>
   )
 }

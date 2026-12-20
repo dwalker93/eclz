@@ -1,7 +1,7 @@
 import { createBetterAuth, createAuthService } from "@workspace/auth";
 import {
   createAccessControlService, createAttendanceService, createBranchService, createOrganizationService, createCommissionRuleService, createContentService, createEnrollmentService, createExamService, createGradeLevelService,
-  createFeeExceptionService, createGuardianService, createNoticeService, createPaymentService, createInvoiceAdminService, createPayoutService, createPromotionService,
+  createFeeExceptionService, createGuardianService, createNoticeService, createPaymentService, createInvoiceAdminService, createExamAdminService, createGuardianAdminService, createAccessAdminService, createPayoutService, createPromotionService,
   createReportService, createStudentService, createSubjectService, createLecturerService, createCourseService, createTermService, createIntakeService, createFeeStructureService, createScheduleSlotService, hmacSigner, type Db,
 } from "@workspace/domain";
 import { createApi, type ApiConfig } from "./app";
@@ -80,6 +80,9 @@ export function createDefaultApi(o: DefaultApiOptions) {
     promotion: createPromotionService(db, opts),
     payouts: createPayoutService(db, opts),
     invoices: createInvoiceAdminService(db, opts),
+    examReads: createExamAdminService(db),
+    guardianAdmin: createGuardianAdminService(db),
+    accessAdmin: createAccessAdminService(db),
     ...(o.jobs ? { jobs: o.jobs.services } : {}),
     config,
   });

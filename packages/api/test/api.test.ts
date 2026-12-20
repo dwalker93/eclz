@@ -27,6 +27,9 @@ import {
   createGuardianService,
   createNoticeService,
   createInvoiceAdminService,
+  createExamAdminService,
+  createGuardianAdminService,
+  createAccessAdminService,
   createPayoutService,
   createReportService,
   createPromotionService,
@@ -84,6 +87,9 @@ const feeExceptions = createFeeExceptionService(db, { now })
 const promotion = createPromotionService(db, { now })
 const payouts = createPayoutService(db, { now })
 const invoices = createInvoiceAdminService(db, { now })
+const examReads = createExamAdminService(db)
+const guardianAdmin = createGuardianAdminService(db)
+const accessAdmin = createAccessAdminService(db)
 const ORIGIN = "https://admin.example.test"
 const app = createApi({
   db,
@@ -113,10 +119,13 @@ const app = createApi({
   promotion,
   payouts,
   invoices,
+  examReads,
+  guardianAdmin,
+  accessAdmin,
   config: { trustedOrigins: [ORIGIN], secureCookie: true },
 })
 
-type Res = { status: number; json: any; cookie: string | null }
+type Res = { status: number; json: any; cookie: string | null; cache: string | null }
 async function call(
   method: string,
   path: string,
@@ -125,12 +134,14 @@ async function call(
     cookie?: string | null
     origin?: string | null
     raw?: string
+    headers?: Record<string, string>
   } = {}
 ): Promise<Res> {
   const headers: Record<string, string> = {}
   if (opts.origin !== null && method !== "GET")
     headers.origin = opts.origin ?? ORIGIN
   if (opts.cookie) headers.cookie = opts.cookie
+  Object.assign(headers, opts.headers)
   if (opts.body !== undefined || opts.raw !== undefined)
     headers["content-type"] = "application/json"
   const res = await app.request(path, {
@@ -154,6 +165,7 @@ async function call(
     status: res.status,
     json: await res.json().catch(() => null),
     cookie: live.length ? live.join("; ") : null,
+    cache: res.headers.get("cache-control"),
   }
 }
 const get = (path: string, cookie?: string | null) =>
@@ -280,6 +292,9 @@ describe("guards and errors", () => {
         promotion,
         payouts,
         invoices,
+        examReads,
+        guardianAdmin,
+        accessAdmin,
         config: { trustedOrigins: [] },
       })
     } catch (e) {
@@ -843,6 +858,33 @@ describe("admin portal", () => {
     eq([cashOpen.status, cashOpen.json.items.length], [200, 1])
     eq((await get(`/admin/payments/cash/open-items?studentId=${stu}&branchId=${b2}`, cashier)).status, 403)
     eq((await get(`/admin/payments/cash/open-items?studentId=${stu}&branchId=${b1}`, verifier)).status, 403)
+
+    // Money pages are never kept by a browser or a shared cache.
+    for (const [path, as] of [
+      ["/admin/payments?q=reads", verifier],
+      [`/admin/payments/${pending.id}`, verifier],
+      [`/admin/payments/${pending.id}/open-items`, verifier],
+      ["/admin/payments/options", verifier],
+      ["/admin/payments/cash-students?q=reads", cashier],
+      [`/admin/payments/cash/open-items?studentId=${stu}&branchId=${b1}`, cashier],
+    ] as const) eq([path, (await get(path, as)).cache], [path, "no-store"])
+    // A day that is not on the calendar is a 400 from the service, not a database error.
+    eq((await get("/admin/payments?submittedFrom=2026-02-31", verifier)).status, 400)
+
+    // A cash entry sent twice with the same operation id makes one payment and answers with the first receipt.
+    const cashBody = { studentId: stu, branchId: b1, amount: "100.00", invoiceIds: [purchase.invoiceId], operationId: "77777777-7777-4777-8777-777777777777" }
+    const cash1 = await post("/admin/payments/cash", cashBody, cashier)
+    const cash2 = await post("/admin/payments/cash", cashBody, cashier)
+    eq([cash1.status, cash2.status, cash2.json.payment.id === cash1.json.payment.id, cash2.json.receiptNo === cash1.json.receiptNo], [200, 200, true, true])
+    eq(Number((await q(`SELECT count(*)::int AS n FROM payment WHERE operation_id = $1`, [cashBody.operationId]))[0]!.n), 1)
+    eq((await post("/admin/payments/cash", { ...cashBody, amount: "150.00" }, cashier)).json.error.code, "operation_conflict")
+    eq((await post("/admin/payments/cash", { ...cashBody, operationId: "not-a-uuid" }, cashier)).status, 400)
+
+    // A write drafted under another account is refused before it commits; a read, the right account and no header are untouched.
+    const wrong = await call("POST", "/admin/payments/cash", { body: { ...cashBody, operationId: "88888888-8888-4888-8888-888888888888" }, cookie: cashier, headers: { "x-account-id": root } })
+    eq([wrong.status, wrong.json.error.code], [409, "account_changed"])
+    eq(Number((await q(`SELECT count(*)::int AS n FROM payment WHERE operation_id = '88888888-8888-4888-8888-888888888888'`))[0]!.n), 0)
+    eq((await call("GET", "/admin/payments/options", { cookie: verifier, headers: { "x-account-id": root } })).status, 200)
 
     // Strict queries: an unknown key, a bad status or a bad day is refused, not ignored.
     for (const bad of ["?status=bogus", "?foo=1", "?submittedFrom=11-12-2026", "?limit=500", "?branchId=x"]) {
@@ -1424,6 +1466,8 @@ describe("students, enrolments and invoices", () => {
       [one.status, one.json.invoice.total, one.json.items.length],
       [200, "7500.00", 1]
     )
+    eq(one.cache, "no-store")
+    eq((await get("/admin/invoices", p1)).cache, "no-store")
     eq((await get(`/admin/invoices/${invoiceId}`, p2)).status, 403)
     eq((await get(`/admin/invoices/${invoiceId}`, k1)).status, 200)
     eq((await get(`/admin/invoices/${invoiceId}`, k2)).status, 403)
@@ -2852,6 +2896,9 @@ describe("fee exceptions, promotion and payouts", () => {
 
     const d = await get(`/admin/invoices/${a.inv}`, readB1)
     eq([d.status, d.json.invoice.studentName, d.json.invoice.total, d.json.items.length, d.json.installments, d.json.payments], [200, "InvHttp Alpha", "500.00", 1, [], []])
+    eq(d.json.canAdjust, false);
+    eq((await get(`/admin/invoices/${a.inv}`, adjB1)).json.canAdjust, true);
+    eq((await get(`/admin/invoices/${b.inv}`, all)).json.canAdjust, true);
     eq((await get(`/admin/invoices/${b.inv}`, readB1)).status, 403)
     eq((await get(`/admin/invoices/${b.inv}`, all)).status, 200)
     eq((await get("/admin/invoices/00000000-0000-4000-8000-000000000000", all)).status, 404)
@@ -2882,6 +2929,295 @@ describe("fee exceptions, promotion and payouts", () => {
     eq((await get("/admin/invoices?q=invhttp&status=cancelled", all)).json.total, 1)
     // The student's own list keeps working, with the same branch rule.
     eq((await get(`/admin/students/${sa}/invoices`, readB1)).json.invoices.length, 1)
+  })
+
+  test("guardian reads over HTTP: they need guardians.manage, show only the viewer's branches, strict queries, no-store, NIC and email only in the detail", async () => {
+    const manager = await withRole("gr_http_all", ["guardians.manage"], null)
+    const near = await withRole("gr_http_b1", ["guardians.manage"], b1)
+    const none = await withRole("gr_http_none", ["students.read"], null)
+    const kidNear = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('GR-N','Near Kid','2014-05-01')`)
+    const kidFar = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('GR-F','Far Kid','2014-05-01')`)
+    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true), ($3,$4,true)`, [kidNear, b1, kidFar, b2])
+    const nearG = await guardians.link({ studentId: kidNear, actor: root, fullName: "Near Parent", phone: "0779000101", nic: "905550001V", email: "near@example.com" })
+    const farG = await guardians.link({ studentId: kidFar, actor: root, fullName: "Far Parent", phone: "0779000102" })
+
+    const all = await get("/admin/guardians?q=r%20Parent", manager)
+    eq([all.status, all.cache, all.json.guardians.map((g: { fullName: string }) => g.fullName), all.json.total], [200, "no-store", ["Far Parent", "Near Parent"], 2])
+    eq(Object.keys(all.json.guardians[0]).includes("nic") || Object.keys(all.json.guardians[0]).includes("email"), false)
+    const scoped = await get("/admin/guardians?q=r%20Parent", near)
+    eq(scoped.json.guardians.map((g: { fullName: string }) => g.fullName), ["Near Parent"])
+    eq((await get(`/admin/guardians?q=r%20Parent&branchId=${b2}`, near)).json, { guardians: [], total: 0 })
+    eq((await get("/admin/guardians?link=unlinked&login=without&limit=1&offset=0", manager)).status, 200)
+    for (const bad of ["link=maybe", "login=sometimes", "branchId=nope", "limit=0", "limit=101", "offset=-1", "colour=red"]) eq((await get(`/admin/guardians?${bad}`, manager)).status, 400)
+    eq((await get("/admin/guardians", none)).status, 403)
+    eq((await get("/admin/guardians")).status, 401)
+
+    const d = await get(`/admin/guardians/${nearG.guardianId}`, near)
+    eq([d.status, d.cache, d.json.guardian.nic, d.json.guardian.email, d.json.students.map((s: { fullName: string }) => s.fullName), d.json.hiddenStudents], [200, "no-store", "905550001V", "near@example.com", ["Near Kid"], 0])
+    eq((await get(`/admin/guardians/${farG.guardianId}`, near)).status, 403)
+    eq((await get(`/admin/guardians/${farG.guardianId}`, none)).status, 403)
+    eq((await get("/admin/guardians/not-a-uuid", manager)).status, 400)
+    eq((await get("/admin/guardians/00000000-0000-4000-8000-000000000000", manager)).status, 404)
+    eq((await get(`/admin/guardians/${nearG.guardianId}`)).status, 401)
+  })
+
+  test("users and roles over HTTP: the reads need an all-branches roles.manage, strict queries, no-store, custom roles and the self-disable guard", async () => {
+    const manager = await withRole("ur_http_manager", ["roles.manage"], null)
+    const branchManager = await withRole("ur_http_branch", ["roles.manage"], b1)
+    const nobody = await withRole("ur_http_none", ["students.read"], null)
+
+    const list = await get("/admin/users?kind=staff&limit=100", manager)
+    eq([list.status, list.cache], [200, "no-store"])
+    eq(list.json.users.every((u: { kinds: string[] }) => u.kinds.includes("staff")), true)
+    eq(typeof list.json.total, "number")
+    eq((await get("/admin/users?q=%25", manager)).json.users.length, 0)
+    eq((await get("/admin/users?status=active&limit=1&offset=1", manager)).json.users.length, 1)
+    for (const bad of ["status=gone", "kind=alien", "limit=0", "limit=101", "offset=-1", "colour=red"]) eq((await get(`/admin/users?${bad}`, manager)).status, 400)
+    eq((await get("/admin/users", nobody)).status, 403)
+    eq((await get("/admin/users", branchManager)).status, 403)
+    eq((await get("/admin/users")).status, 401)
+
+    const one = await get(`/admin/users/${root}`, manager)
+    eq([one.status, one.cache, one.json.user.id, one.json.assignments.some((a: { role: string }) => a.role === "root_admin")], [200, "no-store", root, true])
+    eq((await get("/admin/users/not-a-uuid", manager)).status, 400)
+    eq((await get("/admin/users/00000000-0000-4000-8000-000000000000", manager)).status, 404)
+    eq((await get(`/admin/users/${root}`, nobody)).status, 403)
+
+    const roles = await get("/admin/roles", manager)
+    eq([roles.status, roles.cache, roles.json.roles.find((r: { name: string }) => r.name === "root_admin").isSystem], [200, "no-store", true])
+    eq((await get("/admin/roles", nobody)).status, 403)
+    const perms = await get("/admin/permissions", manager)
+    eq([perms.status, perms.cache, perms.json.permissions.some((p: { code: string }) => p.code === "roles.manage")], [200, "no-store", true])
+    eq((await get("/admin/permissions", branchManager)).status, 403)
+
+    const make = (extra: object = {}) => ({ name: "ur_http_custom", description: "Made over HTTP", permissionCodes: ["students.read"], ...extra })
+    eq((await call("POST", "/admin/roles", { body: make(), cookie: nobody })).status, 403)
+    eq((await call("POST", "/admin/roles", { body: make() })).status, 401)
+    for (const bad of [make({ name: "" }), make({ name: "Bad Name" }), make({ permissionCodes: [] }), make({ permissionCodes: ["no.such_code"] }), make({ colour: "red" }), make({ description: "x".repeat(301) }), { name: "ur_http_x" }]) eq((await call("POST", "/admin/roles", { body: bad, cookie: manager })).status, 400)
+    const made = await call("POST", "/admin/roles", { body: make(), cookie: manager })
+    eq(made.status, 201)
+    const dup = await call("POST", "/admin/roles", { body: make(), cookie: manager })
+    eq([dup.status, dup.json.error.code], [409, "role_exists"])
+
+    const roleId = made.json.id as string
+    const url = `/admin/roles/${roleId}`
+    eq((await call("PUT", url, { body: { permissionCodes: ["students.read", "attendance.read"] }, cookie: nobody })).status, 403)
+    eq((await call("PUT", url, { body: { permissionCodes: [] }, cookie: manager })).status, 400)
+    eq((await call("PUT", url, { body: { permissionCodes: ["students.read"], name: "renamed" }, cookie: manager })).status, 400)
+    eq((await call("PUT", url, { body: { description: null, permissionCodes: ["students.read", "attendance.read"] }, cookie: manager })).status, 200)
+    eq((await get("/admin/roles", manager)).json.roles.find((r: { name: string }) => r.name === "ur_http_custom").permissionCodes, ["attendance.read", "students.read"])
+    const builtIn = String((await q(`SELECT id FROM role WHERE name = 'root_admin'`))[0]!.id)
+    eq((await call("PUT", `/admin/roles/${builtIn}`, { body: { permissionCodes: ["students.read"] }, cookie: manager })).status, 403)
+    eq((await call("DELETE", `/admin/roles/${builtIn}`, { cookie: manager })).status, 403)
+    eq((await call("PUT", "/admin/roles/00000000-0000-4000-8000-000000000000", { body: { permissionCodes: ["students.read"] }, cookie: manager })).status, 404)
+
+    const holder = await newUser()
+    await post("/admin/roles/assign", { userId: holder, roleName: "ur_http_custom" }, manager)
+    const used = await call("DELETE", url, { cookie: manager })
+    eq([used.status, used.json.error.code], [409, "role_in_use"])
+    eq((await call("DELETE", url, { cookie: nobody })).status, 403)
+    await post("/admin/roles/revoke", { userId: holder, roleName: "ur_http_custom" }, manager)
+    eq((await call("DELETE", url, { cookie: manager })).status, 200)
+    eq((await call("DELETE", url, { cookie: manager })).status, 404)
+
+    // nobody may disable their own account, however they are signed in
+    const self = await newUser()
+    await acl.assignRole({ userId: self, roleName: "ur_http_manager", actor: root })
+    const selfCookie = await staffCookie(self)
+    const refused = await post(`/admin/users/${self}/status`, { status: "disabled" }, selfCookie)
+    eq([refused.status, refused.json.error.code], [403, "forbidden"])
+    eq(String((await q(`SELECT status FROM "user" WHERE id = $1`, [self]))[0]!.status), "active")
+    eq((await post(`/admin/users/${holder}/status`, { status: "disabled" }, selfCookie)).status, 200)
+  })
+
+  test("exam results over HTTP: the roster and one result follow the caller's branches, the override is scoped, strict queries and no-store", async () => {
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    const kandy = await id(`INSERT INTO branch (organization_id, name) VALUES ((SELECT id FROM organization), 'Res Http Kandy')`)
+    const galle = await id(`INSERT INTO branch (organization_id, name) VALUES ((SELECT id FROM organization), 'Res Http Galle')`)
+    const lec = await id(`INSERT INTO lecturer (full_name) VALUES ('Res Http Lecturer')`)
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Res Http Subject')`)
+    const mkCourse = (branch: string, name: string) =>
+      id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,$3,'class','scheduled',false)`, [subj, branch, name])
+    const cK = await mkCourse(kandy, "Res Http K")
+    const cG = await mkCourse(galle, "Res Http G")
+    const enrol = async (course: string, name: string, no: string) => {
+      const sid = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ($1,$2,'2014-05-01')`, [no, name])
+      await id(`INSERT INTO enrollment (course_id, student_id, access_status, access_starts_on) VALUES ($1,$2,'active','2027-01-01')`, [course, sid])
+      return sid
+    }
+    const sK = await enrol(cK, "Res Http Kamal", "RH-1")
+    const sG = await enrol(cG, "Res Http Gayan", "RH-2")
+    const sN = await enrol(cK, "Res Http Nimal", "RH-3")
+
+    const paper = await exams.createExam({ lecturerId: lec, title: "ResHttp paper", mode: "paper", courseIds: [cK, cG], examDate: "2027-03-20", maxMarks: 50 })
+    const draft = await exams.createExam({ lecturerId: lec, title: "ResHttp draft", mode: "paper", courseIds: [cK], examDate: "2027-03-20", maxMarks: 50 })
+    await exams.publishExam({ examId: paper.id })
+    await exams.enterMarks({ examId: paper.id, entries: [{ studentId: sK, marks: 40 }, { studentId: sG, marks: 30 }], actor: null })
+
+    const all = await withRole("res_http_all", ["exams.manage", "exams.release"], null)
+    const kandyStaff = await withRole("res_http_kandy", ["exams.manage"], kandy)
+    const nobody = await withRole("res_http_none", ["students.read"], null)
+
+    const full = await get(`/admin/exam-results/${paper.id}`, all)
+    eq([full.status, full.cache, full.json.canRelease], [200, "no-store", true])
+    eq(full.json.rows.map((r: { name: string; state: string }) => [r.name, r.state]), [["Res Http Gayan", "unreleased"], ["Res Http Kamal", "unreleased"], ["Res Http Nimal", "not_entered"]])
+    eq(full.json.summary, { students: 3, entered: 2, notEntered: 1, released: 0, average: "35.00", highest: "40.00" })
+    const mine = await get(`/admin/exam-results/${paper.id}`, kandyStaff)
+    eq(mine.json.rows.map((r: { studentId: string }) => r.studentId).sort(), [sK, sN].sort())
+    eq([mine.json.summary.students, mine.json.summary.average, mine.json.canRelease], [2, "40.00", false])
+    eq((await get(`/admin/exam-results/${paper.id}?state=not_entered&q=nimal`, all)).json.rows.map((r: { studentId: string }) => r.studentId), [sN])
+    eq((await get(`/admin/exam-results/${paper.id}?limit=1&offset=1`, all)).json.total, 3)
+    eq((await get(`/admin/exam-results/${paper.id}`, nobody)).status, 403)
+    eq((await get(`/admin/exam-results/${paper.id}`)).status, 401)
+    eq((await get(`/admin/exam-results/${draft.id}`, all)).status, 422)
+    eq((await get("/admin/exam-results/not-a-uuid", all)).status, 400)
+    for (const bad of ["state=open", "source=magic", "limit=0", "limit=101", "offset=-1", "q=" + "x".repeat(101), "courseId=nope", "extra=1"])
+      eq([bad, (await get(`/admin/exam-results/${paper.id}?${bad}`, all)).status], [bad, 400])
+
+    const one = await get(`/admin/exam-results/${paper.id}/students/${sK}`, kandyStaff)
+    eq([one.status, one.cache, one.json.result.marks, one.json.student.branchName], [200, "no-store", "40.00", "Res Http Kandy"])
+    eq((await get(`/admin/exam-results/${paper.id}/students/${sG}`, kandyStaff)).status, 404)
+    eq((await get(`/admin/exam-results/${paper.id}/students/${sG}`, all)).status, 200)
+    eq((await get(`/admin/exam-results/${paper.id}/students/${sG}`, nobody)).status, 403)
+    eq((await get(`/admin/exam-results/${paper.id}/students/not-a-uuid`, all)).status, 400)
+
+    // the hand override of a released online result: a manager of one branch changes only that branch's results
+    const online = await exams.createExam({
+      lecturerId: lec,
+      title: "ResHttp online",
+      mode: "online_mcq",
+      courseIds: [cK, cG],
+      opensAt: new Date("2027-03-10T09:00:00Z"),
+      closesAt: new Date("2027-03-10T11:00:00Z"),
+      maxAttempts: 1,
+    })
+    const oq = await exams.createQuestion({ actor: null, lecturerId: lec, body: "ResHttp q", defaultMarks: 2, options: [{ body: "A", isCorrect: true }, { body: "B", isCorrect: false }] })
+    await exams.setQuestions({ examId: online.id, questions: [{ questionId: oq.id }] })
+    await exams.publishExam({ examId: online.id })
+    const eqId = String((await q(`SELECT id FROM exam_question WHERE exam_id = $1`, [online.id]))[0]!.id)
+    for (const sid of [sK, sG]) {
+      const a = await exams.startAttempt({ examId: online.id, studentId: sid })
+      await exams.saveAnswers({ attemptId: a.paper.attemptId, studentId: sid, answers: [{ examQuestionId: eqId, selectedOptionKey: "A" }] })
+      await exams.submitAttempt({ attemptId: a.paper.attemptId, studentId: sid })
+    }
+    const url = `/admin/exams/exams/${online.id}/override`
+    const body = (studentId: string, extra: object = {}) => ({ studentId, marks: 1, reason: "Recheck", ...extra })
+    eq((await post(url, body(sK), all)).json.error.code, "exam_not_closed")
+    await exams.closeExam({ examId: online.id })
+    await exams.releaseResults({ examId: online.id })
+    eq((await post(url, body(sG), kandyStaff)).status, 403)
+    eq((await post(url, body(sK, { reason: "" }), kandyStaff)).status, 400)
+    eq((await post(url, body(sK, { marks: "x" }), kandyStaff)).status, 400)
+    eq((await post(url, { studentId: sK, marks: 1 }, kandyStaff)).status, 400)
+    eq((await post(url, body(sK), nobody)).status, 403)
+    eq((await post(url, body(sK))).status, 401)
+    const done = await post(url, body(sK, { remarks: "Rechecked" }), kandyStaff)
+    eq([done.status, done.json.marks], [200, "1.00"])
+    eq((await get(`/admin/exam-results/${online.id}/students/${sK}`, all)).json.history.map((h: { reason: string }) => h.reason), ["Recheck"])
+    eq((await post(url, body(sG, { marks: 0.5 }), all)).json.marks, "0.50")
+    eq((await post(`/admin/exams/exams/${paper.id}/override`, body(sK), all)).status, 422)
+
+    await q(`UPDATE organization SET enabled_modules = '{}'::jsonb`)
+    eq((await get(`/admin/exam-results/${paper.id}`, all)).json.error.code, "module_disabled")
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+  })
+
+  test("exam reads over HTTP: register, detail and question picker follow the caller's branches, strict queries, no-store and the module gate", async () => {
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    const kandy = await id(`INSERT INTO branch (organization_id, name) VALUES ((SELECT id FROM organization), 'Exam Http Kandy')`)
+    const galle = await id(`INSERT INTO branch (organization_id, name) VALUES ((SELECT id FROM organization), 'Exam Http Galle')`)
+    const lec = await id(`INSERT INTO lecturer (full_name) VALUES ('Exam Http Lecturer')`)
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Exam Http Subject')`)
+    const mkCourse = (branch: string, name: string) =>
+      id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,$3,'class','scheduled',false)`, [subj, branch, name])
+    const cK = await mkCourse(kandy, "Exam Http K")
+    const cG = await mkCourse(galle, "Exam Http G")
+    const mk = (title: string, courseIds: string[]) =>
+      exams.createExam({ lecturerId: lec, title, mode: "paper", courseIds, examDate: "2027-03-20", maxMarks: 50 })
+    const eK = await mk("ExamHttp Kandy 100%", [cK])
+    const eG = await mk("ExamHttp Galle", [cG])
+    const question = await exams.createQuestion({
+      actor: null,
+      lecturerId: lec,
+      body: "ExamHttp question",
+      defaultMarks: 1,
+      options: [{ body: "A", isCorrect: true }, { body: "B", isCorrect: false }],
+    })
+    const all = await withRole("exam_http_all", ["exams.manage", "exams.release"], null)
+    const kandyStaff = await withRole("exam_http_kandy", ["exams.manage"], kandy)
+    const nobody = await withRole("exam_http_none", ["students.read"], null)
+
+    const reg = await get("/admin/exams?q=examhttp", all)
+    eq(reg.status, 200)
+    eq(reg.cache, "no-store")
+    eq(reg.json.exams.map((e: { title: string }) => e.title).sort(), ["ExamHttp Galle", "ExamHttp Kandy 100%"])
+    eq(reg.json.counts, { draft: 2, published: 0, closed: 0 })
+    const mine = await get("/admin/exams?q=examhttp", kandyStaff)
+    eq(mine.json.exams.map((e: { id: string }) => e.id), [eK.id])
+    eq(mine.json.total, 1)
+    eq((await get("/admin/exams?started=true&q=examhttp", all)).json.total, 0)
+    eq((await get("/admin/exams?started=false", all)).status, 400)
+    eq((await get("/admin/exams?q=%25", all)).json.exams.map((e: { id: string }) => e.id), [eK.id])
+    eq((await get(`/admin/exams?branchId=${galle}`, all)).json.exams.map((e: { id: string }) => e.id), [eG.id])
+    eq((await get("/admin/exams", nobody)).status, 403)
+    eq((await get("/admin/exams")).status, 401)
+    for (const bad of ["status=open", "mode=oral", "limit=0", "limit=101", "offset=-1", "q=" + "x".repeat(101), "branchId=nope", "extra=1"])
+      eq([bad, (await get(`/admin/exams?${bad}`, all)).status], [bad, 400])
+
+    const one = await get(`/admin/exams/${eK.id}`, kandyStaff)
+    eq(one.status, 200)
+    eq(one.cache, "no-store")
+    eq(one.json.exam.title, "ExamHttp Kandy 100%")
+    eq(one.json.canRelease, false)
+    eq((await get(`/admin/exams/${eK.id}`, all)).json.canRelease, true)
+    eq((await get(`/admin/exams/${eG.id}`, kandyStaff)).status, 404)
+    eq((await get(`/admin/exams/${eG.id}`, nobody)).status, 404)
+    eq((await get("/admin/exams/not-a-uuid", all)).status, 400)
+
+    const bank = await get(`/admin/questions?lecturerId=${lec}`, all)
+    eq([bank.status, bank.cache, bank.json.questions.map((x: { id: string }) => x.id)], [200, "no-store", [question.id]])
+    eq((await get(`/admin/questions?lecturerId=${lec}`, kandyStaff)).status, 403)
+    eq((await get(`/admin/questions?lecturerId=${lec}`, nobody)).status, 403)
+    eq((await get("/admin/questions", all)).status, 400)
+    eq((await get(`/admin/questions?lecturerId=${lec}&q=%25`, all)).json.total, 0)
+
+    // a lecturer who is also branch staff reads their own question list and nobody else's
+    const lecUser = await newUser()
+    const ownLec = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Exam Http Own', $1)`, [lecUser])
+    await acl.setLecturerPortal({ lecturerId: ownLec, enabled: true, actor: root })
+    await acl.assignRole({ userId: lecUser, roleName: "exam_http_kandy", branchId: kandy, actor: root })
+    const lecCookie = await staffCookie(lecUser)
+    eq((await get(`/admin/questions?lecturerId=${ownLec}`, lecCookie)).status, 200)
+    eq((await get(`/admin/questions?lecturerId=${lec}`, lecCookie)).status, 403)
+
+    // the question bank register: all-branches staff and the owning lecturer; branch-only staff are refused
+    const bankAll = await get(`/admin/question-bank?lecturerId=${lec}`, all)
+    eq([bankAll.status, bankAll.cache, bankAll.json.questions.map((x: { id: string }) => x.id)], [200, "no-store", [question.id]])
+    eq(bankAll.json.questions[0].usedInExams, 0)
+    eq((await get(`/admin/question-bank?lecturerId=${lec}`, kandyStaff)).status, 403)
+    eq((await get(`/admin/question-bank`, nobody)).status, 403)
+    eq((await get(`/admin/question-bank`)).status, 401)
+    eq((await get(`/admin/question-bank?lecturerId=${ownLec}`, lecCookie)).json.total, 0)
+    eq((await get(`/admin/question-bank?lecturerId=${lec}`, lecCookie)).json.total, 0)
+    for (const bad of ["limit=0", "limit=101", "offset=-1", "q=" + "x".repeat(101), "lecturerId=nope", "extra=1"])
+      eq([bad, (await get(`/admin/question-bank?${bad}`, all)).status], [bad, 400])
+    const bankOne = await get(`/admin/question-bank/${question.id}`, all)
+    eq([bankOne.status, bankOne.cache, bankOne.json.question.options.map((o: { key: string }) => o.key), bankOne.json.exams], [200, "no-store", ["A", "B"], []])
+    eq((await get(`/admin/question-bank/${question.id}`, kandyStaff)).status, 404)
+    eq((await get(`/admin/question-bank/${question.id}`, lecCookie)).status, 404)
+    eq((await get("/admin/question-bank/not-a-uuid", all)).status, 400)
+
+    // the authoring routes under the same prefix still answer, and the module gate covers the reads
+    await q(`UPDATE organization SET enabled_modules = '{"online_exams": false}'::jsonb`)
+    for (const path of ["/admin/exams", `/admin/exams/${eK.id}`, `/admin/questions?lecturerId=${lec}`, "/admin/question-bank", `/admin/question-bank/${question.id}`]) {
+      const off = await get(path, all)
+      eq([path, off.status, off.json.error.code], [path, 403, "module_disabled"])
+    }
+    await q(`UPDATE organization SET enabled_modules = ${MODULES}`)
+    await q(`DELETE FROM exam_course WHERE exam_id IN ($1, $2)`, [eK.id, eG.id])
+    await q(`DELETE FROM exam WHERE id IN ($1, $2)`, [eK.id, eG.id])
+    await q(`DELETE FROM question_option WHERE question_id = $1`, [question.id])
+    await q(`DELETE FROM question WHERE id = $1`, [question.id])
   })
 
   test("payouts: preview and carry-forward over HTTP; a lecturer sees only their own approved statements", async () => {
