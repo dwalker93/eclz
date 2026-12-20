@@ -1,3 +1,5 @@
+import { identity } from "@/lib/account-guard"
+
 /** Calls the API served by this app (`/api/v1`), with the session cookie. Errors come back as `ApiError` with the API's code and message. */
 export class ApiError extends Error {
   constructor(
@@ -10,6 +12,15 @@ export class ApiError extends Error {
   }
 }
 
+/** The account this tab showed the draft to goes with every write to the admin API, so the server refuses it if the session has since passed to someone else. */
+export function requestHeaders(path: string, init: { method?: string; body?: unknown }, account: string | null = identity.known): Record<string, string> | undefined {
+  const headers: Record<string, string> = {}
+  if (init.body !== undefined) headers["content-type"] = "application/json"
+  const write = (init.method ?? "GET") !== "GET" && (init.method ?? "GET") !== "HEAD"
+  if (write && account && path.startsWith("/admin/")) headers["x-account-id"] = account
+  return Object.keys(headers).length > 0 ? headers : undefined
+}
+
 export async function api<T>(
   path: string,
   init: { method?: string; body?: unknown; signal?: AbortSignal } = {}
@@ -19,7 +30,7 @@ export async function api<T>(
     res = await fetch(`/api/v1${path}`, {
       method: init.method ?? "GET",
       credentials: "same-origin",
-      headers: init.body === undefined ? undefined : { "content-type": "application/json" },
+      headers: requestHeaders(path, init),
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       signal: init.signal,
     })

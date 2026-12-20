@@ -69,6 +69,9 @@ export function nextTab(current: SessionTab, key: string): SessionTab | null {
 }
 
 /** The count on a tab, or null until the counts are known. */
+/** What the tab counts depend on: every filter except the tab and the page. Counts read under another key belong to another list and are not shown. */
+export const countsKey = (p: Pick<SessionListParams, "search" | "branchId" | "courseId" | "from" | "to">) => JSON.stringify([p.search.trim(), p.branchId, p.courseId, p.from, p.to])
+
 export const tabCount = (counts: SessionCounts | undefined, tab: SessionTab) => (counts ? counts[tab] : null)
 
 export const branchFilterOptions = (branches: SessionOptions["branches"] | undefined): FilterOption[] => [

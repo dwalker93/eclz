@@ -152,6 +152,12 @@ export function PaymentDirectory() {
   const currentPage = Math.min(page, totalPages - 1) + 1
   const selected = rows?.find((r) => r.id === selectedId) ?? null
 
+  // The open payment stays open while it is in the rows. When a settled answer no longer has it (a filter, another tab, or the payment moved on), it is
+  // closed here; the sheet's own close handler is not enough, because closing by a prop does not call it.
+  useEffect(() => {
+    if (rows !== null && selectedId !== null && !rows.some((r) => r.id === selectedId)) setSelectedId(null)
+  }, [rows, selectedId])
+
   // A page past the end (a filter narrowed the list, or payments moved on) falls back to the last one.
   useEffect(() => {
     if (query.data && !query.isPlaceholderData && page > clampPage(page, total))
@@ -314,7 +320,7 @@ export function PaymentDirectory() {
                   type="search"
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
-                  placeholder="Search by student, number or reference"
+                  placeholder="Search by student, number, reference or receipt"
                   aria-label="Search payments"
                   maxLength={100}
                   className="pl-8"

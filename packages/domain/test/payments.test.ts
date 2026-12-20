@@ -282,6 +282,116 @@ describe("Cash (E11)", () => {
     eq((await invoiceRow(inv)).status, "paid");
     eq(ev.receipt.status, "issued");
   });
+
+  describe("a retried entry makes one payment (operationId)", () => {
+    const OP1 = "11111111-1111-4111-8111-111111111111";
+    const OP2 = "22222222-2222-4222-8222-222222222222";
+    const count = async (st: string) => Number((await q(`SELECT count(*)::int AS n FROM payment WHERE student_id = $1`, [st]))[0]!.n);
+
+    test("the same id again returns the first payment and receipt, and nothing more is allocated", async () => {
+      const st = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('S-OP1', 'Op One', '2013-02-01')`);
+      const e = await id(`INSERT INTO enrollment (course_id, student_id, fee_structure_id) VALUES ($1, $2, $3)`, [course, st, fee]);
+      const inv = await mkInvoice(st, b1, "2027-08-01", 1000);
+      await mkItem(inv, e, 1000);
+      const input = { studentId: st, branchId: b1, amount: "400.00", recordedBy: staff, invoiceIds: [inv], operationId: OP1 };
+      const first = await svc.recordCashPayment(input);
+      const again = await svc.recordCashPayment(input);
+      eq(again.payment.id, first.payment.id);
+      eq(again.receipt.receiptNo, first.receipt.receiptNo);
+      eq(again.allocations.map((a) => [a.id, a.amount]), first.allocations.map((a) => [a.id, a.amount]));
+      eq(await count(st), 1);
+      eq((await invoiceRow(inv)).amount_paid, "400.00");
+      eq(Number((await q(`SELECT count(*)::int AS n FROM receipt WHERE payment_id = $1`, [first.payment.id]))[0]!.n), 1);
+    });
+
+    test("two requests with the same id at once make one payment", async () => {
+      const st = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('S-OP2', 'Op Two', '2013-02-01')`);
+      const e = await id(`INSERT INTO enrollment (course_id, student_id, fee_structure_id) VALUES ($1, $2, $3)`, [course, st, fee]);
+      const inv = await mkInvoice(st, b1, "2027-08-01", 1000);
+      await mkItem(inv, e, 1000);
+      const input = { studentId: st, branchId: b1, amount: "300.00", recordedBy: staff, invoiceIds: [inv], operationId: OP2 };
+      const settled = await Promise.allSettled([svc.recordCashPayment(input), svc.recordCashPayment(input)]);
+      const ok = settled.filter((r) => r.status === "fulfilled");
+      eq(await count(st), 1);
+      eq((await invoiceRow(inv)).amount_paid, "300.00");
+      // Whatever the second one did, it never made a second payment; when it answered, it answered with the first receipt.
+      if (ok.length === 2) eq((ok[0] as PromiseFulfilledResult<{ receipt: { receiptNo: string } }>).value.receipt.receiptNo, (ok[1] as PromiseFulfilledResult<{ receipt: { receiptNo: string } }>).value.receipt.receiptNo);
+    });
+
+    test("a new id is a new collection, and an entry with no id is never matched", async () => {
+      const st = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('S-OP3', 'Op Three', '2013-02-01')`);
+      const e = await id(`INSERT INTO enrollment (course_id, student_id, fee_structure_id) VALUES ($1, $2, $3)`, [course, st, fee]);
+      const inv = await mkInvoice(st, b1, "2027-08-01", 1000);
+      await mkItem(inv, e, 1000);
+      const base = { studentId: st, branchId: b1, amount: "100.00", recordedBy: staff, invoiceIds: [inv] };
+      await svc.recordCashPayment({ ...base, operationId: "33333333-3333-4333-8333-333333333333" });
+      await svc.recordCashPayment({ ...base, operationId: "44444444-4444-4444-8444-444444444444" });
+      await svc.recordCashPayment(base);
+      await svc.recordCashPayment(base);
+      eq(await count(st), 4);
+      eq((await invoiceRow(inv)).amount_paid, "400.00");
+    });
+
+    test("the id is the staff member's own: someone else using it makes their own payment", async () => {
+      const st = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('S-OP4', 'Op Four', '2013-02-01')`);
+      const e = await id(`INSERT INTO enrollment (course_id, student_id, fee_structure_id) VALUES ($1, $2, $3)`, [course, st, fee]);
+      const inv = await mkInvoice(st, b1, "2027-08-01", 1000);
+      await mkItem(inv, e, 1000);
+      const other = await id(`INSERT INTO "user" (email) VALUES ('other-cashier@example.com')`);
+      const op = "55555555-5555-4555-8555-555555555555";
+      const a = await svc.recordCashPayment({ studentId: st, branchId: b1, amount: "100.00", recordedBy: staff, invoiceIds: [inv], operationId: op });
+      const b = await svc.recordCashPayment({ studentId: st, branchId: b1, amount: "100.00", recordedBy: other, invoiceIds: [inv], operationId: op });
+      eq(a.payment.id === b.payment.id, false);
+      eq(await count(st), 2);
+    });
+
+    test("a retry is answered from what was recorded, not by doing the work again (it still works when cash has since been switched off)", async () => {
+      const st = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('S-OP6', 'Op Six', '2013-02-01')`);
+      const e = await id(`INSERT INTO enrollment (course_id, student_id, fee_structure_id) VALUES ($1, $2, $3)`, [course, st, fee]);
+      const inv = await mkInvoice(st, b1, "2027-08-01", 1000);
+      await mkItem(inv, e, 1000);
+      const input = { studentId: st, branchId: b1, amount: "100.00", recordedBy: staff, invoiceIds: [inv], operationId: "99999999-9999-4999-8999-999999999999" };
+      const first = await svc.recordCashPayment(input);
+      await q(`UPDATE payment_method SET is_active = false WHERE type = 'cash'`);
+      try {
+        eq((await svc.recordCashPayment(input)).receipt.receiptNo, first.receipt.receiptNo);
+        await fails("payment_method_invalid", () => svc.recordCashPayment({ ...input, operationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }));
+      } finally {
+        await q(`UPDATE payment_method SET is_active = true WHERE type = 'cash'`);
+      }
+    });
+
+    test("the database itself allows one payment per staff member and id, and any number without one", async () => {
+      const st = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('S-OP7', 'Op Seven', '2013-02-01')`);
+      const method = String((await q(`SELECT id FROM payment_method WHERE type = 'cash'`))[0]!.id);
+      const other = await id(`INSERT INTO "user" (email) VALUES ('second-cashier@example.com')`);
+      const insert = (by: string, op: string | null) =>
+        q(`INSERT INTO payment (student_id, branch_id, payment_method_id, amount, submitted_by, operation_id) VALUES ($1, $2, $3, 10, $4, $5)`, [st, b1, method, by, op]);
+      const op = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+      await insert(staff, op);
+      await insert(other, op);
+      let refused = false;
+      await insert(staff, op).catch(() => (refused = true));
+      eq(refused, true, "the same staff member and id twice");
+      await insert(staff, null);
+      await insert(staff, null);
+    });
+
+    test("an id reused for a different student, branch or amount is refused and changes nothing", async () => {
+      const st = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('S-OP5', 'Op Five', '2013-02-01')`);
+      const e = await id(`INSERT INTO enrollment (course_id, student_id, fee_structure_id) VALUES ($1, $2, $3)`, [course, st, fee]);
+      const inv = await mkInvoice(st, b1, "2027-08-01", 1000);
+      await mkItem(inv, e, 1000);
+      const op = "66666666-6666-4666-8666-666666666666";
+      const base = { studentId: st, branchId: b1, amount: "100.00", recordedBy: staff, invoiceIds: [inv], operationId: op };
+      await svc.recordCashPayment(base);
+      await fails("operation_conflict", () => svc.recordCashPayment({ ...base, amount: "150.00" }));
+      await fails("operation_conflict", () => svc.recordCashPayment({ ...base, studentId: st2 }));
+      await fails("operation_conflict", () => svc.recordCashPayment({ ...base, branchId: b2 }));
+      eq(await count(st), 1);
+      eq((await invoiceRow(inv)).amount_paid, "100.00");
+    });
+  });
 });
 
 describe("Linked positive adjustments count once (D23)", () => {

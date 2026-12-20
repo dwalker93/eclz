@@ -143,3 +143,20 @@ describe("sessionPhase", () => {
     expect(phaseReason("unknown", "2026-12-17")).toContain("Waiting")
   })
 })
+
+import { countsKey } from "./attendance-view"
+
+describe("countsKey", () => {
+  const base = { search: "math", branchId: "b1", courseId: "c1", from: "2026-12-01", to: "2026-12-31" }
+  test("is the same for the same filters, whatever the spacing of the search", () => {
+    expect(countsKey(base)).toBe(countsKey({ ...base, search: " math " }))
+  })
+  test("changes with every filter the counts depend on", () => {
+    for (const change of [{ search: "sci" }, { branchId: "b2" }, { courseId: "c2" }, { from: "2026-11-01" }, { to: "2027-01-01" }]) {
+      expect(countsKey({ ...base, ...change })).not.toBe(countsKey(base))
+    }
+  })
+  test("moving a value to another field is a different key", () => {
+    expect(countsKey({ ...base, branchId: "x", courseId: "" })).not.toBe(countsKey({ ...base, branchId: "", courseId: "x" }))
+  })
+})

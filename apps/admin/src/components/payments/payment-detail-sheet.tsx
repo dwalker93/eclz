@@ -59,6 +59,9 @@ export function PaymentDetailSheet({
   const timeZone = useOrganization().data?.timezone ?? null
   const detail = usePaymentDetail(open && payment ? payment.id : null)
   const d = detail.data
+  // Once the server's own copy of the payment has loaded it is the source of the standing (badge, sections, actions): the register row may be older than an
+  // action just taken. Until then, or if it never loads, the row is shown.
+  const shown: PaymentRow | null = payment && d && d.payment.id === payment.id ? d.payment : payment
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -67,7 +70,7 @@ export function PaymentDetailSheet({
         initialFocus={headerRef}
         className="w-full gap-0 overflow-y-auto p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
       >
-        {payment ? (
+        {shown ? (
           <>
             <SheetHeader
               ref={headerRef}
@@ -76,42 +79,42 @@ export function PaymentDetailSheet({
             >
               <SheetTitle className="flex flex-wrap items-center gap-2 text-lg">
                 <WalletIcon className="size-5" aria-hidden="true" />
-                {formatMoney(payment.amount)}
-                <PaymentStatusBadge status={payment.status} />
+                {formatMoney(shown.amount)}
+                <PaymentStatusBadge status={shown.status} />
               </SheetTitle>
               <SheetDescription>
-                {payment.studentName} · {payment.studentNo} ·{" "}
-                {payment.branchName}
+                {shown.studentName} · {shown.studentNo} ·{" "}
+                {shown.branchName}
               </SheetDescription>
             </SheetHeader>
 
             <div className="flex flex-col gap-6 p-6">
               <Section icon={<UserRoundIcon />} title="Payment">
                 <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
-                  <Item label="Student" value={`${payment.studentName} · ${payment.studentNo}`} />
-                  <Item label="Branch" value={payment.branchName} />
+                  <Item label="Student" value={`${shown.studentName} · ${shown.studentNo}`} />
+                  <Item label="Branch" value={shown.branchName} />
                   <Item
                     label="Method"
-                    value={<PaymentMethodLabel method={payment.methodType} />}
+                    value={<PaymentMethodLabel method={shown.methodType} />}
                   />
-                  <Item label="Bank account" value={bankText(payment)} />
-                  <Item label="Reference" value={payment.referenceNo ?? "—"} />
+                  <Item label="Bank account" value={bankText(shown)} />
+                  <Item label="Reference" value={shown.referenceNo ?? "—"} />
                   <Item
                     label="Paid on"
-                    value={payment.paidOn ? formatDisplayDate(payment.paidOn) : "—"}
+                    value={shown.paidOn ? formatDisplayDate(shown.paidOn) : "—"}
                   />
                   <Item
                     label="Submitted"
-                    value={formatInstant(payment.submittedAt, timeZone)}
+                    value={formatInstant(shown.submittedAt, timeZone)}
                   />
                   <Item
                     label="Submitted by"
-                    value={d ? (d.submittedByName ?? "—") : <Skeleton className="h-4 w-24" />}
+                    value={actorName(detail, d?.submittedByName)}
                   />
                   <Item
                     label="Payment slip"
                     value={
-                      payment.hasSlip
+                      shown.hasSlip
                         ? "Uploaded (viewing slips is not available yet)"
                         : "None"
                     }
@@ -119,40 +122,40 @@ export function PaymentDetailSheet({
                 </dl>
               </Section>
 
-              {payment.status === "verified" || payment.status === "voided" ? (
+              {shown.status === "verified" || shown.status === "voided" ? (
                 <Section icon={<BadgeCheckIcon />} title="Verification">
                   <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
                     <Item
                       label="Verified"
-                      value={formatInstant(payment.verifiedAt, timeZone)}
+                      value={formatInstant(shown.verifiedAt, timeZone)}
                     />
                     <Item
                       label="Verified by"
-                      value={d ? (d.verifiedByName ?? "—") : <Skeleton className="h-4 w-24" />}
+                      value={actorName(detail, d?.verifiedByName)}
                     />
-                    <Item label="Receipt" value={payment.receiptNo ?? "—"} />
+                    <Item label="Receipt" value={shown.receiptNo ?? "—"} />
                   </dl>
                 </Section>
               ) : null}
 
-              {payment.status === "rejected" ? (
+              {shown.status === "rejected" ? (
                 <Section icon={<XIcon />} title="Rejected">
                   <p className="rounded-lg border p-4 text-sm">
-                    {payment.rejectionReason ?? "No reason recorded."}
+                    {shown.rejectionReason ?? "No reason recorded."}
                   </p>
                 </Section>
               ) : null}
 
-              {payment.status === "voided" ? (
+              {shown.status === "voided" ? (
                 <Section icon={<BanIcon />} title="Voided">
                   <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
-                    <Item label="Voided" value={formatInstant(payment.voidedAt, timeZone)} />
+                    <Item label="Voided" value={formatInstant(shown.voidedAt, timeZone)} />
                     <Item
                       label="Voided by"
-                      value={d ? (d.voidedByName ?? "—") : <Skeleton className="h-4 w-24" />}
+                      value={actorName(detail, d?.voidedByName)}
                     />
                     <div className="sm:col-span-2">
-                      <Item label="Reason" value={payment.voidReason ?? "No reason recorded."} />
+                      <Item label="Reason" value={shown.voidReason ?? "No reason recorded."} />
                     </div>
                   </dl>
                 </Section>
@@ -187,7 +190,7 @@ export function PaymentDetailSheet({
                   <div className="flex flex-col gap-3">
                     {d.allocations.length === 0 ? (
                       <p className="rounded-lg border p-4 text-sm text-muted-foreground">
-                        {payment.status === "pending_verification"
+                        {shown.status === "pending_verification"
                           ? "Nothing is allocated until the payment is verified."
                           : "No allocations."}
                       </p>
@@ -233,21 +236,21 @@ export function PaymentDetailSheet({
                 )}
               </Section>
 
-              {payment.status === "pending_verification" ? (
+              {shown.status === "pending_verification" ? (
                 <div className="flex flex-wrap justify-end gap-2 border-t pt-4">
-                  <Button variant="outline" onClick={() => onReject(payment)}>
+                  <Button variant="outline" onClick={() => onReject(shown)}>
                     <XIcon data-icon="inline-start" />
                     Reject
                   </Button>
-                  <Button onClick={() => onVerify(payment)}>
+                  <Button onClick={() => onVerify(shown)}>
                     <BadgeCheckIcon data-icon="inline-start" />
                     Verify
                   </Button>
                 </div>
               ) : null}
-              {payment.status === "verified" ? (
+              {shown.status === "verified" ? (
                 <div className="flex flex-wrap justify-end gap-2 border-t pt-4">
-                  <Button variant="destructive" onClick={() => onVoid(payment)}>
+                  <Button variant="destructive" onClick={() => onVoid(shown)}>
                     <BanIcon data-icon="inline-start" />
                     Void payment
                   </Button>
@@ -288,4 +291,11 @@ function Item({ label, value }: { label: string; value: ReactNode }) {
       <dd className="text-sm">{value}</dd>
     </div>
   )
+}
+
+/** A name the detail request supplies: a skeleton only while it is pending, a plain "Unavailable" once it has failed (the retry control sits in the section below). */
+function actorName(detail: { isError: boolean; data: unknown }, name: string | null | undefined): ReactNode {
+  if (detail.data !== undefined) return name ?? "—"
+  if (detail.isError) return <span className="text-muted-foreground">Unavailable</span>
+  return <Skeleton className="h-4 w-24" />
 }

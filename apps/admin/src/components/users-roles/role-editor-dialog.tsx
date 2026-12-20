@@ -1,373 +1,183 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useMemo, useState } from "react"
+import type { FormEvent } from "react"
 
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { Checkbox } from "@workspace/ui/components/checkbox"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@workspace/ui/components/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@workspace/ui/components/dialog"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
-import { Separator } from "@workspace/ui/components/separator"
-import { Switch } from "@workspace/ui/components/switch"
-import { InfoIcon, LockIcon, ShieldCheckIcon } from "lucide-react"
+import { Textarea } from "@workspace/ui/components/textarea"
+import { ShieldIcon } from "lucide-react"
 
-import {
-  PERMISSION_GROUPS,
-  SYSTEM_ROLE_NOTE,
-  type RoleRecord,
-} from "@/lib/users-roles-data"
+import { Field, ServerError } from "@/components/fee-structures/fee-structure-form-dialog"
+import type { PermissionRow, RoleRow } from "@/hooks/users-roles/types"
+import { useCreateRole, useUpdateRole } from "@/hooks/users-roles/use-users-roles-mutations"
+import { DESCRIPTION_MAX, roleChanged, validateNewRole, validateRoleChange } from "@/hooks/users-roles/users-roles-form"
+import type { RoleErrors } from "@/hooks/users-roles/users-roles-form"
+import { groupPermissions } from "@/hooks/users-roles/users-roles-view"
+import { ApiError } from "@/lib/api-client"
 
-export type RoleDraft = {
-  name: string
-  description: string
-  isSystem: boolean
-  permissionCodes: string[]
-}
-
-type RoleEditorDialogProps = {
-  open: boolean
-  role: RoleRecord | null
-  isCreating: boolean
-  isEditor: boolean
-  /** Names of users currently assigned, for the impact summary. */
-  assignedUserNames: string[]
-  existingNames: string[]
-  onOpenChange: (open: boolean) => void
-  onSave: (draft: RoleDraft, roleId: string | null) => void
-}
-
-type FormErrors = {
-  name?: string
-}
-
+/**
+ * Adding a custom role, or changing the description and permissions of one (`role` given). The name is fixed once the role exists, because roles are
+ * found by name when they are given out. Built-in roles are never edited here. Changes take effect at once for everyone who holds the role.
+ */
 export function RoleEditorDialog({
-  open,
   role,
-  isCreating,
-  isEditor,
-  assignedUserNames,
-  existingNames,
+  mode,
+  roles,
+  permissions,
+  open,
   onOpenChange,
-  onSave,
-}: RoleEditorDialogProps) {
-  const nameRef = useRef<HTMLInputElement>(null)
-  const [name, setName] = useState("")
-  const [description, setDescription] = useState("")
-  const [isSystem, setIsSystem] = useState(false)
-  const [selected, setSelected] = useState<string[]>([])
-  const [errors, setErrors] = useState<FormErrors>({})
-
-  useEffect(() => {
-    if (!open) return
-    setName(role?.name ?? "")
-    setDescription(role?.description ?? "")
-    setIsSystem(role?.isSystem ?? false)
-    setSelected(role?.permissionCodes ?? [])
-    setErrors({})
-  }, [open, role])
-
-  const selectedSet = useMemo(() => new Set(selected), [selected])
-
-  function togglePermission(code: string, checked: boolean) {
-    setSelected((previous) => {
-      if (checked) {
-        return previous.includes(code) ? previous : [...previous, code]
-      }
-      return previous.filter((item) => item !== code)
-    })
-  }
-
-  function toggleGroup(codes: string[], checked: boolean) {
-    setSelected((previous) => {
-      const next = new Set(previous)
-      for (const code of codes) {
-        if (checked) next.add(code)
-        else next.delete(code)
-      }
-      return [...next]
-    })
-  }
-
-  function handleSubmit() {
-    const nextErrors: FormErrors = {}
-    const trimmedName = name.trim()
-    const otherNames = existingNames.filter(
-      (existing) => existing !== (role?.name ?? "").toLowerCase()
-    )
-
-    if (!trimmedName) {
-      nextErrors.name = "Enter a role name."
-    } else if (otherNames.includes(trimmedName.toLowerCase())) {
-      nextErrors.name = "A role with this name already exists."
-    }
-
-    if (Object.keys(nextErrors).length > 0) {
-      setErrors(nextErrors)
-      return
-    }
-
-    setErrors({})
-    onSave(
-      {
-        name: trimmedName,
-        description: description.trim(),
-        isSystem: role?.isSystem ?? isSystem,
-        permissionCodes: selected,
-      },
-      role?.id ?? null
-    )
-  }
-
-  const lockedName = !isCreating && isSystem
-
+  onDone,
+}: {
+  mode: "create" | "edit"
+  role: RoleRow | null
+  roles: RoleRow[]
+  permissions: PermissionRow[]
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onDone: (message: string) => void
+}) {
+  const [saving, setSaving] = useState(false)
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        initialFocus={nameRef}
-        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
-      >
+    <Dialog
+      open={open && (mode === "create" || role !== null)}
+      onOpenChange={(next) => {
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent showCloseButton={!saving} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <ShieldCheckIcon className="size-4" aria-hidden="true" />
-            {isCreating ? "New role" : "Edit role"}
+            <ShieldIcon className="size-4" aria-hidden="true" />
+            {mode === "create" ? "Add role" : "Edit role"}
           </DialogTitle>
-          <DialogDescription>
-            A role groups permissions by code. Assign roles to users from the
-            Assignments tab. This is a UI preview — nothing is saved.
-          </DialogDescription>
+          <DialogDescription>{mode === "create" ? "A custom role is a named set of permissions you can give to staff." : role?.name}</DialogDescription>
         </DialogHeader>
-
-        <div className="flex flex-col gap-4">
-          {!isCreating && isSystem ? (
-            <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-              <LockIcon
-                className="mt-0.5 size-3.5 shrink-0"
-                aria-hidden="true"
-              />
-              <span>{SYSTEM_ROLE_NOTE}</span>
-            </div>
-          ) : null}
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="role-name">
-              Role name
-              <span className="ml-0.5 text-destructive" aria-hidden="true">
-                *
-              </span>
-            </Label>
-            <Input
-              id="role-name"
-              ref={nameRef}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="e.g. Lab Assistant"
-              disabled={lockedName}
-              aria-invalid={errors.name ? true : undefined}
-            />
-            {errors.name ? (
-              <p className="text-xs text-destructive">{errors.name}</p>
-            ) : lockedName ? (
-              <p className="text-xs text-muted-foreground">
-                Built-in role names cannot be changed.
-              </p>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                Name is unique across all roles.
-              </p>
-            )}
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="role-description">Description</Label>
-            <Input
-              id="role-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="What can this role do?"
-            />
-          </div>
-
-          {isCreating ? (
-            <div className="flex flex-col gap-3 rounded-lg border p-3">
-              <label className="flex items-center justify-between gap-3">
-                <span className="flex flex-col gap-0.5">
-                  <span className="text-sm font-medium">
-                    Mark as built-in (system) role
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    System roles cannot be deleted later.
-                  </span>
-                </span>
-                <Switch
-                  checked={isSystem}
-                  onCheckedChange={setIsSystem}
-                  aria-label="Mark as a built-in role"
-                />
-              </label>
-            </div>
-          ) : null}
-
-          <Separator />
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-col gap-0.5">
-              <h3 className="flex items-center gap-2 text-sm font-semibold">
-                Permissions
-                <Badge variant="outline" className="rounded-full">
-                  {selected.length} selected
-                </Badge>
-              </h3>
-              <span className="text-xs text-muted-foreground">
-                {isEditor
-                  ? "Tick the permissions this role grants."
-                  : "Read-only preview — permissions cannot be edited here."}
-              </span>
-            </div>
-            {isEditor ? (
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() =>
-                    setSelected(
-                      PERMISSION_GROUPS.flatMap((group) =>
-                        group.permissions.map((permission) => permission.code)
-                      )
-                    )
-                  }
-                >
-                  Select all
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setSelected([])}
-                >
-                  Clear
-                </Button>
-              </div>
-            ) : null}
-          </div>
-
-          <div className="flex flex-col gap-4">
-            {PERMISSION_GROUPS.map((group) => {
-              const codes = group.permissions.map(
-                (permission) => permission.code
-              )
-              const selectedInGroup = codes.filter((code) =>
-                selectedSet.has(code)
-              ).length
-              const allSelected = selectedInGroup === codes.length
-
-              return (
-                <div key={group.id} className="flex flex-col gap-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-col gap-0.5">
-                      <span className="text-sm font-semibold">
-                        {group.label}
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        {group.description}
-                      </span>
-                    </div>
-                    {isEditor ? (
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-muted-foreground tabular-nums">
-                          {selectedInGroup}/{codes.length}
-                        </span>
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => toggleGroup(codes, !allSelected)}
-                        >
-                          {allSelected ? "Clear group" : "Select group"}
-                        </Button>
-                      </div>
-                    ) : (
-                      <span className="text-xs text-muted-foreground tabular-nums">
-                        {selectedInGroup}/{codes.length}
-                      </span>
-                    )}
-                  </div>
-
-                  <ul className="divide-y overflow-hidden rounded-lg border">
-                    {group.permissions.map((permission) => {
-                      const checked = selectedSet.has(permission.code)
-
-                      return (
-                        <li key={permission.code}>
-                          <label className="flex items-start gap-3 px-3 py-2.5">
-                            <Checkbox
-                              checked={checked}
-                              disabled={!isEditor}
-                              onCheckedChange={(value) =>
-                                togglePermission(permission.code, value)
-                              }
-                              aria-label={permission.code}
-                              className="mt-0.5"
-                            />
-                            <span className="flex min-w-0 flex-col gap-0.5">
-                              <code className="text-xs font-medium">
-                                {permission.code}
-                              </code>
-                              <span className="text-xs text-muted-foreground">
-                                {permission.description}
-                              </span>
-                            </span>
-                          </label>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                </div>
-              )
-            })}
-          </div>
-
-          {assignedUserNames.length > 0 ? (
-            <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-              <InfoIcon
-                className="mt-0.5 size-3.5 shrink-0"
-                aria-hidden="true"
-              />
-              <span>
-                Changing permissions affects {assignedUserNames.length}{" "}
-                {assignedUserNames.length === 1 ? "user" : "users"}:{" "}
-                {assignedUserNames.slice(0, 3).join(", ")}
-                {assignedUserNames.length > 3
-                  ? ` and ${assignedUserNames.length - 3} more`
-                  : ""}
-                .
-              </span>
-            </div>
-          ) : (
-            <div className="flex items-start gap-2 rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-              <InfoIcon
-                className="mt-0.5 size-3.5 shrink-0"
-                aria-hidden="true"
-              />
-              <span>No user is assigned to this role yet.</span>
-            </div>
-          )}
-        </div>
-
-        <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button onClick={handleSubmit}>
-            {isCreating ? "Create role (demo)" : "Save role (demo)"}
-          </Button>
-        </DialogFooter>
+        {open ? (
+          <RoleForm
+            key={role?.id ?? "new"}
+            mode={mode}
+            role={role}
+            taken={roles.map((r) => r.name)}
+            permissions={permissions}
+            onSaving={setSaving}
+            onCancel={() => onOpenChange(false)}
+            onDone={(message) => {
+              onOpenChange(false)
+              onDone(message)
+            }}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
+  )
+}
+
+function RoleForm({
+  mode,
+  role,
+  taken,
+  permissions,
+  onSaving,
+  onCancel,
+  onDone,
+}: {
+  mode: "create" | "edit"
+  role: RoleRow | null
+  taken: string[]
+  permissions: PermissionRow[]
+  onSaving: (saving: boolean) => void
+  onCancel: () => void
+  onDone: (message: string) => void
+}) {
+  const create = useCreateRole()
+  const update = useUpdateRole()
+  const [name, setName] = useState(role?.name ?? "")
+  const [description, setDescription] = useState(role?.description ?? "")
+  const [codes, setCodes] = useState<string[]>(role?.permissionCodes ?? [])
+  const [errors, setErrors] = useState<RoleErrors>({})
+  const [serverError, setServerError] = useState<string | null>(null)
+  const saving = create.isPending || update.isPending
+  const groups = useMemo(() => groupPermissions(permissions), [permissions])
+  const unchanged = mode === "edit" && role !== null && !roleChanged(role, { description, codes })
+
+  function toggle(code: string, on: boolean) {
+    setCodes((all) => (on ? [...new Set([...all, code])] : all.filter((c) => c !== code)))
+    setErrors({})
+    setServerError(null)
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (saving) return
+    setServerError(null)
+    const fail = (e: unknown) => setServerError(e instanceof ApiError ? e.message : "Could not save the role.")
+    if (mode === "create") {
+      const checked = validateNewRole({ name, description, codes }, taken)
+      if (checked.errors) return setErrors(checked.errors)
+      setErrors({})
+      onSaving(true)
+      create.mutate(checked.body, { onSuccess: () => onDone(`The role ${checked.body.name} was added.`), onError: fail, onSettled: () => onSaving(false) })
+      return
+    }
+    const checked = validateRoleChange({ description, codes })
+    if (checked.errors) return setErrors(checked.errors)
+    if (!role) return
+    setErrors({})
+    onSaving(true)
+    update.mutate({ id: role.id, input: checked.body }, { onSuccess: () => onDone(`The role ${role.name} was saved.`), onError: fail, onSettled: () => onSaving(false) })
+  }
+
+  return (
+    <form onSubmit={submit} noValidate className="flex flex-col gap-4">
+      {mode === "create" ? (
+        <Field id="role-name" label="Name" required error={errors.name} hint="Lower-case letters, digits and underscores, e.g. fee_clerk. It cannot be changed later.">
+          <Input id="role-name" value={name} onChange={(e) => { setName(e.target.value); setErrors({}) }} maxLength={50} disabled={saving} aria-invalid={Boolean(errors.name)} autoComplete="off" />
+        </Field>
+      ) : null}
+      <Field id="role-description" label="Description" optional error={errors.description} hint={`${description.trim().length} of ${DESCRIPTION_MAX} characters`}>
+        <Textarea id="role-description" value={description} onChange={(e) => { setDescription(e.target.value); setErrors({}) }} rows={2} disabled={saving} aria-invalid={Boolean(errors.description)} />
+      </Field>
+      <fieldset className="flex flex-col gap-3" aria-describedby={errors.codes ? "role-codes-error" : undefined}>
+        <legend className="text-sm font-medium">
+          Permissions <span className="font-normal text-muted-foreground">({codes.length} chosen)</span>
+        </legend>
+        {groups.length === 0 ? <p className="text-sm text-muted-foreground">No permissions are defined yet.</p> : null}
+        <div className="grid max-h-80 grid-cols-1 gap-4 overflow-y-auto rounded-lg border p-3 sm:grid-cols-2">
+          {groups.map((g) => (
+            <div key={g.area} className="flex flex-col gap-1.5">
+              <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{g.label}</p>
+              {g.permissions.map((p) => (
+                <Label key={p.code} className="items-start gap-2 font-normal">
+                  <Checkbox checked={codes.includes(p.code)} onCheckedChange={(v) => toggle(p.code, v === true)} disabled={saving} className="mt-0.5" />
+                  <span className="flex min-w-0 flex-col">
+                    <span className="font-mono text-xs">{p.code}</span>
+                    {p.description ? <span className="text-xs text-muted-foreground">{p.description}</span> : null}
+                  </span>
+                </Label>
+              ))}
+            </div>
+          ))}
+        </div>
+        {errors.codes ? (
+          <p id="role-codes-error" role="alert" className="text-sm text-destructive">
+            {errors.codes}
+          </p>
+        ) : null}
+      </fieldset>
+      <ServerError message={serverError} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={saving || unchanged}>
+          {saving ? "Saving…" : mode === "create" ? "Add role" : "Save role"}
+        </Button>
+      </DialogFooter>
+    </form>
   )
 }

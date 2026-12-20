@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -33,13 +33,15 @@ import {
   REFERENCE_MAX,
   allocationCheck,
   buildCashBody,
+  cashOperation,
   draftFromSplit,
   fromCents,
+  isFinalRefusal,
   toCents,
   validateCash,
   validateReason,
 } from "@/hooks/payments/payment-form"
-import type { AllocationCheck, CashDraft } from "@/hooks/payments/payment-form"
+import type { AllocationCheck, CashDraft, CashOperation } from "@/hooks/payments/payment-form"
 import { formatMoney, itemText } from "@/hooks/payments/payment-view"
 import type {
   OpenInvoice,
@@ -196,7 +198,11 @@ export function VerifyPaymentDialog({
   onOpenChange: (open: boolean) => void
   onDone: DoneHandler
 }) {
-  const [saving, setSaving] = useState(false)
+  // The mutation belongs to the dialog, not to the form: once the verify is committed the open items are read again, and the payment is no longer
+  // pending, which replaces the form with a refusal. The form's own callbacks would then never run; the dialog's still do, so the receipt is always shown
+  // and the lock always released.
+  const verify = useVerifyPayment()
+  const saving = verify.isPending
   return (
     <Dialog
       open={open && payment !== null}
@@ -224,7 +230,7 @@ export function VerifyPaymentDialog({
           <VerifyBody
             key={payment.id}
             payment={payment}
-            onSaving={setSaving}
+            verify={verify}
             onCancel={() => onOpenChange(false)}
             onDone={(message) => {
               onOpenChange(false)
@@ -237,14 +243,16 @@ export function VerifyPaymentDialog({
   )
 }
 
+type VerifyMutation = ReturnType<typeof useVerifyPayment>
+
 function VerifyBody({
   payment,
-  onSaving,
+  verify,
   onCancel,
   onDone,
 }: {
   payment: PaymentRow
-  onSaving: (saving: boolean) => void
+  verify: VerifyMutation
   onCancel: () => void
   onDone: DoneHandler
 }) {
@@ -259,8 +267,8 @@ function VerifyBody({
           <span>
             {errorText(query.error, "Could not load what this payment can be allocated to.")}
           </span>
-          {/* A refusal about the payment itself (someone else acted first) will not change by asking again. */}
-          {query.error instanceof ApiError && query.error.status < 500 ? null : (
+          {/* A refusal about the payment itself (someone else acted first) will not change by asking again; a lost connection or a server error may. */}
+          {query.error instanceof ApiError && isFinalRefusal(query.error.status) ? null : (
             <Button
               type="button"
               variant="outline"
@@ -290,7 +298,7 @@ function VerifyBody({
     <VerifyForm
       payment={payment}
       data={query.data}
-      onSaving={onSaving}
+      verify={verify}
       onCancel={onCancel}
       onDone={onDone}
     />
@@ -300,17 +308,16 @@ function VerifyBody({
 function VerifyForm({
   payment,
   data,
-  onSaving,
+  verify,
   onCancel,
   onDone,
 }: {
   payment: PaymentRow
   data: { invoices: OpenInvoice[]; items: OpenItem[]; defaultSplit: Parameters<typeof draftFromSplit>[1] }
-  onSaving: (saving: boolean) => void
+  verify: VerifyMutation
   onCancel: () => void
   onDone: DoneHandler
 }) {
-  const verify = useVerifyPayment()
   const [draft, setDraft] = useState(() =>
     draftFromSplit(data.items, data.defaultSplit)
   )
@@ -327,7 +334,6 @@ function VerifyForm({
     event.preventDefault()
     if (saving || !check.canSubmit) return
     setServerError(null)
-    onSaving(true)
     verify.mutate(
       { id: payment.id, allocations: check.lines },
       {
@@ -335,7 +341,6 @@ function VerifyForm({
           onDone(`Payment verified. Receipt ${result.receiptNo} issued.`),
         onError: (e) =>
           setServerError(errorText(e, "Could not verify the payment.")),
-        onSettled: () => onSaving(false),
       }
     )
   }
@@ -483,6 +488,8 @@ function ReasonForm({
   const [reasonError, setReasonError] = useState<string | undefined>()
   const [serverError, setServerError] = useState<string | null>(null)
   const saving = reject.isPending || voidPayment.isPending
+  // A void says what it reverses, so it is not offered until that has been read (a failed re-read after a good one does not count). A rejection reverses nothing.
+  const previewReady = !isVoid || (detail.data !== undefined && !detail.isError)
 
   const active = detail.data?.allocations.filter((a) => a.reversedAt === null) ?? []
   const activeTotal = active.reduce((s, a) => s + (toCents(a.amount) ?? 0), 0)
@@ -490,7 +497,7 @@ function ReasonForm({
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (saving) return
+    if (saving || !previewReady) return
     const checked = validateReason(reason)
     if (checked.error !== null) {
       setReasonError(checked.error)
@@ -578,7 +585,7 @@ function ReasonForm({
         <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>
           Cancel
         </Button>
-        <Button type="submit" variant="destructive" disabled={saving}>
+        <Button type="submit" variant="destructive" disabled={saving || !previewReady}>
           {saving ? (isVoid ? "Voiding…" : "Rejecting…") : isVoid ? "Void payment" : "Reject payment"}
         </Button>
       </DialogFooter>
@@ -652,6 +659,8 @@ function CashForm({
 }) {
   const record = useRecordCash()
   const dayBlocked = useDaySubmitBlocked()
+  // One id for one collection: pressing again after a lost answer sends the same id, so the server answers with the first receipt instead of recording twice.
+  const operation = useRef<CashOperation | null>(null)
   const [form, setForm] = useState<CashDraft>({
     studentId: "",
     branchId: "",
@@ -676,7 +685,7 @@ function CashForm({
   const amountText = cents !== null && cents > 0 ? fromCents(cents) : ""
   const askedAmount = useDebounced(amountText, 300)
   const open = useCashOpenItems(form.studentId, form.branchId, askedAmount)
-  const loaded = open.data && !open.isPlaceholderData ? open.data : null
+  const loaded = open.data && !open.isPlaceholderData && !open.isError ? open.data : null
   const draft = loaded
     ? (manual ?? draftFromSplit(loaded.items, loaded.defaultSplit))
     : {}
@@ -716,7 +725,9 @@ function CashForm({
     if (!loaded || !settled || !check.canSubmit) return
     setServerError(null)
     onSaving(true)
-    record.mutate(buildCashBody(form, check.lines), {
+    const body = buildCashBody(form, check.lines)
+    operation.current = cashOperation(operation.current, body, () => crypto.randomUUID())
+    record.mutate({ ...body, operationId: operation.current.id }, {
       onSuccess: (r) => onDone(`Cash recorded and verified. Receipt ${r.receiptNo} issued.`),
       onError: (e) => setServerError(errorText(e, "Could not record the cash payment.")),
       onSettled: () => onSaving(false),

@@ -25,6 +25,7 @@ import {
   TOPIC_MAX,
   createBody,
   createProblems,
+  normalizeMeeting,
   creatableCourses,
   effectiveMode,
   emptyCreateForm,
@@ -241,7 +242,7 @@ function SessionForm({
           value={form.deliveryMode}
           options={modeOptions}
           disabled={!course}
-          onChange={(v) => set("deliveryMode", v)}
+          onChange={(v) => setForm((f) => normalizeMeeting({ ...f, deliveryMode: v }, course))}
         />
       </Field>
 

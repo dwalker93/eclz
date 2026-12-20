@@ -52,6 +52,7 @@ import {
   pageCount,
   sessionTabs,
   shownRange,
+  countsKey,
   tabCount,
   tabLabel,
   tabLabels,
@@ -116,7 +117,14 @@ export function AttendanceDirectory() {
   const settled = query.data !== undefined && !query.isPlaceholderData
   const rows = settled ? query.data!.sessions : null
   const total = settled ? query.data!.total : 0
-  const counts = query.data?.counts
+  // The tab counts belong to the filters that are applied, not to the tab or the page. While another branch, course, search or day range is loading, the
+  // old counts are not shown under the new filters (as the rows are not); a new tab or page of the same filters keeps them.
+  const currentCountsKey = countsKey({ search, branchId, courseId, from: rangeError ? "" : from, to: rangeError ? "" : to })
+  const [shownCounts, setShownCounts] = useState<{ key: string; counts: NonNullable<typeof query.data>["counts"] } | null>(null)
+  useEffect(() => {
+    if (settled && query.data) setShownCounts({ key: currentCountsKey, counts: query.data.counts })
+  }, [settled, query.data, currentCountsKey])
+  const counts = shownCounts && shownCounts.key === currentCountsKey ? shownCounts.counts : undefined
   const totalPages = pageCount(total)
   const currentPage = Math.min(page, totalPages - 1) + 1
 

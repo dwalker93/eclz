@@ -24,6 +24,8 @@ export type InvoiceStatusName = (typeof INVOICE_STATUSES)[number];
 type Scope = "all" | string[];
 
 const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
+/** One read-only snapshot for a response made of several queries, so its counts, rows and detail parts describe the same moment. */
+const SNAPSHOT = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 const hasNoBranch = (scope: Scope) => scope !== "all" && scope.length === 0;
 const zeroCounts = () => Object.fromEntries(INVOICE_STATUSES.map((s) => [s, 0])) as Record<InvoiceStatusName, number>;
 
@@ -90,91 +92,95 @@ export function createInvoiceAdminService(db: Db, opts: { now?: () => Date } = {
       const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
       const offset = Math.max(input.offset ?? 0, 0);
 
-      const countRows = await db
-        .select({ status: invoice.status, n: sqlCount })
-        .from(invoice)
-        .innerJoin(student, eq(student.id, invoice.studentId))
-        .where(and(...base))
-        .groupBy(invoice.status);
-      const counts = zeroCounts();
-      for (const r of countRows) counts[r.status as InvoiceStatusName] = r.n;
-      const total = input.status ? counts[input.status] : Object.values(counts).reduce((a, b) => a + b, 0);
+      return db.transaction(async (tx) => {
+        const countRows = await tx
+          .select({ status: invoice.status, n: sqlCount })
+          .from(invoice)
+          .innerJoin(student, eq(student.id, invoice.studentId))
+          .where(and(...base))
+          .groupBy(invoice.status);
+        const counts = zeroCounts();
+        for (const r of countRows) counts[r.status as InvoiceStatusName] = r.n;
+        const total = input.status ? counts[input.status] : Object.values(counts).reduce((a, b) => a + b, 0);
 
-      const rows = await db
-        .select(view())
-        .from(invoice)
-        .innerJoin(student, eq(student.id, invoice.studentId))
-        .innerJoin(branch, eq(branch.id, invoice.branchId))
-        .where(and(...base, input.status ? eq(invoice.status, input.status) : undefined))
-        .orderBy(desc(invoice.issuedOn), desc(invoice.createdAt), desc(invoice.id))
-        .limit(limit)
-        .offset(offset);
-      return { invoices: rows.map((r) => ({ ...r, balance: balanceOf(r.status, r.total, r.amountPaid) })), total, counts };
+        const rows = await tx
+          .select(view())
+          .from(invoice)
+          .innerJoin(student, eq(student.id, invoice.studentId))
+          .innerJoin(branch, eq(branch.id, invoice.branchId))
+          .where(and(...base, input.status ? eq(invoice.status, input.status) : undefined))
+          .orderBy(desc(invoice.issuedOn), desc(invoice.createdAt), desc(invoice.id))
+          .limit(limit)
+          .offset(offset);
+        return { invoices: rows.map((r) => ({ ...r, balance: balanceOf(r.status, r.total, r.amountPaid) })), total, counts };
+      }, SNAPSHOT);
     },
 
     /** One invoice with its student, items, installments and the payments that settled it. The caller has already checked `invoices.read` in its branch. */
     async detail(invoiceId: string) {
-      const [row] = await db
-        .select(view())
-        .from(invoice)
-        .innerJoin(student, eq(student.id, invoice.studentId))
-        .innerJoin(branch, eq(branch.id, invoice.branchId))
-        .where(eq(invoice.id, invoiceId));
-      if (!row) throw new ServiceError("not_found", "Invoice not found.");
+      return db.transaction(async (tx) => {
+        const [row] = await tx
+          .select(view())
+          .from(invoice)
+          .innerJoin(student, eq(student.id, invoice.studentId))
+          .innerJoin(branch, eq(branch.id, invoice.branchId))
+          .where(eq(invoice.id, invoiceId));
+        if (!row) throw new ServiceError("not_found", "Invoice not found.");
 
-      const items = await db
-        .select({ ...getTableColumns(invoiceItem), courseName: course.name })
-        .from(invoiceItem)
-        .leftJoin(enrollment, eq(enrollment.id, invoiceItem.enrollmentId))
-        .leftJoin(course, eq(course.id, enrollment.courseId))
-        .where(eq(invoiceItem.invoiceId, invoiceId))
-        .orderBy(asc(invoiceItem.createdAt), asc(invoiceItem.id));
+        const items = await tx
+          .select({ ...getTableColumns(invoiceItem), courseName: course.name })
+          .from(invoiceItem)
+          .leftJoin(enrollment, eq(enrollment.id, invoiceItem.enrollmentId))
+          .leftJoin(course, eq(course.id, enrollment.courseId))
+          .where(eq(invoiceItem.invoiceId, invoiceId))
+          .orderBy(asc(invoiceItem.createdAt), asc(invoiceItem.id));
 
-      const installments = await db
-        .select({ seq: invoiceInstallment.seq, dueDate: invoiceInstallment.dueDate, amount: invoiceInstallment.amount, amountPaid: invoiceInstallment.amountPaid, status: invoiceInstallment.status })
-        .from(invoiceInstallment)
-        .where(eq(invoiceInstallment.invoiceId, invoiceId))
-        .orderBy(asc(invoiceInstallment.seq));
+        const installments = await tx
+          .select({ seq: invoiceInstallment.seq, dueDate: invoiceInstallment.dueDate, amount: invoiceInstallment.amount, amountPaid: invoiceInstallment.amountPaid, status: invoiceInstallment.status })
+          .from(invoiceInstallment)
+          .where(eq(invoiceInstallment.invoiceId, invoiceId))
+          .orderBy(asc(invoiceInstallment.seq));
 
-      // Every payment that was ever allocated to this invoice: what still counts, and what was reversed when the payment was voided.
-      const allocs = await db
-        .select({
-          paymentId: paymentAllocation.paymentId,
-          amount: paymentAllocation.amount,
-          reversed: sql<boolean>`${paymentAllocation.reversedAt} IS NOT NULL`,
-        })
-        .from(paymentAllocation)
-        .where(eq(paymentAllocation.invoiceId, invoiceId));
-      const paymentIds = [...new Set(allocs.map((a) => a.paymentId))];
-      const payRows = paymentIds.length === 0 ? [] : await db
-        .select({
-          id: payment.id,
-          referenceNo: payment.referenceNo,
-          amount: payment.amount,
-          status: payment.status,
-          methodName: paymentMethod.label,
-          methodType: paymentMethod.type,
-          submittedAt: payment.submittedAt,
-          verifiedAt: payment.verifiedAt,
-        })
-        .from(payment)
-        .innerJoin(paymentMethod, eq(paymentMethod.id, payment.paymentMethodId))
-        .where(inArray(payment.id, paymentIds))
-        .orderBy(asc(payment.submittedAt), asc(payment.id));
-      const receipts = paymentIds.length === 0 ? [] : await db
-        .select({ id: receipt.id, paymentId: receipt.paymentId, receiptNo: receipt.receiptNo, status: receipt.status, issuedAt: receipt.issuedAt })
-        .from(receipt)
-        .where(inArray(receipt.paymentId, paymentIds))
-        .orderBy(asc(receipt.issuedAt), asc(receipt.id));
-      const sum = (paymentId: string, reversed: boolean) => fromCents(allocs.filter((a) => a.paymentId === paymentId && a.reversed === reversed).reduce((t, a) => t + toCents(a.amount), 0));
-      const payments = payRows.map((p) => ({
-        ...p,
-        allocated: sum(p.id, false),
-        reversed: sum(p.id, true),
-        receipts: receipts.filter((r) => r.paymentId === p.id).map(({ paymentId: _p, ...r }) => r),
-      }));
+        // Every payment that was ever allocated to this invoice: what still counts, and what was reversed when the payment was voided.
+        const allocs = await tx
+          .select({
+            paymentId: paymentAllocation.paymentId,
+            amount: paymentAllocation.amount,
+            reversed: sql<boolean>`${paymentAllocation.reversedAt} IS NOT NULL`,
+          })
+          .from(paymentAllocation)
+          .where(eq(paymentAllocation.invoiceId, invoiceId));
+        const paymentIds = [...new Set(allocs.map((a) => a.paymentId))];
+        const payRows = paymentIds.length === 0 ? [] : await tx
+          .select({
+            id: payment.id,
+            referenceNo: payment.referenceNo,
+            amount: payment.amount,
+            status: payment.status,
+            methodName: paymentMethod.label,
+            methodType: paymentMethod.type,
+            submittedAt: payment.submittedAt,
+            verifiedAt: payment.verifiedAt,
+          })
+          .from(payment)
+          .innerJoin(paymentMethod, eq(paymentMethod.id, payment.paymentMethodId))
+          .where(inArray(payment.id, paymentIds))
+          .orderBy(asc(payment.submittedAt), asc(payment.id));
+        const receipts = paymentIds.length === 0 ? [] : await tx
+          .select({ id: receipt.id, paymentId: receipt.paymentId, receiptNo: receipt.receiptNo, status: receipt.status, issuedAt: receipt.issuedAt })
+          .from(receipt)
+          .where(inArray(receipt.paymentId, paymentIds))
+          .orderBy(asc(receipt.issuedAt), asc(receipt.id));
+        const sum = (paymentId: string, reversed: boolean) => fromCents(allocs.filter((a) => a.paymentId === paymentId && a.reversed === reversed).reduce((t, a) => t + toCents(a.amount), 0));
+        const payments = payRows.map((p) => ({
+          ...p,
+          allocated: sum(p.id, false),
+          reversed: sum(p.id, true),
+          receipts: receipts.filter((r) => r.paymentId === p.id).map(({ paymentId: _p, ...r }) => r),
+        }));
 
-      return { invoice: { ...row, balance: balanceOf(row.status, row.total, row.amountPaid) }, items, installments, payments };
+        return { invoice: { ...row, balance: balanceOf(row.status, row.total, row.amountPaid) }, items, installments, payments };
+      }, SNAPSHOT);
     },
 
     /** D8, D23, D25, D26: an adjustment or discount line on an issued invoice. Audited by the invoicing service. */

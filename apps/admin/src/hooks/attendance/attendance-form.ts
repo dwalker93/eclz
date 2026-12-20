@@ -33,12 +33,23 @@ export function changedEntries(students: RosterStudent[], drafts: Record<string,
   return out
 }
 
-/** The first problem in the drafts that stops a save, or null. */
+/** The first problem in the drafts Save would send that stops it, or null. A row Save leaves out (unmarked, or unchanged) cannot block it. */
 export function draftProblem(students: RosterStudent[], drafts: Record<string, DraftMark>): string | null {
   for (const s of students) {
     const d = drafts[s.studentId]
-    if (d && d.note.length > NOTE_MAX) return `The note for ${s.name} is longer than ${NOTE_MAX} characters.`
+    if (d && d.status !== null && !same(d, s) && d.note.length > NOTE_MAX) return `The note for ${s.name} is longer than ${NOTE_MAX} characters.`
   }
+  return null
+}
+
+/**
+ * Why "Mark rest absent" cannot be used now, or null. Unsaved marks must be saved first (the count the person confirms, and what the server does, are about
+ * saved marks), and nothing may be in flight: a save, a scan, or the roster read that follows them.
+ */
+export function restAbsentBlock(input: { unsaved: number; unmarked: number; busy: boolean }): string | null {
+  if (input.busy) return "Wait for the roster to finish updating."
+  if (input.unsaved > 0) return "Save or discard the changes you have made first."
+  if (input.unmarked === 0) return "Everyone is already marked."
   return null
 }
 
@@ -92,6 +103,13 @@ const realDay = (d: string) => {
 export const effectiveMode = (form: Pick<CreateForm, "deliveryMode">, course: OptionCourse | undefined): DeliveryMode =>
   form.deliveryMode !== "" ? form.deliveryMode : (course?.deliveryMode ?? "physical")
 
+/** An in-person session has no meeting: whenever the session will be physical (chosen, or the course's own), the provider and link are cleared. Online and hybrid keep them. */
+export function normalizeMeeting(form: CreateForm, course: OptionCourse | undefined): CreateForm {
+  if (effectiveMode(form, course) !== "physical") return form
+  if (form.meetingProvider === "" && form.meetingUrl === "") return form
+  return { ...form, meetingProvider: "", meetingUrl: "" }
+}
+
 /** Field by field problems of the form; an empty object means it can be sent. */
 export function createProblems(form: CreateForm, course: OptionCourse | undefined): Partial<Record<keyof CreateForm, string>> {
   const p: Partial<Record<keyof CreateForm, string>> = {}
@@ -139,12 +157,32 @@ const untouched = (draft: DraftMark | undefined, s: RosterStudent | undefined) =
  * The drafts after the roster was read again (a QR scan or a save changed it): a row the person has not touched takes the new saved value, a row they
  * have touched keeps their draft, a student who left the roster is dropped and one who joined starts from what is saved.
  */
-export function mergeDrafts(before: RosterStudent[], after: RosterStudent[], drafts: Record<string, DraftMark>): Record<string, DraftMark> {
+export function mergeDrafts(
+  before: RosterStudent[],
+  after: RosterStudent[],
+  drafts: Record<string, DraftMark>,
+  /** The drafts as they were when the last save was sent (and accepted). A row still equal to what was sent has not been edited since, so it takes what the server now holds, which may differ from what was sent (a note trimmed, a via settled by the mode). */
+  submitted?: Record<string, DraftMark>
+): Record<string, DraftMark> {
   const old = new Map(before.map((s) => [s.studentId, s]))
   const out: Record<string, DraftMark> = {}
   for (const s of after) {
     const d = drafts[s.studentId]
-    out[s.studentId] = d && !untouched(d, old.get(s.studentId)) ? d : { status: s.status, attendedVia: s.attendedVia ?? "", note: s.note ?? "" }
+    const sent = submitted?.[s.studentId]
+    const keep = d && !untouched(d, old.get(s.studentId)) && !(sent && sameDraft(d, sent))
+    out[s.studentId] = keep ? d : { status: s.status, attendedVia: s.attendedVia ?? "", note: s.note ?? "" }
+  }
+  return out
+}
+
+export const sameDraft = (a: DraftMark, b: DraftMark) => a.status === b.status && a.attendedVia === b.attendedVia && a.note === b.note
+
+/** The drafts of the rows a save sent, as they were at that moment. */
+export function submittedDrafts(entries: MarkEntry[], drafts: Record<string, DraftMark>): Record<string, DraftMark> {
+  const out: Record<string, DraftMark> = {}
+  for (const e of entries) {
+    const d = drafts[e.studentId]
+    if (d) out[e.studentId] = d
   }
   return out
 }

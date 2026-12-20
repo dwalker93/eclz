@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
@@ -11,6 +11,7 @@ import { SectionTitle } from "@/components/students/section-title"
 import { useStudentEnrollments } from "@/hooks/enrollments/use-enrollments"
 import {
   countsText,
+  appliedRange,
   enrolledCourses,
   rateText,
   sessionsText,
@@ -27,8 +28,12 @@ export function StudentAttendanceSection({ studentId }: { studentId: string }) {
   const [from, setFrom] = useState("")
   const [to, setTo] = useState("")
   const problem = studentRangeProblem(from, to)
-  // A range that ends before it starts is not sent; the message below says why nothing changed.
-  const [f, t] = problem ? ["", ""] : [from, to]
+  // A range that ends before it starts is not sent; the numbers stay on the last range that was in order, and the message below says why nothing changed.
+  const [lastValid, setLastValid] = useState({ from: "", to: "" })
+  useEffect(() => {
+    if (!problem) setLastValid({ from, to })
+  }, [problem, from, to])
+  const { from: f, to: t } = appliedRange(from, to, lastValid)
   const enrollments = useStudentEnrollments(studentId)
   const courses = enrolledCourses(enrollments.data ?? [])
 

@@ -1,13 +1,14 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 
 import { api } from "@/lib/api-client"
-import { attendanceKeys } from "./keys"
+import { attendanceRefreshKeys } from "./keys"
+import { sendInBatches } from "./mark-batches"
 import type { CreateSessionInput, MarkEntry, MarkResult, QrResult } from "./types"
 
 /** Every action changes the list, its counts and the roster, so all of them are read again. */
 function useRefreshAttendance() {
   const queryClient = useQueryClient()
-  return () => queryClient.invalidateQueries({ queryKey: attendanceKeys.all })
+  return () => Promise.all(attendanceRefreshKeys().map((queryKey) => queryClient.invalidateQueries({ queryKey })))
 }
 
 export function useCreateSession() {
@@ -29,7 +30,8 @@ export function useCancelSession() {
 export function useMarkAttendance() {
   const refresh = useRefreshAttendance()
   return useMutation({
-    mutationFn: ({ id, entries }: { id: string; entries: MarkEntry[] }) => api<MarkResult>(`/admin/attendance/sessions/${id}/mark`, { method: "POST", body: { entries } }),
+    mutationFn: ({ id, entries }: { id: string; entries: MarkEntry[] }) =>
+      sendInBatches(entries, (batch) => api<MarkResult>(`/admin/attendance/sessions/${id}/mark`, { method: "POST", body: { entries: batch } })),
     onSettled: refresh,
   })
 }

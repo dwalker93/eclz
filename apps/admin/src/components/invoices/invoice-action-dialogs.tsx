@@ -1,8 +1,8 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useState } from "react"
+import type { FormEvent } from "react"
 
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   Dialog,
@@ -13,82 +13,93 @@ import {
   DialogTitle,
 } from "@workspace/ui/components/dialog"
 import { Input } from "@workspace/ui/components/input"
-import { Label } from "@workspace/ui/components/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
 import { Textarea } from "@workspace/ui/components/textarea"
+import { BanIcon, PlusIcon } from "lucide-react"
+
 import {
-  BanIcon,
-  CheckIcon,
-  CircleAlertIcon,
-  InfoIcon,
-  LockIcon,
-  RefreshCwIcon,
-  WrenchIcon,
-} from "lucide-react"
+  Field,
+  SelectField,
+  ServerError,
+} from "@/components/fee-structures/fee-structure-form-dialog"
+import {
+  DESCRIPTION_MAX,
+  REASON_MAX,
+  emptyAdjustDraft,
+  isReduction,
+  reducibleItems,
+  validateAdjust,
+  validateCancelReason,
+} from "@/hooks/invoices/invoice-form"
+import type { AdjustDraft, AdjustErrors } from "@/hooks/invoices/invoice-form"
+import { itemText } from "@/hooks/invoices/invoice-view"
+import type { AdjustmentKind, InvoiceItem, InvoiceRow } from "@/hooks/invoices/types"
+import {
+  useAdjustInvoice,
+  useCancelInvoice,
+} from "@/hooks/invoices/use-invoice-mutations"
+import { formatMoney } from "@/hooks/payments/payment-view"
+import { ApiError } from "@/lib/api-client"
 
-import { InvoiceStatusBadge } from "@/components/invoices/invoice-status-badge"
-import { formatLkr } from "@/lib/courses-data"
-import { getInvoiceBalance, type InvoiceRecord } from "@/lib/invoices-data"
-import { formatDisplayDate } from "@/lib/students-data"
+type DoneHandler = (message: string) => void
 
-export type InvoiceAction = "adjustment" | "cancel" | "reissue"
+const errorText = (e: unknown, fallback: string) =>
+  e instanceof ApiError ? e.message : fallback
 
-type InvoiceActionDialogProps = {
-  action: InvoiceAction | null
-  invoice: InvoiceRecord | null
-  onOpenChange: (open: boolean) => void
-  onCompleted: (message: string) => void
-}
-
-const adjustmentKindOptions = [
-  { value: "adjustment", label: "Adjustment line" },
-  { value: "discount", label: "Discount line" },
+const kindOptions: { value: AdjustmentKind; label: string }[] = [
+  { value: "adjustment", label: "Adjustment (add or reduce a charge)" },
+  { value: "discount", label: "Discount (reduce a charge)" },
 ]
 
-const adjustmentDirectionOptions = [
-  { value: "increase", label: "Increase amount owed" },
-  { value: "reduce", label: "Reduce amount owed" },
-]
+const heading = (invoice: InvoiceRow) =>
+  `${invoice.studentName} · ${invoice.studentNo} · total ${formatMoney(invoice.total)}`
 
-export function InvoiceActionDialog({
-  action,
+/** One adjustment or discount on an issued invoice. The server recomputes the total and refuses what would take it below what was paid. */
+export function AdjustInvoiceDialog({
   invoice,
+  items,
+  open,
   onOpenChange,
-  onCompleted,
-}: InvoiceActionDialogProps) {
-  const open = action !== null && invoice !== null
-
+  onDone,
+}: {
+  invoice: InvoiceRow | null
+  items: InvoiceItem[]
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onDone: DoneHandler
+}) {
+  const [saving, setSaving] = useState(false)
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
-        {action === "adjustment" && invoice ? (
-          <AdjustmentForm
+    <Dialog
+      open={open && invoice !== null}
+      onOpenChange={(next) => {
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent
+        showCloseButton={!saving}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <PlusIcon className="size-4" aria-hidden="true" />
+            Adjust invoice
+          </DialogTitle>
+          <DialogDescription>
+            {invoice ? heading(invoice) : ""}
+          </DialogDescription>
+        </DialogHeader>
+        {open && invoice ? (
+          <AdjustForm
             key={invoice.id}
             invoice={invoice}
+            items={items}
+            onSaving={setSaving}
             onCancel={() => onOpenChange(false)}
-            onCompleted={onCompleted}
-          />
-        ) : null}
-        {action === "cancel" && invoice ? (
-          <CancelForm
-            key={invoice.id}
-            invoice={invoice}
-            onCancel={() => onOpenChange(false)}
-            onCompleted={onCompleted}
-          />
-        ) : null}
-        {action === "reissue" && invoice ? (
-          <ReissueForm
-            key={invoice.id}
-            invoice={invoice}
-            onCancel={() => onOpenChange(false)}
-            onCompleted={onCompleted}
+            onDone={(message) => {
+              onOpenChange(false)
+              onDone(message)
+            }}
           />
         ) : null}
       </DialogContent>
@@ -96,707 +107,311 @@ export function InvoiceActionDialog({
   )
 }
 
-function AdjustmentForm({
+function AdjustForm({
   invoice,
+  items,
+  onSaving,
   onCancel,
-  onCompleted,
+  onDone,
 }: {
-  invoice: InvoiceRecord
+  invoice: InvoiceRow
+  items: InvoiceItem[]
+  onSaving: (saving: boolean) => void
   onCancel: () => void
-  onCompleted: (message: string) => void
+  onDone: DoneHandler
 }) {
-  const payableItems = useMemo(
-    () => invoice.items.filter((item) => item.amount > 0),
-    [invoice.items]
-  )
-  const [kind, setKind] = useState<"adjustment" | "discount">("adjustment")
-  const [direction, setDirection] = useState<"increase" | "reduce">("increase")
-  const [appliesTo, setAppliesTo] = useState<string>(payableItems[0]?.id ?? "")
-  const [description, setDescription] = useState("")
-  const [amount, setAmount] = useState("")
-  const [errors, setErrors] = useState<Record<string, string>>({})
-  const [submitted, setSubmitted] = useState(false)
+  const adjust = useAdjustInvoice()
+  const [draft, setDraft] = useState<AdjustDraft>(emptyAdjustDraft)
+  const [errors, setErrors] = useState<AdjustErrors>({})
+  const [serverError, setServerError] = useState<string | null>(null)
+  const saving = adjust.isPending
+  const targets = reducibleItems(items)
+  const reduces = isReduction(draft) || (draft.kind === "discount" && draft.amount.trim() === "")
+  const targetOptions = [
+    { value: "", label: "Choose a charge" },
+    ...targets.map((i) => ({
+      value: i.id,
+      label: `${itemText(i)} · ${formatMoney(i.amount)}`,
+    })),
+  ]
 
-  const magnitude = Number(amount) || 0
-  const isDiscount = kind === "discount"
-  const signedAmount = isDiscount
-    ? -magnitude
-    : direction === "reduce"
-      ? -magnitude
-      : magnitude
-  const projectedTotal = invoice.total + signedAmount
-  const projectedBalance = Math.max(projectedTotal - invoice.amountPaid, 0)
-  const appliesToOptions = payableItems.map((item) => ({
-    value: item.id,
-    label: item.description,
-  }))
-
-  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const nextErrors: Record<string, string> = {}
-
-    if (!description.trim()) {
-      nextErrors.description = "Describe the adjustment or discount."
-    }
-    if (!amount.trim() || !Number.isFinite(magnitude) || magnitude <= 0) {
-      nextErrors.amount = "Enter an amount greater than zero."
-    }
-    if (!isDiscount && direction === "reduce" && magnitude > invoice.total) {
-      nextErrors.amount = "A reduction cannot exceed the invoice total."
-    }
-    if (isDiscount && !appliesTo) {
-      nextErrors.appliesTo = "A discount must point at a payable line."
-    }
-
-    if (Object.keys(nextErrors).length > 0) {
-      setErrors(nextErrors)
-      return
-    }
-
-    setErrors({})
-    setSubmitted(true)
+  function change(patch: Partial<AdjustDraft>, clear: (keyof AdjustErrors)[]) {
+    setDraft((d) => ({ ...d, ...patch }))
+    setErrors((e) => {
+      const next = { ...e }
+      for (const key of clear) delete next[key]
+      return next
+    })
+    setServerError(null)
   }
 
-  if (submitted) {
-    return (
-      <>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <WrenchIcon className="size-4" aria-hidden="true" />
-            Adjustment preview
-          </DialogTitle>
-          <DialogDescription>
-            Preview of the new line that would be posted to {invoice.invoiceNo}.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex flex-col gap-4" role="status">
-          <div className="flex items-start gap-3 rounded-lg border border-emerald-600/20 bg-emerald-500/10 p-4 text-emerald-800 dark:text-emerald-300">
-            <CheckIcon className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium">
-                {isDiscount ? "Discount line ready" : "Adjustment line ready"}
-              </span>
-              <p className="text-sm">
-                A new {isDiscount ? "discount" : "adjustment"} of{" "}
-                {formatLkr(magnitude)} would be appended to {invoice.invoiceNo}.
-              </p>
-            </div>
-          </div>
-
-          <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
-            <PreviewField
-              label="Line type"
-              value={isDiscount ? "Discount" : "Adjustment"}
-            />
-            <PreviewField
-              label="Direction"
-              value={
-                isDiscount
-                  ? "Reduces amount owed"
-                  : direction === "reduce"
-                    ? "Reduces amount owed"
-                    : "Increases amount owed"
-              }
-            />
-            <PreviewField label="Description" value={description} />
-            <PreviewField
-              label="Applies to"
-              value={
-                appliesToOptions.find((option) => option.value === appliesTo)
-                  ?.label ?? "Whole invoice"
-              }
-            />
-            <PreviewField
-              label="Current total"
-              value={formatLkr(invoice.total)}
-            />
-            <PreviewField
-              label="Projected total"
-              value={formatLkr(projectedTotal)}
-            />
-            <PreviewField
-              label="Current balance"
-              value={formatLkr(getInvoiceBalance(invoice))}
-            />
-            <PreviewField
-              label="Projected balance"
-              value={formatLkr(projectedBalance)}
-            />
-          </dl>
-
-          <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-            <CircleAlertIcon
-              className="mt-0.5 size-4 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              Demo preview only. Issued lines stay unchanged; the new line is
-              not saved and no total, balance or allocation is recalculated.
-            </span>
-          </div>
-        </div>
-
-        <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => setSubmitted(false)}>
-            Back to form
-          </Button>
-          <Button
-            onClick={() => {
-              onCancel()
-              onCompleted(
-                `${isDiscount ? "Discount" : "Adjustment"} preview closed for ${invoice.invoiceNo} — nothing was saved.`
-              )
-            }}
-          >
-            Done
-          </Button>
-        </DialogFooter>
-      </>
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (saving) return
+    const checked = validateAdjust(draft, items)
+    if (checked.errors) {
+      setErrors(checked.errors)
+      return
+    }
+    setErrors({})
+    setServerError(null)
+    onSaving(true)
+    adjust.mutate(
+      { id: invoice.id, line: checked.body },
+      {
+        onSuccess: (result) =>
+          onDone(
+            `Line added. The invoice total is now ${formatMoney(result.invoice.total)}.`
+          ),
+        onError: (e) =>
+          setServerError(errorText(e, "Could not add the line.")),
+        onSettled: () => onSaving(false),
+      }
     )
   }
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          <WrenchIcon className="size-4" aria-hidden="true" />
-          Add adjustment or discount
-        </DialogTitle>
-        <DialogDescription>
-          Post a correction to {invoice.invoiceNo} as a new line. Existing
-          issued lines are immutable.
-        </DialogDescription>
-      </DialogHeader>
+    <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
+      <Field id="adj-kind" label="Kind" required>
+        <SelectField
+          id="adj-kind"
+          value={draft.kind}
+          options={kindOptions}
+          disabled={saving}
+          onChange={(kind) => change({ kind: kind || "adjustment" }, ["amount", "appliesToItemId"])}
+        />
+      </Field>
 
-      <form
-        id="invoice-adjustment-form"
-        className="flex flex-col gap-4"
-        onSubmit={handleSubmit}
-        noValidate
+      <Field
+        id="adj-amount"
+        label={draft.kind === "discount" ? "Amount to take off" : "Amount"}
+        required
+        error={errors.amount}
+        hint={
+          draft.kind === "discount"
+            ? "Type it as a positive amount; it is taken off the charge."
+            : "250 adds a charge; -250 reduces one."
+        }
       >
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="adjustment-kind">Line type</Label>
-            <Select
-              items={adjustmentKindOptions}
-              value={kind}
-              onValueChange={(value) =>
-                setKind((value as "adjustment" | "discount") ?? "adjustment")
-              }
-            >
-              <SelectTrigger id="adjustment-kind" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {adjustmentKindOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+        <Input
+          id="adj-amount"
+          inputMode="decimal"
+          value={draft.amount}
+          onChange={(e) => change({ amount: e.target.value }, ["amount", "appliesToItemId"])}
+          disabled={saving}
+          maxLength={14}
+          aria-invalid={errors.amount ? true : undefined}
+          aria-describedby={errors.amount ? "adj-amount-error" : undefined}
+          placeholder="0.00"
+        />
+      </Field>
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="adjustment-direction">Direction</Label>
-            <Select
-              items={adjustmentDirectionOptions}
-              value={isDiscount ? "reduce" : direction}
-              onValueChange={(value) =>
-                setDirection((value as "increase" | "reduce") ?? "increase")
-              }
-              disabled={isDiscount}
-            >
-              <SelectTrigger id="adjustment-direction" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {adjustmentDirectionOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {isDiscount ? (
-              <p className="text-xs text-muted-foreground">
-                Discount lines always reduce the amount owed.
-              </p>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="adjustment-description">
-            <span>
-              Description
-              <span className="ml-0.5 text-destructive" aria-hidden="true">
-                *
-              </span>
-            </span>
-          </Label>
-          <Input
-            id="adjustment-description"
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            placeholder="e.g. Billing correction for extra session"
-            aria-invalid={errors.description ? true : undefined}
-            aria-describedby={
-              errors.description ? "adjustment-description-error" : undefined
-            }
+      {reduces ? (
+        <Field
+          id="adj-target"
+          label="Charge it reduces"
+          required
+          error={errors.appliesToItemId}
+        >
+          <SelectField
+            id="adj-target"
+            value={draft.appliesToItemId}
+            options={targetOptions}
+            disabled={saving || targets.length === 0}
+            invalid={Boolean(errors.appliesToItemId)}
+            onChange={(id) => change({ appliesToItemId: id }, ["appliesToItemId", "amount"])}
           />
-          {errors.description ? (
-            <p
-              id="adjustment-description-error"
-              className="text-xs text-destructive"
-            >
-              {errors.description}
+          {targets.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              This invoice has no charge left to reduce.
             </p>
           ) : null}
-        </div>
+        </Field>
+      ) : null}
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="adjustment-amount">
-              <span>
-                Amount (LKR)
-                <span className="ml-0.5 text-destructive" aria-hidden="true">
-                  *
-                </span>
-              </span>
-            </Label>
-            <Input
-              id="adjustment-amount"
-              type="number"
-              min={1}
-              inputMode="numeric"
-              value={amount}
-              onChange={(event) => setAmount(event.target.value)}
-              placeholder="e.g. 500"
-              aria-invalid={errors.amount ? true : undefined}
-              aria-describedby={
-                errors.amount ? "adjustment-amount-error" : undefined
-              }
-            />
-            {errors.amount ? (
-              <p
-                id="adjustment-amount-error"
-                className="text-xs text-destructive"
-              >
-                {errors.amount}
-              </p>
-            ) : null}
-          </div>
+      <Field
+        id="adj-description"
+        label="Description"
+        required
+        error={errors.description}
+        hint="Shown on the invoice."
+      >
+        <Input
+          id="adj-description"
+          value={draft.description}
+          onChange={(e) => change({ description: e.target.value }, ["description"])}
+          disabled={saving}
+          maxLength={DESCRIPTION_MAX + 50}
+          aria-invalid={errors.description ? true : undefined}
+          aria-describedby={errors.description ? "adj-description-error" : undefined}
+          placeholder={draft.kind === "discount" ? "Sibling discount" : "Late fee"}
+        />
+      </Field>
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="adjustment-applies-to">
-              <span>
-                Applies to
-                {isDiscount ? (
-                  <span className="ml-0.5 text-destructive" aria-hidden="true">
-                    *
-                  </span>
-                ) : (
-                  <span className="ml-1 text-xs font-normal text-muted-foreground">
-                    (optional)
-                  </span>
-                )}
-              </span>
-            </Label>
-            <Select
-              items={appliesToOptions}
-              value={appliesTo || null}
-              onValueChange={(value) => setAppliesTo(value ?? "")}
-            >
-              <SelectTrigger
-                id="adjustment-applies-to"
-                className="w-full"
-                aria-invalid={errors.appliesTo ? true : undefined}
-              >
-                <SelectValue placeholder="Whole invoice" />
-              </SelectTrigger>
-              <SelectContent>
-                {appliesToOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {errors.appliesTo ? (
-              <p className="text-xs text-destructive">{errors.appliesTo}</p>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                Reductions point at the payable line they reduce.
-              </p>
-            )}
-          </div>
-        </div>
+      <Field
+        id="adj-reason"
+        label="Reason"
+        required
+        error={errors.reason}
+        hint={`${draft.reason.trim().length}/${REASON_MAX}. Kept in the audit log.`}
+      >
+        <Textarea
+          id="adj-reason"
+          value={draft.reason}
+          onChange={(e) => change({ reason: e.target.value }, ["reason"])}
+          disabled={saving}
+          maxLength={REASON_MAX + 100}
+          rows={3}
+          aria-invalid={errors.reason ? true : undefined}
+          aria-describedby={errors.reason ? "adj-reason-error" : undefined}
+          placeholder="Why is the invoice being corrected?"
+        />
+      </Field>
 
-        <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
-          <LockIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            Adjustments and discounts are append-only lines. Nothing is written
-            and the current totals remain unchanged in this demo.
-          </span>
-        </div>
-      </form>
-
-      <DialogFooter className="gap-2">
-        <Button variant="outline" onClick={onCancel}>
+      <ServerError message={serverError} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>
           Cancel
         </Button>
-        <Button type="submit" form="invoice-adjustment-form">
-          Preview adjustment
+        <Button type="submit" disabled={saving}>
+          {saving ? "Adding…" : "Add line"}
         </Button>
       </DialogFooter>
-    </>
+    </form>
+  )
+}
+
+/** Cancels an issued invoice. Its items are cancelled with it, and the billing job may bill the period again. */
+export function CancelInvoiceDialog({
+  invoice,
+  open,
+  onOpenChange,
+  onDone,
+}: {
+  invoice: InvoiceRow | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onDone: DoneHandler
+}) {
+  const [saving, setSaving] = useState(false)
+  return (
+    <Dialog
+      open={open && invoice !== null}
+      onOpenChange={(next) => {
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent showCloseButton={!saving} className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <BanIcon className="size-4" aria-hidden="true" />
+            Cancel invoice
+          </DialogTitle>
+          <DialogDescription>
+            {invoice ? heading(invoice) : ""}
+          </DialogDescription>
+        </DialogHeader>
+        {open && invoice ? (
+          <CancelForm
+            key={invoice.id}
+            invoice={invoice}
+            onSaving={setSaving}
+            onCancel={() => onOpenChange(false)}
+            onDone={(message) => {
+              onOpenChange(false)
+              onDone(message)
+            }}
+          />
+        ) : null}
+      </DialogContent>
+    </Dialog>
   )
 }
 
 function CancelForm({
   invoice,
+  onSaving,
   onCancel,
-  onCompleted,
+  onDone,
 }: {
-  invoice: InvoiceRecord
+  invoice: InvoiceRow
+  onSaving: (saving: boolean) => void
   onCancel: () => void
-  onCompleted: (message: string) => void
+  onDone: DoneHandler
 }) {
+  const cancel = useCancelInvoice()
   const [reason, setReason] = useState("")
-  const [error, setError] = useState<string | null>(null)
-  const [submitted, setSubmitted] = useState(false)
-  const canCancel =
-    invoice.status !== "cancelled" && invoice.status !== "waived"
+  const [reasonError, setReasonError] = useState<string | undefined>()
+  const [serverError, setServerError] = useState<string | null>(null)
+  const saving = cancel.isPending
 
-  useEffect(() => {
-    setReason("")
-    setError(null)
-    setSubmitted(false)
-  }, [invoice.id])
-
-  if (submitted) {
-    return (
-      <>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <BanIcon className="size-4" aria-hidden="true" />
-            Cancellation preview
-          </DialogTitle>
-          <DialogDescription>
-            Preview of cancelling {invoice.invoiceNo}.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex flex-col gap-4" role="status">
-          <div className="flex items-start gap-3 rounded-lg border border-red-600/20 bg-red-500/10 p-4 text-red-800 dark:text-red-300">
-            <BanIcon className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium">
-                {invoice.invoiceNo} would be cancelled
-              </span>
-              <p className="text-sm">
-                Every line keeps its cancelled marker and the invoice is
-                retained for audit. A corrected invoice can be issued
-                separately.
-              </p>
-            </div>
-          </div>
-
-          <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
-            <PreviewField label="Student" value={invoice.studentName} />
-            <PreviewField label="Branch" value={invoice.branchName} />
-            <PreviewField label="Total" value={formatLkr(invoice.total)} />
-            <PreviewField
-              label="Paid so far"
-              value={formatLkr(invoice.amountPaid)}
-            />
-            <PreviewField label="Reason" value={reason || "No reason given"} />
-            <PreviewField label="Current status" value={invoice.status} />
-          </dl>
-
-          <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-            <CircleAlertIcon
-              className="mt-0.5 size-4 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              Demo preview only. The invoice is not cancelled and no payment or
-              allocation is changed.
-            </span>
-          </div>
-        </div>
-
-        <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => setSubmitted(false)}>
-            Back
-          </Button>
-          <Button
-            onClick={() => {
-              onCancel()
-              onCompleted(
-                `Cancellation preview closed for ${invoice.invoiceNo} — nothing was cancelled.`
-              )
-            }}
-          >
-            Done
-          </Button>
-        </DialogFooter>
-      </>
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (saving) return
+    const checked = validateCancelReason(reason)
+    if (checked.error !== null) {
+      setReasonError(checked.error)
+      return
+    }
+    setReasonError(undefined)
+    setServerError(null)
+    onSaving(true)
+    cancel.mutate(
+      { id: invoice.id, reason: checked.value },
+      {
+        onSuccess: () =>
+          onDone("Invoice cancelled. The billing job may bill the period again."),
+        onError: (e) =>
+          setServerError(errorText(e, "Could not cancel the invoice.")),
+        onSettled: () => onSaving(false),
+      }
     )
   }
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          <BanIcon className="size-4" aria-hidden="true" />
-          Cancel invoice
-        </DialogTitle>
-        <DialogDescription>
-          Cancelling is append-only: lines are marked cancelled and the record
-          is kept. Use reissue to create a corrected invoice.
-        </DialogDescription>
-      </DialogHeader>
-
-      <div className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm">
-          <span className="flex flex-col gap-0.5">
-            <span className="font-medium">{invoice.invoiceNo}</span>
-            <span className="text-xs text-muted-foreground">
-              {invoice.studentName} · {invoice.branchName} ·{" "}
-              {formatDisplayDate(invoice.issuedOn)}
-            </span>
-          </span>
-          <InvoiceStatusBadge status={invoice.status} />
-        </div>
-
-        {!canCancel ? (
-          <div className="flex items-start gap-2 rounded-md border px-3 py-2.5 text-sm text-muted-foreground">
-            <InfoIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <span>
-              This invoice is already cancelled or waived, so it cannot be
-              cancelled again.
-            </span>
-          </div>
-        ) : null}
-
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="cancel-reason">
-            <span>
-              Reason
-              <span className="ml-0.5 text-destructive" aria-hidden="true">
-                *
-              </span>
-            </span>
-          </Label>
-          <Textarea
-            id="cancel-reason"
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            placeholder="e.g. Issued in error; correct invoice will be reissued"
-            aria-invalid={error ? true : undefined}
-          />
-          {error ? <p className="text-xs text-destructive">{error}</p> : null}
-        </div>
-
-        <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
-          <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            A cancelled invoice no longer blocks reissuing the same recurring
-            period, and its uncancelled lines are excluded from totals.
-          </span>
-        </div>
+    <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
+      <div className="flex flex-col gap-1 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
+        <span className="font-medium">Cancelling this invoice</span>
+        <span className="text-muted-foreground">
+          The invoice and its items stay on record as cancelled; nothing is
+          deleted. It no longer counts as owed, and the billing job is free to
+          bill the same period again. An invoice that has payments on it cannot
+          be cancelled.
+        </span>
       </div>
-
-      <DialogFooter className="gap-2">
-        <Button variant="outline" onClick={onCancel}>
+      <Field
+        id="cancel-reason"
+        label="Reason"
+        required
+        error={reasonError}
+        hint={`${reason.trim().length}/${REASON_MAX}. Kept in the audit log.`}
+      >
+        <Textarea
+          id="cancel-reason"
+          value={reason}
+          onChange={(e) => {
+            setReason(e.target.value)
+            setReasonError(undefined)
+            setServerError(null)
+          }}
+          disabled={saving}
+          maxLength={REASON_MAX + 100}
+          rows={3}
+          aria-invalid={reasonError ? true : undefined}
+          aria-describedby={reasonError ? "cancel-reason-error" : undefined}
+          placeholder="Why is this invoice being cancelled?"
+        />
+      </Field>
+      <ServerError message={serverError} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>
           Keep invoice
         </Button>
-        <Button
-          variant="destructive"
-          disabled={!canCancel}
-          onClick={() => {
-            if (!reason.trim()) {
-              setError("Give a short reason for cancelling.")
-              return
-            }
-            setError(null)
-            setSubmitted(true)
-          }}
-        >
-          Preview cancellation
+        <Button type="submit" variant="destructive" disabled={saving}>
+          {saving ? "Cancelling…" : "Cancel invoice"}
         </Button>
       </DialogFooter>
-    </>
-  )
-}
-
-function ReissueForm({
-  invoice,
-  onCancel,
-  onCompleted,
-}: {
-  invoice: InvoiceRecord
-  onCancel: () => void
-  onCompleted: (message: string) => void
-}) {
-  const [submitted, setSubmitted] = useState(false)
-  const canReissue = invoice.status === "cancelled"
-
-  if (submitted) {
-    return (
-      <>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <RefreshCwIcon className="size-4" aria-hidden="true" />
-            Reissue preview
-          </DialogTitle>
-          <DialogDescription>
-            Preview of the corrected invoice for {invoice.studentName}.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex flex-col gap-4" role="status">
-          <div className="flex items-start gap-3 rounded-lg border border-emerald-600/20 bg-emerald-500/10 p-4 text-emerald-800 dark:text-emerald-300">
-            <CheckIcon className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-medium">
-                A corrected invoice would be issued
-              </span>
-              <p className="text-sm">
-                The cancelled invoice stays for audit, and a new document copies
-                its payable lines.
-              </p>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto rounded-lg border">
-            <table className="w-full text-sm">
-              <thead className="bg-muted/40 text-left text-xs text-muted-foreground">
-                <tr>
-                  <th className="px-3 py-2 font-medium">Copied line</th>
-                  <th className="px-3 py-2 text-right font-medium">Amount</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {invoice.items
-                  .filter((item) => item.amount > 0)
-                  .map((item) => (
-                    <tr key={item.id}>
-                      <td className="px-3 py-2">{item.description}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">
-                        {formatLkr(item.amount)}
-                      </td>
-                    </tr>
-                  ))}
-              </tbody>
-              <tfoot className="bg-muted/30">
-                <tr>
-                  <td className="px-3 py-2 font-medium">New total</td>
-                  <td className="px-3 py-2 text-right font-semibold tabular-nums">
-                    {formatLkr(invoice.total)}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-
-          <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-            <CircleAlertIcon
-              className="mt-0.5 size-4 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              Demo preview only. No new invoice is created and nothing is saved.
-            </span>
-          </div>
-        </div>
-
-        <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => setSubmitted(false)}>
-            Back
-          </Button>
-          <Button
-            onClick={() => {
-              onCancel()
-              onCompleted(
-                `Reissue preview closed for ${invoice.studentName} — no invoice was created.`
-              )
-            }}
-          >
-            Done
-          </Button>
-        </DialogFooter>
-      </>
-    )
-  }
-
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          <RefreshCwIcon className="size-4" aria-hidden="true" />
-          Reissue invoice
-        </DialogTitle>
-        <DialogDescription>
-          Create a corrected invoice from a cancelled one. The original stays
-          for audit.
-        </DialogDescription>
-      </DialogHeader>
-
-      <div className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm">
-          <span className="flex flex-col gap-0.5">
-            <span className="font-medium">{invoice.invoiceNo}</span>
-            <span className="text-xs text-muted-foreground">
-              {invoice.studentName} · {invoice.branchName}
-            </span>
-          </span>
-          <Badge variant="outline" className="rounded-full">
-            {invoice.items.filter((item) => item.amount > 0).length} payable
-            lines
-          </Badge>
-        </div>
-
-        {!canReissue ? (
-          <div className="flex items-start gap-2 rounded-md border px-3 py-2.5 text-sm text-muted-foreground">
-            <InfoIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <span>Only a cancelled invoice can be reissued.</span>
-          </div>
-        ) : null}
-
-        <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
-          <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            A reissued invoice is a new document with its own issued date and
-            due date. Payments are never moved between invoices.
-          </span>
-        </div>
-      </div>
-
-      <DialogFooter className="gap-2">
-        <Button variant="outline" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button disabled={!canReissue} onClick={() => setSubmitted(true)}>
-          Preview reissue
-        </Button>
-      </DialogFooter>
-    </>
-  )
-}
-
-function PreviewField({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-        {label}
-      </dt>
-      <dd className="truncate text-sm" title={value}>
-        {value}
-      </dd>
-    </div>
+    </form>
   )
 }

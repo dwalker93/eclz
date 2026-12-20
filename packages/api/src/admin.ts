@@ -1,6 +1,7 @@
 import type { AuthService } from "@workspace/auth";
 import { payment } from "@workspace/db/schema";
 import { addPaymentReadRoutes } from "./admin-payment-reads";
+import { addExamReadRoutes } from "./admin-exams";
 import { addInvoiceRoutes } from "./admin-invoices";
 import {
 
@@ -28,6 +29,9 @@ import {
   type GuardianService,
   type NoticeService,
   type ReportService,
+  type ExamAdminService,
+  type GuardianAdminService,
+  type AccessAdminService,
   type InvoiceAdminService,
   type PayoutService,
   type PromotionService,
@@ -44,6 +48,7 @@ import { addOrganizationRoutes } from "./admin-organization";
 import { addGradeLevelRoutes } from "./admin-grade-levels";
 import { addSubjectRoutes } from "./admin-subjects";
 import { addLecturerRoutes } from "./admin-lecturers";
+import { addAccessAdminRoutes } from "./admin-access";
 import { addCourseRoutes } from "./admin-courses";
 import { addTermRoutes } from "./admin-terms";
 import { addIntakeRoutes } from "./admin-intakes";
@@ -56,7 +61,7 @@ import { addNoticeRoutes } from "./admin-notices";
 import { addReportRoutes } from "./admin-reports";
 import { addStudentRoutes } from "./admin-students";
 import { createExamRoutes } from "./exam-routes";
-import { jsonBody } from "./http";
+import { HttpError, jsonBody } from "./http";
 import { requirePortalOf, requireReady, withPrincipal, type Env, type SessionConfig } from "./session";
 
 export interface AdminDeps {
@@ -87,6 +92,9 @@ export interface AdminDeps {
   promotion: PromotionService;
   payouts: PayoutService;
   invoices: InvoiceAdminService;
+  examReads: ExamAdminService;
+  guardianAdmin: GuardianAdminService;
+  accessAdmin: AccessAdminService;
   session: SessionConfig;
 }
 
@@ -98,9 +106,18 @@ const allocation = z.object({ invoiceIds: z.array(uuid).optional(), allocations:
  * Admin portal routes, mounted at /admin. Every route needs a fully signed-in staff session, then checks the permission in the branch of the
  * thing it touches (I2): the branch is read from the record, never from the request.
  */
-export function createAdminRoutes({ db, auth, acl, payments, content, notices, reports, guardians, commissionRules, branches, organization, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, invoices, session }: AdminDeps) {
+export function createAdminRoutes({ db, auth, acl, accessAdmin, payments, content, notices, reports, guardians, commissionRules, branches, organization, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, invoices, examReads, guardianAdmin, session }: AdminDeps) {
   const app = new Hono<Env>();
   app.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "admin"));
+  // A write drafted in a tab under one account must not be committed as another. The tab sends the account it showed the draft to; when the session
+  // cookie now belongs to someone else (another tab signed in as them), the write is refused before anything happens. Tabs that send nothing are unaffected.
+  app.use("*", async (c, next) => {
+    const drafted = c.req.header("x-account-id");
+    if (drafted && c.req.method !== "GET" && c.req.method !== "HEAD" && drafted !== c.get("principal").userId) {
+      throw new HttpError(409, "account_changed", "You are signed in as a different account in another tab. Reload this page before saving.");
+    }
+    await next();
+  });
 
   async function paymentBranch(id: string): Promise<string> {
     const [p] = await db.select({ branchId: payment.branchId }).from(payment).where(eq(payment.id, id));
@@ -112,6 +129,7 @@ export function createAdminRoutes({ db, auth, acl, payments, content, notices, r
 
   addPaymentReadRoutes(app, { db, payments });
   addInvoiceRoutes(app, { db, invoices });
+  addExamReadRoutes(app, { db, examReads });
 
   app.post("/payments/:id/verify", async (c) => {
     const user = c.get("principal").userId;
@@ -141,13 +159,15 @@ export function createAdminRoutes({ db, auth, acl, payments, content, notices, r
 
   app.post("/payments/cash", async (c) => {
     const user = c.get("principal").userId;
-    const b = await jsonBody(c, z.object({ studentId: uuid, branchId: uuid, amount: money, paidOn: z.string().optional(), referenceNo: z.string().max(100).optional() }).and(allocation));
+    const b = await jsonBody(c, z.object({ studentId: uuid, branchId: uuid, amount: money, paidOn: z.string().optional(), referenceNo: z.string().max(100).optional(), operationId: uuid.optional() }).and(allocation));
     await requirePermission(db, user, "payments.record_cash", { branchId: b.branchId });
     const ev = await payments.recordCashPayment({ ...b, recordedBy: user });
     return c.json({ payment: ev.payment, receiptNo: ev.receipt.receiptNo });
   });
 
   // ---- roles and users (organization-wide: an all-branches roles.manage assignment is needed)
+
+  addAccessAdminRoutes(app, { db, accessAdmin });
 
   const roleBody = z.object({ userId: uuid, roleName: z.string().min(1).max(100), branchId: uuid.nullish() });
 
@@ -189,7 +209,7 @@ export function createAdminRoutes({ db, auth, acl, payments, content, notices, r
   addMoneyRoutes(app, { db, feeExceptions, promotion, payouts });
   addNoticeRoutes(app, { notices });
   addReportRoutes(app, { reports });
-  addGuardianRoutes(app, { guardians });
+  addGuardianRoutes(app, { guardians, guardianAdmin });
   addCommissionRuleRoutes(app, { commissionRules });
   addBranchRoutes(app, { branches });
   addOrganizationRoutes(app, { organization });

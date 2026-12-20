@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import {
   auditLog,
   bankAccount,
@@ -16,6 +17,7 @@ import {
 } from "@workspace/db/schema";
 import { linkedTotals, planAllocation, type PlannedAllocation } from "./allocation";
 import { refreshInvoiceCaches } from "./invoices";
+import { isCalendarDay } from "./dates";
 import { loadOrganization, lockStudent, sqlCount, todayFor } from "./lookups";
 import { fromCents, toCents } from "@workspace/db/money";
 import { issueReceipt, type IssueReceiptOptions, type ReceiptSigner } from "./receipts";
@@ -82,6 +84,8 @@ export interface RecordCashInput extends AllocationChoice {
   recordedBy: string;
   paidOn?: string | null;
   referenceNo?: string | null;
+  /** Chosen by the browser for one collection and sent again on every retry of it: the same id from the same staff member returns the first payment and receipt instead of making a second. */
+  operationId?: string;
 }
 export interface RejectPaymentInput {
   paymentId: string;
@@ -299,6 +303,20 @@ async function verifyInTx(
   return event;
 }
 
+/** The payment an earlier attempt of the same cash collection made, as the event it returned. Refuses an id that was used for something else. */
+async function earlierCash(tx: Tx, input: RecordCashInput, amountCents: number): Promise<VerifiedEvent | null> {
+  if (!input.operationId) return null;
+  const [p] = await tx.select().from(payment).where(and(eq(payment.submittedBy, input.recordedBy), eq(payment.operationId, input.operationId)));
+  if (!p) return null;
+  if (p.studentId !== input.studentId || p.branchId !== input.branchId || toCents(p.amount) !== amountCents) {
+    throw new ServiceError("operation_conflict", "This cash entry id was already used for a different payment. Start a new entry.");
+  }
+  const allocations = await tx.select().from(paymentAllocation).where(eq(paymentAllocation.paymentId, p.id)).orderBy(asc(paymentAllocation.createdAt), asc(paymentAllocation.id));
+  const [rcpt] = await tx.select().from(receipt).where(eq(receipt.paymentId, p.id)).orderBy(asc(receipt.issuedAt), asc(receipt.id));
+  if (!rcpt) throw new ServiceError("operation_conflict", "This cash entry has no receipt to return.");
+  return { payment: p, allocations, receipt: rcpt };
+}
+
 export function createPaymentService(db: Db, opts: PaymentServiceOptions) {
   const now = () => (opts.now ?? (() => new Date()))();
 
@@ -369,6 +387,8 @@ export function createPaymentService(db: Db, opts: PaymentServiceOptions) {
       const cents = toCents(input.amount);
       if (cents <= 0) throw new ServiceError("invalid_input", "The amount must be positive.");
       return db.transaction(async (tx) => {
+        const earlier = await earlierCash(tx, input, cents);
+        if (earlier) return earlier;
         const [method] = await tx
           .select()
           .from(paymentMethod)
@@ -384,9 +404,13 @@ export function createPaymentService(db: Db, opts: PaymentServiceOptions) {
             paidOn: input.paidOn ?? (await todayFor(tx, now())),
             referenceNo: input.referenceNo?.trim() || null,
             submittedBy: input.recordedBy,
+            operationId: input.operationId ?? null,
           })
+          .onConflictDoNothing({ target: [payment.submittedBy, payment.operationId], where: sql`${payment.operationId} IS NOT NULL` })
           .returning();
-        return verifyInTx(tx, row!, input, input.recordedBy, opts, "payment.record_cash");
+        // Another request with the same id committed between the look-up above and this insert: answer with what it made.
+        if (!row) return (await earlierCash(tx, input, cents))!;
+        return verifyInTx(tx, row, input, input.recordedBy, opts, "payment.record_cash");
       });
     },
 
@@ -457,6 +481,8 @@ type Scope = "all" | string[];
 
 const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** One read-only snapshot for a response made of several queries, so its counts, rows and detail parts describe the same moment. */
+const SNAPSHOT = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 const hasNoBranch = (scope: Scope) => scope !== "all" && scope.length === 0;
 const zeroCounts = (): Record<PaymentStatusName, number> => Object.fromEntries(PAYMENT_STATUSES.map((s) => [s, 0])) as Record<PaymentStatusName, number>;
 
@@ -542,85 +568,93 @@ function createPaymentReads(db: Db) {
     /** The register: filtered, paged, newest submission first, with per-status counts that ignore the status filter. `scope` is the caller's payments.verify branches (I2). */
     async list(input: { scope: Scope; status?: PaymentStatusName; search?: string; branchId?: string; methodId?: string; from?: string; to?: string; limit?: number; offset?: number }) {
       if (hasNoBranch(input.scope)) return { payments: [], total: 0, counts: zeroCounts() };
-      for (const d of [input.from, input.to]) if (d !== undefined && !DAY.test(d)) throw new ServiceError("invalid_input", "Dates are written YYYY-MM-DD.");
-      const tz = (await loadOrganization(db)).timezone;
-      const base: SQL[] = [];
-      if (input.scope !== "all") base.push(inArray(payment.branchId, input.scope));
-      if (input.branchId) base.push(eq(payment.branchId, input.branchId));
-      if (input.methodId) base.push(eq(payment.paymentMethodId, input.methodId));
-      const term = (input.search ?? "").trim().slice(0, 100);
-      if (term) {
-        const like = `%${likeEscape(term)}%`;
-        base.push(sql`(${student.fullName} ILIKE ${like} OR ${student.studentNo} ILIKE ${like} OR ${payment.referenceNo} ILIKE ${like})`);
-      }
-      const day = sql`(${payment.submittedAt} AT TIME ZONE ${tz})::date`;
-      if (input.from) base.push(sql`${day} >= ${input.from}::date`);
-      if (input.to) base.push(sql`${day} <= ${input.to}::date`);
-      const where = and(...base, input.status ? eq(payment.status, input.status) : undefined);
-      const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
-      const offset = Math.max(input.offset ?? 0, 0);
+      for (const d of [input.from, input.to]) if (d !== undefined && !(DAY.test(d) && isCalendarDay(d))) throw new ServiceError("invalid_input", "Dates are written YYYY-MM-DD.");
+      return db.transaction(async (tx) => {
+        const tz = (await loadOrganization(tx)).timezone;
+        const base: SQL[] = [];
+        if (input.scope !== "all") base.push(inArray(payment.branchId, input.scope));
+        if (input.branchId) base.push(eq(payment.branchId, input.branchId));
+        if (input.methodId) base.push(eq(payment.paymentMethodId, input.methodId));
+        const term = (input.search ?? "").trim().slice(0, 100);
+        if (term) {
+          const like = `%${likeEscape(term)}%`;
+          // A receipt number finds its payment whatever the receipt's standing: a voided payment is found by the number printed on it.
+          const rs = alias(receipt, "receipt_search");
+          base.push(
+            sql`(${student.fullName} ILIKE ${like} OR ${student.studentNo} ILIKE ${like} OR ${payment.referenceNo} ILIKE ${like} OR EXISTS (SELECT 1 FROM ${receipt} AS ${rs} WHERE ${rs.paymentId} = ${payment.id} AND ${rs.receiptNo} ILIKE ${like}))`
+          );
+        }
+        const day = sql`(${payment.submittedAt} AT TIME ZONE ${tz})::date`;
+        if (input.from) base.push(sql`${day} >= ${input.from}::date`);
+        if (input.to) base.push(sql`${day} <= ${input.to}::date`);
+        const where = and(...base, input.status ? eq(payment.status, input.status) : undefined);
+        const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
+        const offset = Math.max(input.offset ?? 0, 0);
 
-      const countRows = await db
-        .select({ status: payment.status, n: sqlCount })
-        .from(payment)
-        .innerJoin(student, eq(student.id, payment.studentId))
-        .where(and(...base))
-        .groupBy(payment.status);
-      const counts = zeroCounts();
-      for (const r of countRows) counts[r.status as PaymentStatusName] = r.n;
-      const total = input.status ? counts[input.status] : Object.values(counts).reduce((a, b) => a + b, 0);
+        const countRows = await tx
+          .select({ status: payment.status, n: sqlCount })
+          .from(payment)
+          .innerJoin(student, eq(student.id, payment.studentId))
+          .where(and(...base))
+          .groupBy(payment.status);
+        const counts = zeroCounts();
+        for (const r of countRows) counts[r.status as PaymentStatusName] = r.n;
+        const total = input.status ? counts[input.status] : Object.values(counts).reduce((a, b) => a + b, 0);
 
-      const rows = await paymentFrom(db.select(paymentView()))
-        .where(where)
-        .orderBy(desc(payment.submittedAt), desc(payment.id))
-        .limit(limit)
-        .offset(offset);
-      return { payments: rows as PaymentListRow[], total, counts };
+        const rows = await paymentFrom(tx.select(paymentView()))
+          .where(where)
+          .orderBy(desc(payment.submittedAt), desc(payment.id))
+          .limit(limit)
+          .offset(offset);
+        return { payments: rows as PaymentListRow[], total, counts };
+      }, SNAPSHOT);
     },
 
     /** One payment with its allocations, receipts and slip details. The caller has already checked the permission in `branchId`. */
     async detail(paymentId: string) {
-      const [row] = (await paymentFrom(db.select(paymentView())).where(eq(payment.id, paymentId))) as PaymentListRow[];
-      if (!row) throw new ServiceError("not_found", "Payment not found.");
-      const [raw] = await db.select({ slipFileId: payment.slipFileId, submittedBy: payment.submittedBy, verifiedBy: payment.verifiedBy, voidedBy: payment.voidedBy }).from(payment).where(eq(payment.id, paymentId));
-      const slip = raw?.slipFileId ? (await db.select({ id: file.id, mimeType: file.mimeType, sizeBytes: file.sizeBytes }).from(file).where(eq(file.id, raw.slipFileId)))[0] ?? null : null;
-      const allocations = await db
-        .select({
-          id: paymentAllocation.id,
-          invoiceId: paymentAllocation.invoiceId,
-          invoiceItemId: paymentAllocation.invoiceItemId,
-          amount: paymentAllocation.amount,
-          reversedAt: paymentAllocation.reversedAt,
-          issuedOn: invoice.issuedOn,
-          dueDate: invoice.dueDate,
-          itemKind: invoiceItem.kind,
-          itemDescription: invoiceItem.description,
-        })
-        .from(paymentAllocation)
-        .innerJoin(invoice, eq(invoice.id, paymentAllocation.invoiceId))
-        .innerJoin(invoiceItem, eq(invoiceItem.id, paymentAllocation.invoiceItemId))
-        .where(eq(paymentAllocation.paymentId, paymentId))
-        .orderBy(asc(invoice.dueDate), asc(invoice.id), asc(paymentAllocation.id));
-      const receipts = await db
-        .select({ id: receipt.id, receiptNo: receipt.receiptNo, status: receipt.status, issuedAt: receipt.issuedAt })
-        .from(receipt)
-        .where(eq(receipt.paymentId, paymentId))
-        .orderBy(asc(receipt.issuedAt), asc(receipt.id));
-      const userIds = [raw?.submittedBy, raw?.verifiedBy, raw?.voidedBy].filter((v): v is string => !!v);
-      const people = userIds.length === 0 ? [] : await db.select({ id: user.id, name: user.name, email: user.email }).from(user).where(inArray(user.id, userIds));
-      const nameOf = (id: string | null | undefined) => {
-        const u = people.find((p) => p.id === id);
-        return u ? u.name || u.email || null : null;
-      };
-      return {
-        payment: row,
-        slip,
-        submittedByName: nameOf(raw?.submittedBy),
-        verifiedByName: nameOf(raw?.verifiedBy),
-        voidedByName: nameOf(raw?.voidedBy),
-        allocations,
-        receipts,
-      };
+      return db.transaction(async (tx) => {
+        const [row] = (await paymentFrom(tx.select(paymentView())).where(eq(payment.id, paymentId))) as PaymentListRow[];
+        if (!row) throw new ServiceError("not_found", "Payment not found.");
+        const [raw] = await tx.select({ slipFileId: payment.slipFileId, submittedBy: payment.submittedBy, verifiedBy: payment.verifiedBy, voidedBy: payment.voidedBy }).from(payment).where(eq(payment.id, paymentId));
+        const slip = raw?.slipFileId ? (await tx.select({ id: file.id, mimeType: file.mimeType, sizeBytes: file.sizeBytes }).from(file).where(eq(file.id, raw.slipFileId)))[0] ?? null : null;
+        const allocations = await tx
+          .select({
+            id: paymentAllocation.id,
+            invoiceId: paymentAllocation.invoiceId,
+            invoiceItemId: paymentAllocation.invoiceItemId,
+            amount: paymentAllocation.amount,
+            reversedAt: paymentAllocation.reversedAt,
+            issuedOn: invoice.issuedOn,
+            dueDate: invoice.dueDate,
+            itemKind: invoiceItem.kind,
+            itemDescription: invoiceItem.description,
+          })
+          .from(paymentAllocation)
+          .innerJoin(invoice, eq(invoice.id, paymentAllocation.invoiceId))
+          .innerJoin(invoiceItem, eq(invoiceItem.id, paymentAllocation.invoiceItemId))
+          .where(eq(paymentAllocation.paymentId, paymentId))
+          .orderBy(asc(invoice.dueDate), asc(invoice.id), asc(paymentAllocation.id));
+        const receipts = await tx
+          .select({ id: receipt.id, receiptNo: receipt.receiptNo, status: receipt.status, issuedAt: receipt.issuedAt })
+          .from(receipt)
+          .where(eq(receipt.paymentId, paymentId))
+          .orderBy(asc(receipt.issuedAt), asc(receipt.id));
+        const userIds = [raw?.submittedBy, raw?.verifiedBy, raw?.voidedBy].filter((v): v is string => !!v);
+        const people = userIds.length === 0 ? [] : await tx.select({ id: user.id, name: user.name, email: user.email }).from(user).where(inArray(user.id, userIds));
+        const nameOf = (id: string | null | undefined) => {
+          const u = people.find((p) => p.id === id);
+          return u ? u.name || u.email || null : null;
+        };
+        return {
+          payment: row,
+          slip,
+          submittedByName: nameOf(raw?.submittedBy),
+          verifiedByName: nameOf(raw?.verifiedBy),
+          voidedByName: nameOf(raw?.voidedBy),
+          allocations,
+          receipts,
+        };
+      }, SNAPSHOT);
     },
 
     /** What a pending payment can be allocated to, and the default split verify would use. */

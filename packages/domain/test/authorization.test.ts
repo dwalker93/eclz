@@ -101,10 +101,24 @@ describe("permissions and branch scope (A6)", () => {
   });
 });
 
+describe("disabling your own account", () => {
+  test("is refused, whoever you are, and disabling another account still works", async () => {
+    const other = await newUser();
+    await fails("forbidden", () => acl.setUserStatus({ userId: admin, status: "disabled", actor: admin }));
+    eq(String((await q(`SELECT status FROM "user" WHERE id = $1`, [admin]))[0]!.status), "active", "still active");
+    await acl.setUserStatus({ userId: other, status: "disabled", actor: admin });
+    await acl.setUserStatus({ userId: other, status: "active", actor: admin });
+    // the guard is about disabling: a login that is disabled may be enabled by itself (an administrator enabling their own login after another did not)
+    await q(`UPDATE "user" SET status = 'disabled' WHERE id = $1`, [other]);
+    await acl.setUserStatus({ userId: other, status: "active", actor: other });
+    eq(String((await q(`SELECT status FROM "user" WHERE id = $1`, [other]))[0]!.status), "active", "enabled by itself");
+  });
+});
+
 describe("last root administrator (A7)", () => {
   test("cannot be revoked or disabled while it is the only one, and can once another exists", async () => {
     await fails("last_root_admin", () => acl.revokeRole({ userId: root, roleName: "root_admin", actor: root }));
-    await fails("last_root_admin", () => acl.setUserStatus({ userId: root, status: "disabled", actor: root }));
+    await fails("last_root_admin", () => acl.setUserStatus({ userId: root, status: "disabled", actor: admin }));
     const second = await newUser();
     await acl.assignRole({ userId: second, roleName: "root_admin", actor: root });
     await acl.setUserStatus({ userId: second, status: "disabled", actor: root });
