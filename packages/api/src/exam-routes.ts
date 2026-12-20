@@ -131,6 +131,18 @@ export function createExamRoutes({ db, auth, exams, session }: ExamRouteDeps, po
     return c.json(await exams.enterMarks({ examId: id, entries: b.entries, actor: p.userId, reason: b.reason, ...(scope === "all" ? {} : { branchIds: scope }) }));
   });
 
+  // A released online result changed by hand (G8). The reason is required and the change is audited; a manager of one branch of a shared exam may only
+  // change results recorded in that branch.
+  app.post("/exams/:id/override", async (c) => {
+    const p = c.get("principal");
+    const id = examId(c);
+    await need(p.userId, "exams.manage", { type: "exam", id });
+    const b = await jsonBody(c, z.object({ studentId: uuid, marks, remarks: z.string().max(300).optional(), reason: z.string().min(1).max(300) }));
+    const scope = await examResultScope(db, p.userId, "exams.manage", id);
+    const result = await exams.overrideResult({ examId: id, ...b, actor: p.userId, ...(scope === "all" ? {} : { branchIds: scope }) });
+    return c.json({ marks: result });
+  });
+
   app.post("/exams/:id/release", async (c) => {
     const id = examId(c);
     await need(c.get("principal").userId, "exams.release", { type: "exam", id });

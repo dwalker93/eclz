@@ -630,13 +630,19 @@ function buildExamService(db: Db, opts: { now?: () => Date } = {}) {
      * G8: changes a released online result. A reason is required, the change is audited, and the result becomes `manual_override` so no
      * recompute touches it again. Before release an online result cannot be edited by hand.
      */
-    async overrideResult(input: { examId: string; studentId: string; marks: string | number; remarks?: string; reason: string; actor: string | null }) {
+    async overrideResult(input: { examId: string; studentId: string; marks: string | number; remarks?: string; reason: string; actor: string | null; branchIds?: string[] }) {
       if (!input.reason?.trim()) throw new ServiceError("reason_required", "A reason is required.");
       return db.transaction(async (tx) => {
         const ex = await loadExam(tx, input.examId, true);
         if (ex.mode !== "online_mcq") throw new ServiceError("exam_invalid", "Use enterMarks for paper exams.");
         const [r] = await tx.select().from(examResult).where(and(eq(examResult.examId, ex.id), eq(examResult.studentId, input.studentId))).for("update");
         if (!r) throw new ServiceError("not_found", "No result for this student.");
+        // `branchIds` limits the change to a result recorded in a course of those branches (a manager of one branch of a shared exam).
+        if (input.branchIds) {
+          const inBranch =
+            r.courseId !== null && input.branchIds.length > 0 && (await tx.select({ id: course.id }).from(course).where(and(eq(course.id, r.courseId), inArray(course.branchId, input.branchIds)))).length > 0;
+          if (!inBranch) throw new ServiceError("forbidden", "A student's result is in a branch you may not manage.");
+        }
         if (!r.releasedAt) throw new ServiceError("exam_not_closed", "Only a released result can be overridden; before release it follows the attempts.");
         const cents = toCents(typeof input.marks === "number" ? input.marks : String(input.marks));
         if (cents < 0 || cents > toCents(ex.maxMarks!)) throw new ServiceError("invalid_input", `Marks must be between 0 and ${ex.maxMarks}.`);

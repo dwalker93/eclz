@@ -1,0 +1,12 @@
+{
+  "name": "eclz-e2e",
+  "private": true,
+  "version": "0.0.1",
+  "description": "Browser tests for the admin app against a throwaway database. See README.md.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}

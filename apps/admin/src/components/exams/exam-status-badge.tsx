@@ -9,12 +9,8 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
-import {
-  examModeLabels,
-  examStatusLabels,
-  type ExamMode,
-  type ExamStatus,
-} from "@/lib/exams-data"
+import { modeLabels as examModeLabels, statusLabels as examStatusLabels } from "@/hooks/exams/exam-view"
+import type { ExamMode, ExamStatus } from "@/hooks/exams/types"
 
 const statusConfig: Record<
   ExamStatus,
