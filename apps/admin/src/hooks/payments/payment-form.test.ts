@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { REASON_MAX, REFERENCE_MAX, allocationCheck, buildCashBody, cashOperation, draftFromSplit, fromCents, isFinalRefusal, toCents, validateCash, validateReason } from "./payment-form"
+import { REASON_MAX, REFERENCE_MAX, allocationCheck, buildCashBody, cashDoneMessage, cashOperation, cashSignature, leavesCashUnresolved, resumeCash, draftFromSplit, fromCents, isFinalRefusal, toCents, validateCash, validateReason } from "./payment-form"
 import type { CashPaymentInput, OpenItem } from "./types"
 
 const item = (itemId: string, outstanding: string): OpenItem => ({ invoiceId: "inv", itemId, kind: "package_fee", description: null, outstanding })
@@ -184,5 +184,36 @@ describe("isFinalRefusal", () => {
   test("4xx answers are final; the network and 5xx may pass", () => {
     for (const s of [400, 403, 404, 409, 429, 499]) expect(isFinalRefusal(s)).toBe(true)
     for (const s of [0, 200, 399, 500, 502, 503]) expect(isFinalRefusal(s)).toBe(false)
+  })
+})
+
+describe("a cash entry whose answer never came", () => {
+  const form = { studentId: "s1", branchId: "b1", amount: "400", paidOn: "", referenceNo: "" }
+  const sent = { signature: cashSignature(form, null), id: "op-1", body: { studentId: "s1", branchId: "b1", amount: "400.00", allocations: [{ invoiceItemId: "i1", amount: "400.00" }] } as never }
+
+  test("the same draft sends the earlier request as it was; an edited one is a new entry", () => {
+    expect(resumeCash(sent, cashSignature(form, null))).toBe(sent)
+    expect(resumeCash(sent, cashSignature({ ...form, amount: "300" }, null))).toBeNull()
+    expect(resumeCash(sent, cashSignature(form, { i1: "100" }))).toBeNull()
+    expect(resumeCash(null, cashSignature(form, null))).toBeNull()
+  })
+
+  test("only a missing answer or a server fault leaves it open; a refusal closes it", () => {
+    expect(leavesCashUnresolved(null)).toBe(true)
+    expect(leavesCashUnresolved(0)).toBe(true)
+    expect(leavesCashUnresolved(500)).toBe(true)
+    expect(leavesCashUnresolved(503)).toBe(true)
+    for (const s of [400, 403, 404, 409, 422]) expect(leavesCashUnresolved(s)).toBe(false)
+  })
+
+  test("a retry answered with a voided payment is not announced as a fresh receipt", () => {
+    expect(cashDoneMessage({ receiptNo: "R-1", status: "verified" })).toBe("Cash recorded and verified. Receipt R-1 issued.")
+    expect(cashDoneMessage({ receiptNo: "R-1" })).toBe("Cash recorded and verified. Receipt R-1 issued.")
+    const m = cashDoneMessage({ receiptNo: "R-1", status: "voided" })
+    expect(m).toContain("voided")
+    expect(m).toContain("Nothing new was charged")
+    expect(m).not.toContain("recorded and verified")
+    expect(m).toContain("has since been voided.")
+    expect(cashDoneMessage({ receiptNo: "R-2", status: "pending_verification" })).toContain("has since been pending verification.")
   })
 })

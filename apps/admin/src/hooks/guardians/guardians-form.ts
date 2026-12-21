@@ -24,11 +24,14 @@ export function parseGuardianEdit(f: GuardianEditState, original: GuardianDetail
   if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) errors.email = "Enter a valid email address."
   else if (email.length > 254) errors.email = "At most 254 characters."
   if (Object.keys(errors).length > 0) return { ok: false, errors }
+  // A field the person did not touch is never sent, even if tidying it (inner spaces, case) would change it; one they touched is sent tidied, unless
+  // that gives back what is saved.
+  const touched = (draft: string, saved: string | null) => draft !== (saved ?? "")
   const change: GuardianChange = {
-    ...(name !== original.fullName ? { fullName: name } : {}),
-    ...(address !== (original.address ?? "") ? { address: address || null } : {}),
-    ...(nic !== (original.nic ?? "") ? { nic: nic || null } : {}),
-    ...(email !== (original.email ?? "") ? { email: email || null } : {}),
+    ...(touched(f.fullName, original.fullName) && name !== original.fullName ? { fullName: name } : {}),
+    ...(touched(f.address, original.address) && address !== (original.address ?? "") ? { address: address || null } : {}),
+    ...(touched(f.nic, original.nic) && nic !== (original.nic ?? "") ? { nic: nic || null } : {}),
+    ...(touched(f.email, original.email) && email !== (original.email ?? "") ? { email: email || null } : {}),
   }
   return { ok: true, change }
 }

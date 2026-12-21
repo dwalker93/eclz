@@ -21,7 +21,7 @@ export function ReleaseResultsDialog({
   onDone,
 }: {
   exam: RosterExam | null
-  /** How many entered results are not released yet. */
+  /** How many entered results are not released yet, among those the viewer can see; the release itself covers the whole exam. */
   waiting: number
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -49,9 +49,10 @@ export function ReleaseResultsDialog({
         </DialogHeader>
         <div className="flex flex-col gap-1 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
           <span className="font-medium">
-            {waiting === 1 ? "1 result will be released" : `${waiting} results will be released`}
+            Every entered result of this exam that is not released yet will be released
           </span>
           <span className="text-muted-foreground">
+            {waiting === 1 ? "1 of them is in the branches you can see" : `${waiting} of them are in the branches you can see`}; results in other branches are released too.{" "}
             {exam ? `${visibilityLabels[exam.resultsVisibility]}. ` : ""}
             Releasing cannot be undone. After release, a change to a result needs a reason and is recorded in the audit log.
           </span>

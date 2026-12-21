@@ -16,6 +16,8 @@ import {
   pageCount,
   shownRange,
   tabCount,
+  countsKey,
+  visibleCounts,
   tabLabel,
 } from "./invoice-view"
 import type { InvoiceItem, InvoiceListParams } from "./types"
@@ -144,6 +146,22 @@ describe("items", () => {
     expect(groups.map((g) => [g.item.id, g.reductions.map((r) => r.id)])).toEqual([["fee", ["d1", "d2"]], ["books", []]])
   })
 
+  test("a positive adjustment that names another item is a charge of its own, and a discount on it is shown under it", () => {
+    const fee = item({ id: "fee" })
+    const extra = item({ id: "extra", kind: "adjustment", amount: "200.00", appliesToItemId: "fee" })
+    const d = item({ id: "d", kind: "discount", amount: "-20.00", appliesToItemId: "extra" })
+    const groups = groupItems([fee, extra, d])
+    expect(groups.map((g) => [g.item.id, g.reductions.map((r) => r.id)])).toEqual([["fee", []], ["extra", ["d"]]])
+  })
+
+  test("a reduction of a reduction is not hidden either", () => {
+    const fee = item({ id: "fee" })
+    const d1 = item({ id: "d1", kind: "discount", amount: "-10.00", appliesToItemId: "fee" })
+    const odd = item({ id: "odd", kind: "adjustment", amount: "-1.00", appliesToItemId: "d1" })
+    const seen = groupItems([fee, d1, odd]).flatMap((g) => [g.item.id, ...g.reductions.map((r) => r.id)])
+    expect(seen.sort()).toEqual(["d1", "fee", "odd"])
+  })
+
   test("a reduction whose charge is not on the invoice stays visible on its own", () => {
     const lone = item({ id: "d", kind: "discount", amount: "-10.00", appliesToItemId: "gone" })
     expect(groupItems([lone]).map((g) => g.item.id)).toEqual(["d"])
@@ -160,5 +178,26 @@ describe("what can be done", () => {
     expect(hasActivePayments([])).toBe(false)
     expect(hasActivePayments([{ allocated: "0.00" }])).toBe(false)
     expect(hasActivePayments([{ allocated: "0.00" }, { allocated: "50.00" }])).toBe(true)
+  })
+})
+
+describe("the counts shown while another answer loads", () => {
+  const c1 = { draft: 1, issued: 2, partially_paid: 0, paid: 3, overdue: 0, void: 0 } as never
+  const c2 = { draft: 9, issued: 9, partially_paid: 9, paid: 9, overdue: 9, void: 9 } as never
+  const base = { search: "", branchId: "all", issuedFrom: "", issuedTo: "", dueFrom: "", dueTo: "" }
+
+  test("the key ignores nothing but the tab and page, so each filter changes it", () => {
+    const k = countsKey(base)
+    expect(countsKey({ ...base })).toBe(k)
+    for (const change of [{ search: "a" }, { branchId: "b1" }, { issuedFrom: "2027-01-01" }, { issuedTo: "2027-01-02" }, { dueFrom: "2027-01-03" }, { dueTo: "2027-01-04" }])
+      expect(countsKey({ ...base, ...change })).not.toBe(k)
+  })
+
+  test("a settled answer's counts win; the last ones carry over only for the same filters", () => {
+    const k = countsKey(base)
+    expect(visibleCounts(c1, { key: "other", counts: c2 }, k)).toBe(c1)
+    expect(visibleCounts(undefined, { key: k, counts: c2 }, k)).toBe(c2)
+    expect(visibleCounts(undefined, { key: countsKey({ ...base, search: "x" }), counts: c2 }, k)).toBeUndefined()
+    expect(visibleCounts(undefined, null, k)).toBeUndefined()
   })
 })

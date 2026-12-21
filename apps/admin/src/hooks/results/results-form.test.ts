@@ -106,7 +106,8 @@ describe("validateOverride", () => {
   const ok = { marks: " 1.5 ", remarks: " rechecked ", reason: " Recheck " }
   test("a good change becomes the request with trimmed text", () => {
     expect(validateOverride(ok, "s1", "2.00").body).toEqual({ studentId: "s1", marks: "1.5", remarks: "rechecked", reason: "Recheck" })
-    expect(validateOverride({ ...ok, remarks: " " }, "s1", "2.00").body && "remarks" in validateOverride({ ...ok, remarks: " " }, "s1", "2.00").body!).toBe(false)
+    // An empty remark is sent as empty, so the saved remark is cleared rather than kept.
+    expect(validateOverride({ ...ok, remarks: " " }, "s1", "2.00").body).toEqual({ studentId: "s1", marks: "1.5", remarks: "", reason: "Recheck" })
   })
   test("the reason is always required and limited", () => {
     expect(validateOverride({ ...ok, reason: " " }, "s1", "2.00").errors?.reason).toBeDefined()

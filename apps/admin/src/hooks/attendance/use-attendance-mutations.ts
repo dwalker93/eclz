@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 
 import { api } from "@/lib/api-client"
 import { attendanceRefreshKeys } from "./keys"
-import { sendInBatches } from "./mark-batches"
+import { acceptedEntries, sendInBatches } from "./mark-batches"
 import type { CreateSessionInput, MarkEntry, MarkResult, QrResult } from "./types"
 
 /** Every action changes the list, its counts and the roster, so all of them are read again. */
@@ -30,8 +30,14 @@ export function useCancelSession() {
 export function useMarkAttendance() {
   const refresh = useRefreshAttendance()
   return useMutation({
-    mutationFn: ({ id, entries }: { id: string; entries: MarkEntry[] }) =>
+    mutationFn: ({ id, entries }: { id: string; entries: MarkEntry[]; onAccepted?: (accepted: MarkEntry[]) => void }) =>
       sendInBatches(entries, (batch) => api<MarkResult>(`/admin/attendance/sessions/${id}/mark`, { method: "POST", body: { entries: batch } })),
+    // Told here, before `onSettled` reads the roster again, which the screen can merge the refreshed roster with what was just saved.
+    onSuccess: (_result, { entries, onAccepted }) => onAccepted?.(acceptedEntries(entries)),
+    onError: (error, { entries, onAccepted }) => {
+      const accepted = acceptedEntries(entries, error)
+      if (accepted.length > 0) onAccepted?.(accepted)
+    },
     onSettled: refresh,
   })
 }

@@ -33,3 +33,24 @@ describe("parseGuardianEdit", () => {
     if (!r.ok) expect(Object.keys(r.errors).sort()).toEqual(["address", "email", "fullName"])
   })
 })
+
+describe("an untouched field is never sent", () => {
+  const spaced = { ...original, fullName: "Anula  Perera", address: "Colombo   5", nic: "905551234V ", email: "Anula@Example.com" }
+  const saved = editStateOf(spaced)
+
+  test("a touched name that tidies back to what is saved is not a change", () => {
+    expect(parseGuardianEdit({ ...same, fullName: "  Anula   Perera " }, original)).toEqual({ ok: true, change: {} })
+  })
+
+  test("saved values that tidying would change are left alone when the person did not touch them", () => {
+    expect(parseGuardianEdit(saved, spaced)).toEqual({ ok: true, change: {} })
+    expect(parseGuardianEdit({ ...saved, address: "Kandy" }, spaced)).toEqual({ ok: true, change: { address: "Kandy" } })
+  })
+
+  test("a field they did touch is sent tidied, unless that gives back what is saved", () => {
+    expect(parseGuardianEdit({ ...saved, fullName: "Anula   Perera" }, spaced)).toEqual({ ok: true, change: { fullName: "Anula Perera" } })
+    expect(parseGuardianEdit({ ...saved, fullName: "Anula  Perera " }, spaced)).toEqual({ ok: true, change: { fullName: "Anula Perera" } })
+    expect(parseGuardianEdit({ ...saved, nic: "905551234V" }, spaced)).toEqual({ ok: true, change: { nic: "905551234V" } })
+    expect(parseGuardianEdit({ ...saved, address: "" }, spaced)).toEqual({ ok: true, change: { address: null } })
+  })
+})

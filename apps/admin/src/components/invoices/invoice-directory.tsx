@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { KeyboardEvent, ReactNode } from "react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -68,9 +68,11 @@ import {
   shownRange,
   statusLabels,
   tabCount,
+  countsKey,
+  visibleCounts,
   tabLabel,
 } from "@/hooks/invoices/invoice-view"
-import type { InvoiceItem, InvoiceRow, InvoiceTab } from "@/hooks/invoices/types"
+import type { InvoiceCounts, InvoiceItem, InvoiceRow, InvoiceTab } from "@/hooks/invoices/types"
 import { useInvoices } from "@/hooks/invoices/use-invoices"
 import { branchFilterOptions, formatMoney } from "@/hooks/payments/payment-view"
 import { usePagination } from "@/hooks/use-pagination"
@@ -139,7 +141,18 @@ export function InvoiceDirectory() {
   const settled = query.data !== undefined && !query.isPlaceholderData
   const rows = settled ? query.data!.invoices : null
   const total = settled ? query.data!.total : 0
-  const counts = query.data?.counts
+  // Tab counts belong to the search, branch and dates; they stay while a page or tab loads but never show another filter set's numbers.
+  const countsFor = countsKey({
+    search,
+    branchId,
+    issuedFrom: issuedError ? "" : issuedFrom,
+    issuedTo: issuedError ? "" : issuedTo,
+    dueFrom: dueError ? "" : dueFrom,
+    dueTo: dueError ? "" : dueTo,
+  })
+  const lastCounts = useRef<{ key: string; counts: InvoiceCounts } | null>(null)
+  if (settled) lastCounts.current = { key: countsFor, counts: query.data!.counts }
+  const counts = visibleCounts(settled ? query.data!.counts : undefined, lastCounts.current, countsFor)
   const totalPages = pageCount(total)
   const currentPage = Math.min(page, totalPages - 1) + 1
 

@@ -27,7 +27,7 @@ const SCREENS: { path: string; name: string; text: string | null }[] = [
   { path: "/timetable", name: "timetable", text: null },
   { path: "/receipts", name: "receipts", text: null },
   { path: "/fee-exceptions", name: "fee-exceptions", text: null },
-  { path: "/promotions", name: "promotions", text: null },
+  { path: "/promotions", name: "promotions", text: "No runs" },
   { path: "/purchases", name: "purchases", text: null },
   { path: "/commission-rules", name: "commission-rules", text: null },
   { path: "/teacher-payouts", name: "teacher-payouts", text: null },

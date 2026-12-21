@@ -35,22 +35,42 @@ export async function post(ctx: APIRequestContext, path: string, data: unknown) 
   return r.json();
 }
 
+type Session = { restriction: "set_password" | "mfa_setup" | null; portals: Record<string, boolean> };
+
+/** Begins and confirms the authenticator for the session this context holds. The key is written only once the server has accepted it. */
+async function enrolOn(ctx: APIRequestContext, key: Key): Promise<Session> {
+  const begin = await post(ctx, "/auth/mfa/begin", { password: PASSWORD });
+  const confirmed = await post(ctx, "/auth/mfa/confirm", { code: await freshCode(begin.secret, key) });
+  writeFileSync(join(DIR, `${key}.json`), JSON.stringify({ secret: begin.secret }));
+  return confirmed;
+}
+
 /** First sign-in of an account: password, then enrol the authenticator and confirm it. Saves the key and the browser session. */
 export async function enrol(key: Key): Promise<void> {
   mkdirSync(DIR, { recursive: true });
   const ctx = await request.newContext();
   await post(ctx, "/auth/sign-in", { identifier: ACCOUNTS[key].email, password: PASSWORD });
-  const begin = await post(ctx, "/auth/mfa/begin", { password: PASSWORD });
-  writeFileSync(join(DIR, `${key}.json`), JSON.stringify({ secret: begin.secret }));
-  await post(ctx, "/auth/mfa/confirm", { code: await freshCode(begin.secret, key) });
+  const session = await enrolOn(ctx, key);
+  if (session.restriction !== null) throw new Error(`${key}: enrolment ended with the session still restricted (${session.restriction}).`);
   await ctx.storageState({ path: stateFile(key) });
   await ctx.dispose();
 }
 
-/** A further sign-in of an enrolled account (a second tab, or after a sign-out): password, then the code. Returns the session as a storage state. */
-export async function signInOn(ctx: APIRequestContext, key: Key): Promise<void> {
-  const r = await post(ctx, "/auth/sign-in", { identifier: ACCOUNTS[key].email, password: PASSWORD });
-  if (r.mfaRequired) await post(ctx, "/auth/mfa/verify", { code: await freshCode(secretOf(key), key) });
+/**
+ * A further sign-in (a second tab, or after a sign-out): password, then the code. An account whose enrolment never finished (a key file left by a run that
+ * stopped between the two steps, or one that outlived its database) gets a session restricted to `mfa_setup`; that is resumed here rather than saved as
+ * a session that opens nothing. Throws if the session is still restricted when done.
+ */
+export async function signInOn(ctx: APIRequestContext, key: Key): Promise<Session> {
+  let session: Session = await post(ctx, "/auth/sign-in", { identifier: ACCOUNTS[key].email, password: PASSWORD });
+  if ((session as { mfaRequired?: boolean }).mfaRequired) {
+    if (!existsSync(secretFile(key))) throw new Error(`${key}: the account asks for a code but no authenticator key was saved for it.`);
+    session = await post(ctx, "/auth/mfa/verify", { code: await freshCode(secretOf(key), key) });
+  } else if (session.restriction === "mfa_setup") {
+    session = await enrolOn(ctx, key);
+  }
+  if (session.restriction !== null) throw new Error(`${key}: signed in but the session is restricted (${session.restriction}).`);
+  return session;
 }
 
 export async function signIn(key: Key, path = stateFile(key)): Promise<string> {

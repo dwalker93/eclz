@@ -87,6 +87,33 @@ describe("guardian list", () => {
     await q(`DELETE FROM guardian WHERE full_name = '100% Sure'`);
   });
 
+  test("a phone typed the way it is shown, or with the country code, finds the stored number", async () => {
+    eq(names(await reads.list({ actor: root, search: "077 111 0001" })), ["Anula Perera"]);
+    eq(names(await reads.list({ actor: root, search: "077-111-0002" })), ["Bandara"]);
+    eq(names(await reads.list({ actor: root, search: "+94 77 111 0003" })), ["Kandy Parent"]);
+    // The orphan was stored with the country code, and is found by the local spelling of the whole number.
+    eq(names(await reads.list({ actor: root, search: "0771110099" })), ["Orphan Guardian"]);
+    // A name with a stray digit or two is not a phone search, and a partial number still works as before.
+    eq(names(await reads.list({ actor: root, search: "Anula 5" })), []);
+    eq(names(await reads.list({ actor: root, search: "1110004" })), ["Both Parent"]);
+    // A partial number typed with a space or a dash, and a stored number that was written with separators, are found by their digits.
+    eq(names(await reads.list({ actor: root, search: "111 0004" })), ["Both Parent"]);
+    await q(`INSERT INTO guardian (full_name, phone) VALUES ('Spaced Parent', '077 111-00 77')`);
+    eq(names(await reads.list({ actor: root, search: "1110077" })), ["Spaced Parent"]);
+    eq(names(await reads.list({ actor: root, search: "077 111 0077" })), ["Spaced Parent"]);
+    await q(`DELETE FROM guardian WHERE full_name = 'Spaced Parent'`);
+    // Two digits are too few to read as a number: "0 0" is not "00", which would match every phone.
+    eq(names(await reads.list({ actor: root, search: "0 0" })), []);
+    // A different number with the same ending of a shorter search does not match.
+    eq(names(await reads.list({ actor: root, search: "077 111 0005" })), []);
+  });
+
+  test("a branch id in capitals or braces is the same branch, for the scope check and for the filter", async () => {
+    eq(names(await reads.list({ actor: editor1, branchId: b1.toUpperCase() })), ["Anula Perera", "Bandara", "Both Parent"]);
+    eq(names(await reads.list({ actor: root, branchId: `{${b2.toUpperCase()}}` })), ["Anula Perera", "Both Parent", "Kandy Parent"]);
+    eq(await reads.list({ actor: editor1, branchId: b2.toUpperCase() }), { guardians: [], total: 0 });
+  });
+
   test("filters: branch, linked, login; a branch outside the viewer's scope returns nothing", async () => {
     eq(names(await reads.list({ actor: root, branchId: b2 })), ["Anula Perera", "Both Parent", "Kandy Parent"]);
     eq(names(await reads.list({ actor: root, link: "unlinked" })), ["Orphan Guardian"]);

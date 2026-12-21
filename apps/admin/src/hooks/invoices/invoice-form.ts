@@ -46,6 +46,12 @@ export function reducibleItems(items: InvoiceItem[]): InvoiceItem[] {
   )
 }
 
+/** What is left of a charge a reduction can still take: its amount less the lines already applied to it (the server checks this the same way). */
+export function remainingCents(target: InvoiceItem, items: InvoiceItem[]): number {
+  const applied = items.filter((i) => i.appliesToItemId === target.id && i.cancelledAt === null).reduce((sum, i) => sum + (signedCents(i.amount) ?? 0), 0)
+  return (signedCents(target.amount) ?? 0) + applied
+}
+
 /** The signed cents the draft will send: a discount is the typed amount made negative; an adjustment is as typed. Null when the amount is not valid. */
 export function draftCents(draft: Pick<AdjustDraft, "kind" | "amount">): number | null {
   const cents = signedCents(draft.amount)
@@ -74,7 +80,9 @@ export function validateAdjust(
   const reduces = cents !== null && cents < 0
   const target = reducibleItems(items).find((i) => i.id === draft.appliesToItemId)
   if (reduces && !target) errors.appliesToItemId = "Choose the charge this reduces."
-  if (reduces && target && cents !== null && -cents > (signedCents(target.amount) ?? 0)) errors.amount = "A reduction cannot be more than the charge it reduces."
+  if (reduces && target && cents !== null && -cents > remainingCents(target, items)) {
+    errors.amount = `A reduction cannot be more than what is left of the charge it reduces (${toText(Math.max(0, remainingCents(target, items)))}).`
+  }
 
   const description = draft.description.trim()
   if (description.length < 1) errors.description = "Describe the line."

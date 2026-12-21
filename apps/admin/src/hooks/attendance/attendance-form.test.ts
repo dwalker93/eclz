@@ -191,6 +191,7 @@ describe("create session form", () => {
   })
 })
 
+import { acceptedEntries, PartialSaveError } from "./mark-batches"
 import { isDirty, mergeDrafts } from "./attendance-form"
 
 describe("mergeDrafts and isDirty", () => {
@@ -326,5 +327,30 @@ describe("normalizeMeeting", () => {
   })
   test("a link with no provider is cleared too", () => {
     expect(normalizeMeeting(form({ deliveryMode: "physical", meetingUrl: "https://x.example" }), undefined)).toMatchObject({ meetingUrl: "" })
+  })
+})
+
+describe("retrying a save that stopped part way", () => {
+  // Three rows were changed to absent and sent; the server took 1 and 2, then failed. Meanwhile someone else corrected row 1 to late.
+  const saved = [student("1", { status: "present" }), student("2", { status: "present" }), student("3", { status: "present" })]
+  const typed: Record<string, DraftMark> = Object.fromEntries(saved.map((s) => [s.studentId, { status: "absent" as const, attendedVia: "", note: "" }]))
+  const entries = changedEntries(saved, typed, "physical")
+  const failed = new PartialSaveError(2, 3, new Error("offline"))
+  const afterRefresh = [student("1", { status: "late" }), student("2", { status: "absent" }), student("3", { status: "present" })]
+
+  test("only the unfinished row is offered again; the rows the server took follow what it holds now, including another person's correction", () => {
+    expect(entries.map((e) => e.studentId)).toEqual(["1", "2", "3"])
+    const accepted = acceptedEntries(entries, failed)
+    expect(accepted.map((e) => e.studentId)).toEqual(["1", "2"])
+    const merged = mergeDrafts(saved, afterRefresh, typed, submittedDrafts(accepted, typed))
+    expect(merged["1"]?.status).toBe("late")
+    expect(merged["2"]?.status).toBe("absent")
+    expect(merged["3"]?.status).toBe("absent")
+    expect(changedEntries(afterRefresh, merged, "physical").map((e) => [e.studentId, e.status])).toEqual([["3", "absent"]])
+  })
+
+  test("without the accepted rows noted, the correction would be written over (what the hook-level note prevents)", () => {
+    const merged = mergeDrafts(saved, afterRefresh, typed)
+    expect(changedEntries(afterRefresh, merged, "physical").map((e) => e.studentId)).toEqual(["1", "3"])
   })
 })

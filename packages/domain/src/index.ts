@@ -18,6 +18,7 @@ export * from "./invoicing";
 export * from "./invoice-admin";
 export * from "./exam-admin";
 export * from "./guardian-admin";
+export * from "./promotion-admin";
 export * from "./access-admin";
 export * from "./notices";
 export * from "./notifications";

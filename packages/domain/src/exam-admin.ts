@@ -324,9 +324,17 @@ export function createExamAdminService(db: Db) {
                 .groupBy(examAttempt.studentId)
             : [];
 
+        // A student whose result sits in a branch the viewer cannot see is not "not entered": entering marks here would overwrite that result. Every student
+        // with a result is skipped when the enrolments are listed; those the viewer can see come back from `results` below, the others stay out, and nothing
+        // about their result is shown.
+        const hidden = new Set<string>();
+        if (input.scope !== "all") {
+          for (const r of await tx.select({ studentId: examResult.studentId }).from(examResult).where(eq(examResult.examId, e.id))) hidden.add(r.studentId);
+        }
+
         const byStudent = new Map<string, RosterRow>();
         for (const r of enrolled) {
-          if (byStudent.has(r.studentId)) continue;
+          if (byStudent.has(r.studentId) || hidden.has(r.studentId)) continue;
           byStudent.set(r.studentId, { ...r, marks: null, grade: null, remarks: null, source: null, state: "not_entered", releasedAt: null, attempts: 0 });
         }
         for (const r of results) {

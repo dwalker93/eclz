@@ -36,6 +36,9 @@ export function QuestionDetailSheet({
   const timeZone = useOrganization().data?.timezone ?? null
   const detail = useQuestionDetail(open && question ? question.id : null)
   const d = detail.data && question && detail.data.question.id === question.id ? detail.data : undefined
+  // The fresh detail when it is here, so an edit shows at once; the row it was opened with while it loads.
+  const marks = d ? d.question.defaultMarks : question?.defaultMarks
+  const used = d ? d.exams.length : question?.usedInExams ?? 0
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -45,10 +48,10 @@ export function QuestionDetailSheet({
             <SheetHeader ref={headerRef} tabIndex={-1} className="border-b p-6 pr-14 outline-none">
               <SheetTitle className="flex items-start gap-2 text-lg">
                 <CircleHelpIcon className="mt-1 size-5 shrink-0" aria-hidden="true" />
-                <span className="whitespace-pre-wrap break-words">{question.body}</span>
+                <span className="whitespace-pre-wrap break-words">{d ? d.question.body : question.body}</span>
               </SheetTitle>
               <SheetDescription>
-                {question.lecturerName} · {question.defaultMarks} {Number(question.defaultMarks) === 1 ? "mark" : "marks"} · {usedText(question.usedInExams)}
+                {question.lecturerName} · {marks} {Number(marks) === 1 ? "mark" : "marks"} · {usedText(used)}
               </SheetDescription>
             </SheetHeader>
 

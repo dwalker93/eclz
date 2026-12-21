@@ -33,7 +33,11 @@ import {
   REFERENCE_MAX,
   allocationCheck,
   buildCashBody,
+  cashDoneMessage,
   cashOperation,
+  cashSignature,
+  leavesCashUnresolved,
+  resumeCash,
   draftFromSplit,
   fromCents,
   isFinalRefusal,
@@ -41,7 +45,8 @@ import {
   validateCash,
   validateReason,
 } from "@/hooks/payments/payment-form"
-import type { AllocationCheck, CashDraft, CashOperation } from "@/hooks/payments/payment-form"
+import type { AllocationCheck, CashDraft, CashOperation, UnresolvedCash } from "@/hooks/payments/payment-form"
+import type { CashPaymentInput } from "@/hooks/payments/types"
 import { formatMoney, itemText } from "@/hooks/payments/payment-view"
 import type {
   OpenInvoice,
@@ -661,6 +666,8 @@ function CashForm({
   const dayBlocked = useDaySubmitBlocked()
   // One id for one collection: pressing again after a lost answer sends the same id, so the server answers with the first receipt instead of recording twice.
   const operation = useRef<CashOperation | null>(null)
+  // The request whose answer never came, kept exactly as sent: the refresh after a failure can change the default split, which must not change the entry.
+  const unresolved = useRef<UnresolvedCash | null>(null)
   const [form, setForm] = useState<CashDraft>({
     studentId: "",
     branchId: "",
@@ -716,20 +723,46 @@ function CashForm({
     setManual(null)
   }
 
+  const signature = cashSignature(form, manual)
+  // Whether the next press sends the earlier request again (the answer to it never came), whatever the open invoices say now.
+  const retrying = resumeCash(unresolved.current, signature) !== null
+  // An edit makes it a new entry.
+  useEffect(() => {
+    if (unresolved.current && unresolved.current.signature !== signature) unresolved.current = null
+  }, [signature])
+
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (saving || dayBlocked) return
-    const found = validateCash(form, today)
-    setErrors(found)
-    if (Object.keys(found).length > 0) return
-    if (!loaded || !settled || !check.canSubmit) return
+    if (saving) return
+    const again = resumeCash(unresolved.current, signature)
+    let body: CashPaymentInput
+    let id: string
+    if (again) {
+      // The same request as before, whatever the open invoices say now.
+      body = again.body
+      id = again.id
+    } else {
+      if (dayBlocked) return
+      const found = validateCash(form, today)
+      setErrors(found)
+      if (Object.keys(found).length > 0) return
+      if (!loaded || !settled || !check.canSubmit) return
+      body = buildCashBody(form, check.lines)
+      operation.current = cashOperation(operation.current, body, () => crypto.randomUUID())
+      id = operation.current.id
+    }
     setServerError(null)
     onSaving(true)
-    const body = buildCashBody(form, check.lines)
-    operation.current = cashOperation(operation.current, body, () => crypto.randomUUID())
-    record.mutate({ ...body, operationId: operation.current.id }, {
-      onSuccess: (r) => onDone(`Cash recorded and verified. Receipt ${r.receiptNo} issued.`),
-      onError: (e) => setServerError(errorText(e, "Could not record the cash payment.")),
+    unresolved.current = { signature, id, body }
+    record.mutate({ ...body, operationId: id }, {
+      onSuccess: (r) => {
+        unresolved.current = null
+        onDone(cashDoneMessage(r))
+      },
+      onError: (e) => {
+        if (!leavesCashUnresolved(e instanceof ApiError ? e.status : null)) unresolved.current = null
+        setServerError(errorText(e, "Could not record the cash payment."))
+      },
       onSettled: () => onSaving(false),
     })
   }
@@ -882,7 +915,7 @@ function CashForm({
         <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>
           Cancel
         </Button>
-        <Button type="submit" disabled={saving || dayBlocked || !loaded || !settled || nothingOpen || !check.canSubmit}>
+        <Button type="submit" disabled={saving || (!retrying && (dayBlocked || !loaded || !settled || nothingOpen || !check.canSubmit))}>
           <BanknoteIcon data-icon="inline-start" />
           {saving ? "Recording…" : "Record and verify"}
         </Button>

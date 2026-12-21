@@ -69,6 +69,7 @@ export type ServiceErrorCode =
   | "last_root_admin"
   | "role_exists"
   | "role_in_use"
+  | "role_changed"
   | "student_has_login"
   | "unauthenticated"
   | "invalid_credentials"

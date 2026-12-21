@@ -470,13 +470,15 @@ export function createAccessControlService(db: Db) {
      * Gives a user a role, for one branch or all branches (`branchId` null). The `lecturer` role needs a lecturer row for the user and the
      * lecturer_portal module (K). `root_admin` is always all-branches. Giving the same role twice is a no-op. Audited (J3).
      */
-    async assignRole(input: { userId: string; roleName: string; branchId?: string | null; actor: string }) {
+    async assignRole(input: { userId: string; roleName: string; roleId?: string; branchId?: string | null; actor: string }) {
       return db.transaction(async (tx) => {
         const [u] = await tx.select({ id: user.id }).from(user).where(eq(user.id, input.userId));
         if (!u) throw new ServiceError("not_found", "User not found.");
         // A share lock on the role row, so deleting the role (which locks it for update) waits for this assignment and then sees it.
         const [r] = await tx.select().from(role).where(eq(role.name, input.roleName)).for("share");
         if (!r) throw new ServiceError("not_found", "Role not found.");
+        // A caller that reviewed a particular role says which; a role deleted and recreated under the same name is a different role.
+        if (input.roleId && r.id !== input.roleId) throw new ServiceError("role_changed", "This role was replaced since you loaded it. Reload and try again.");
         const branchId = input.branchId ?? null;
         if (r.name === "root_admin" && branchId) throw new ServiceError("invalid_input", "root_admin applies to all branches.");
         if (r.name === LECTURER_ROLE) {
@@ -496,10 +498,11 @@ export function createAccessControlService(db: Db) {
     },
 
     /** Takes a role away. The last active all-branches `root_admin` cannot be removed (A7). Audited (J3). */
-    async revokeRole(input: { userId: string; roleName: string; branchId?: string | null; actor: string }) {
+    async revokeRole(input: { userId: string; roleName: string; roleId?: string; branchId?: string | null; actor: string }) {
       return db.transaction(async (tx) => {
         const [r] = await tx.select().from(role).where(eq(role.name, input.roleName));
         if (!r) throw new ServiceError("not_found", "Role not found.");
+        if (input.roleId && r.id !== input.roleId) throw new ServiceError("role_changed", "This role was replaced since you loaded it. Reload and try again.");
         const branchId = input.branchId ?? null;
         if (r.name === "root_admin") {
           await tx.select({ id: staffRoleAssignment.id }).from(staffRoleAssignment).where(eq(staffRoleAssignment.roleId, r.id)).orderBy(asc(staffRoleAssignment.id)).for("update");

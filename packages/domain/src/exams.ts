@@ -644,10 +644,12 @@ function buildExamService(db: Db, opts: { now?: () => Date } = {}) {
           if (!inBranch) throw new ServiceError("forbidden", "A student's result is in a branch you may not manage.");
         }
         if (!r.releasedAt) throw new ServiceError("exam_not_closed", "Only a released result can be overridden; before release it follows the attempts.");
+        // No remarks sent keeps the saved ones; an empty one clears them.
+        const nextRemarks = input.remarks === undefined ? r.remarks : input.remarks.trim() || null;
         const cents = toCents(typeof input.marks === "number" ? input.marks : String(input.marks));
         if (cents < 0 || cents > toCents(ex.maxMarks!)) throw new ServiceError("invalid_input", `Marks must be between 0 and ${ex.maxMarks}.`);
-        await tx.update(examResult).set({ marks: fromCents(cents), remarks: input.remarks ?? r.remarks, source: "manual_override", updatedAt: now() }).where(eq(examResult.id, r.id));
-        await writeAudit(tx, { actor: input.actor, action: "exam_result.edit_after_release", entityType: "exam_result", entityId: r.id, before: { marks: r.marks, remarks: r.remarks, source: r.source }, after: { marks: fromCents(cents), remarks: input.remarks ?? r.remarks, source: "manual_override" }, reason: input.reason });
+        await tx.update(examResult).set({ marks: fromCents(cents), remarks: nextRemarks, source: "manual_override", updatedAt: now() }).where(eq(examResult.id, r.id));
+        await writeAudit(tx, { actor: input.actor, action: "exam_result.edit_after_release", entityType: "exam_result", entityId: r.id, before: { marks: r.marks, remarks: r.remarks, source: r.source }, after: { marks: fromCents(cents), remarks: nextRemarks, source: "manual_override" }, reason: input.reason });
         return fromCents(cents);
       });
     },

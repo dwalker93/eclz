@@ -60,8 +60,8 @@ export function PaymentDetailSheet({
   const detail = usePaymentDetail(open && payment ? payment.id : null)
   const d = detail.data
   // Once the server's own copy of the payment has loaded it is the source of the standing (badge, sections, actions): the register row may be older than an
-  // action just taken. Until then, or if it never loads, the row is shown.
-  const shown: PaymentRow | null = payment && d && d.payment.id === payment.id ? d.payment : payment
+  // action just taken. Until then, or if it never loads or a later read fails (the copy it kept may be older than the action), the row is shown.
+  const shown: PaymentRow | null = payment && d && !detail.isError && d.payment.id === payment.id ? d.payment : payment
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>

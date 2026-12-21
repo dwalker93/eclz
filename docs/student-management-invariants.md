@@ -1374,3 +1374,71 @@ No migration. Needs `review-fixes-9.zip`, `invoices-ui-slice.zip`, `exams-ui-sli
 **Test fix.** The API test searches `r Parent` rather than `Parent`, because an earlier test in the same file leaves a guardian named "Parent" in the shared database. The account-guard browser test now treats a read that fails during the page reload as "marker gone", which is what it is waiting for.
 
 **Not covered.** The admin has no component tests; the screen is exercised by the browser run only. A guardian with several children in branches the viewer cannot see is shown only by count.
+
+## Changelog: Promotions screen
+
+**Server reads (new), in `promotion-admin.ts` and `admin-money.ts`.** Three reads beside the existing writes, all `no-store`, all needing `promotion.run` as an all-branches assignment like the writes (a branch-only or unrelated role is 403). The writes and `GET /admin/promotion/runs/:id` are unchanged; the screen uses the new review read instead of the old one, which stays for its existing callers.
+- **`GET /admin/promotion/runs`**: newest first, `status` (`draft`, `confirmed`, `discarded`), `limit` 1 to 100 (default 20), `offset`; strict, so an unknown parameter is 400. Each run carries who made it (name, else email, else username), the date, the note, the item and student counts (a student with two class enrolments is two items and one student) and the count per decision.
+- **`GET /admin/promotion/runs/:id/review`**: the run header with the counts of the whole run, and one page of items (`limit` 1 to 200, default 50; `offset`; `q` on student name or number, 100 characters, `%` and `_` plain; `decision`). Each item has the student number, the classes by name, batch and branch, the grade before and after, and the saved note (a blocked confirm writes its reason there). A draft shows the student's open grade and the next one; a finished run shows the grades the student's own history recorded on the effective date. Unknown run is 404.
+- **`GET /admin/promotion/runs/:id/items/:itemId/targets`**: the classes a move may go to: active classes of the same subject, not the class the student is in, serving the grade being promoted to (a class with no grade list serves any), with the seats left (none for an unlimited class, never below zero, a finished enrolment holds no seat). `updateItem` and `confirm` apply the same rules.
+
+**Screen (`/promotions`).** The runs list (status filter, pages of 20, loading, failed-load and empty states, rows only for a settled answer, "New run"); a New run dialog (effective date, empty means the first of next month, and a note); a review sheet with the counts, search, decision filter and items in pages of 50, where a draft can have its date changed, be discarded or be confirmed, and each item edited (decision, the target class from the server's list with seats shown, a note); a finished run is read-only. Confirm explains that it cannot be undone. A blocked confirm (409) lists each flagged item, says nothing changed, and the items return to needs review. The result of each action shows inside the sheet, because the sheet comes back after every dialog. Confirm is off, with the reason shown, while any item still needs review.
+- Dropped from the mock: branch, grade and course-group filters on a run (a run spans the institute), bulk edit, and clearing a pinned billing grade (that stays on the student's enrolment).
+
+**Mock cleanup.** `lib/promotions-data.ts` has no importers left and can be deleted. The three old components were rewritten in place; `promotion-status-badge.tsx` now takes its status type from the hooks.
+
+**Tests.** Domain `promotion-reads.test.ts` (10 tests over about 230 students: the list and its page cap, review search, filter, paging and cap, grades for a draft and for a confirmed run, targets with seats, capacity over its limit, an archived class and a program left out), an API test over HTTP (permissions, strict queries, `no-store`, a real draft with a real item), 13 hook tests (queries, labels, the date check, the item parser, `confirmRun` with a 409 blocked body, other failures and a lost connection, and day formatting under other time zones). Browser: Promotions is in the smoke pass, and two flows run against the database: a draft, an edit of each item, a confirm blocked by a full class (nothing changes, the item goes back to needs review), then a confirm (old enrolments completed as promoted on the effective date, new ones started, grades advanced), and a second draft whose date is changed and which is discarded. The seed gained grade 6 and 7 classes for this.
+
+**Mutation checks.** 86 mutants of the new lines. The first run left 20 alive and 5 unmatched; tests were added for all but four, which remain and are argued: `isCalendarDay` checks the day and the month and either alone is enough, so removing one changes nothing; the early return for an item with no enrolment is covered by the lookup that follows it; and keeping only the open grade for a draft passes because the rows come back in date order, so the open one is last (the code does not depend on that, the mutant does).
+
+**Not covered.** The admin has no component tests; the screen is exercised by the browser run only. A run is not paged by branch because it is institute-wide.
+
+## Changelog: review fixes 10
+
+A CodeRabbit round of 19 findings, each checked against the code. Six were already true of the code and changed nothing: the `mark-batches`, `users-roles` and `exam-view` modules exist, the domain barrel exports `access-admin`, `exam-admin` and `guardian-admin`, the exam and guardian routes are wired through `ApiDeps` and `createDefaultApi`, and `AccountGuard` already settles the account through the shared identity. The rest are below. No migration.
+
+**Server.**
+- Creating a role: two requests that both pass the name check no longer end in a database error. The insert catches the `role_name_unique` violation and answers `role_exists` (409) like the check does; any other database error passes through unchanged.
+- A role edit may say which permissions it started from (`basePermissionCodes`). If the role's set has changed since, the edit is refused with `role_changed` (409) and nothing is written, so a stale draft cannot bring back a permission another administrator removed. Callers that send nothing behave as before.
+- Giving or taking away a role may name the role id that was reviewed (`roleId`). A role deleted and made again under the same name has a new id, so the request is refused with `role_changed`. A request with no id still resolves by name. A user's assignments now carry `roleId`.
+- `POST /admin/payments/cash` answers with the payment's `status` as well, so a same-id retry that finds the payment voided since can be told apart from a fresh receipt.
+
+**Screens.**
+- Attendance: the roster merge is told what was saved from the mutation itself, before the roster is read again, so the reload cannot land first and overwrite a mark just saved. After a save that stopped part way, only the entries before the failed batch count as saved (`acceptedEntries`).
+- Invoices: tab counts belong to the search, branch and dates; they stay while a page or tab loads and are never another filter set's numbers while a changed filter loads. A reduction is checked against what is left of the charge after earlier reductions (cancelled lines ignored), not the original amount, and the message says how much is left. A discount on a positive adjustment is shown under it, and a positive adjustment that names another item is a charge of its own, so no line is hidden.
+- Payments: the detail sheet falls back to the register row when the detail read has failed. Verify, reject, void and cash also read the invoice lists and pages again.
+- Cash form: when the answer to a try never came (no answer or a 5xx), the next press sends the same body and id as before, as long as the draft is unedited, even if the refresh has since paid the invoice off and the form could no longer build that body. An edit makes it a new entry; a 4xx closes it. A retry answered with a payment voided since says so and that nothing new was charged, instead of "recorded and verified".
+- Users and roles: giving and taking away a role send the role id; the role editor sends the permissions it loaded. A 409 `role_changed` shows its message.
+
+**Not changed, on purpose.**
+- Migration `0006` stays as it is. Splitting the index into a later migration only helps databases that have not run it. On a populated payment table, build the index by hand first with `CREATE UNIQUE INDEX CONCURRENTLY payment_operation_uq ON payment (submitted_by, operation_id) WHERE operation_id IS NOT NULL;` and confirm it is valid before running 0006's statement (`IF NOT EXISTS` is not used, so drop the index statement from the file in that case).
+- A new admin client reaching an old API (a mixed rollout) would drop `operationId` and could record twice on a retry. Deploy the API before the admin app.
+
+**Tests.** Domain: role create race (a service whose name check misses, and one whose insert fails for another reason or on another index), stale edits (changed set, same size with one different, a longer list with the same start, a shorter prefix, order and repeats ignored, no base still works), assign and revoke by a replaced role's old id, the user detail carrying `roleId`; the concurrent same-id cash test now requires both calls to succeed with the same payment, receipt and allocations. API: `role_changed` for edits, assign and revoke, and `status` on the cash answer. Admin: `acceptedEntries`, counts key and visible counts, the remaining-reduction limit, grouping cases, the cash retry helpers and the voided-replay message. Browser: a lost-answer cash collection (the server records it, the answer is aborted) is sent again with an identical body and makes one payment and one receipt; the file name sorts last because it adds a student.
+
+**Mutation checks.** 38 mutants of the new lines. Seven survived the first run; tests were added for five, and two remain, argued: de-duplicating the stored permission list (a role cannot hold a permission twice) and `status === null ||` in `leavesCashUnresolved` (`null` compares below 400 anyway; it stays for the type).
+
+## Changelog: review fixes 11
+
+A CodeRabbit round of 22 inline findings and 4 architecture notes, each checked against the code. One was already resolved: `ExamStatusBadge` in `components/results/exam-control-dialog.tsx` belongs to a mock that nothing imports any more; delete that file. The partial-roster-save note was already handled by `onAccepted` (review fixes 10) and only gained a test.
+
+**Server.**
+- Guardian search: a search made only of digits, spaces and `+ - ( ) .` also matches the stored phone with its separators removed (three digits or more), and a full Sri Lankan number matches on its last nine digits, so "077 111 0001" finds `94771110001`. Any other text never turns into a phone match (so "100%" and "Anula 5" match nothing by number). A branch id in capitals or braces is read as the same branch.
+- Guardian detail: the scope check, the not-found check and every read run in one repeatable-read snapshot, so an unlink between them cannot leave a response with a name and no visible children.
+- Result roster: a student whose result sits in a branch the viewer cannot see is not listed as "not entered" for another course, and is left out of the summary.
+- Override: remarks sent as empty or blank clear the stored remarks (audit `after` agrees); leaving them out keeps them.
+
+**Screens.**
+- Exam confirm dialogs clear their error on every way out. The exam form shows the organization-day status. Publish and close read the `{ exam }` envelope and refresh the question bank.
+- Guardian, question and result sheets show the fetched record in the header once it arrives, not the list row. The result sheet's actions and gates follow the fetched result.
+- Release results: the button carries no count, and the dialog says that results in other branches are released too. The exam picker says when it shows only the latest 50.
+- Guardian edit sends only the fields the user touched; the override form always sends remarks.
+
+**Browser harness.**
+- The database guard parses the URL: the name is read from the path and must match `[A-Za-z0-9_]+_e2e`, so a query option cannot fake it. `run.sh` quotes the name, sets `DATABASE_URL_DIRECT` to the checked URL, clears `E2E_BASE_URL`, refuses a busy port, fails on a readiness timeout and stops only the process it started (pidfile). The URL check used by `run.sh` lives in `dburl-cli.ts`; Playwright loads `dburl.ts` as CommonJS, which has no `import.meta`.
+- The seed submits the attempt for real instead of ignoring a failure. Sign-in resumes an unfinished MFA enrolment, and writes the key file only after the code is confirmed.
+- File modes: run `git update-index --chmod=+x e2e/run.sh e2e/build.sh` (a zip cannot carry the mode).
+
+**Tests.** Domain 917, API 105, db 286, admin 650, e2e helpers 4, all on real PostgreSQL; the browser run passes 58 of 58. New: formatted and partial phone searches, capitalised branch ids, hidden-branch roster, remarks clearing, per-transaction snapshot identity (every select runs in the transaction that set the snapshot), picker limit, `currentRow`, touched-field guardian edits, partial-save retry.
+
+**Mutation checks.** 39 mutants of the new lines, all killed after two redundant clauses were removed.

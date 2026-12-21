@@ -876,6 +876,8 @@ describe("admin portal", () => {
     const cash1 = await post("/admin/payments/cash", cashBody, cashier)
     const cash2 = await post("/admin/payments/cash", cashBody, cashier)
     eq([cash1.status, cash2.status, cash2.json.payment.id === cash1.json.payment.id, cash2.json.receiptNo === cash1.json.receiptNo], [200, 200, true, true])
+    // The answer says where the payment stands, so a replay of one voided since is not taken for a fresh receipt.
+    eq([cash1.json.status, cash2.json.status], ["verified", "verified"])
     eq(Number((await q(`SELECT count(*)::int AS n FROM payment WHERE operation_id = $1`, [cashBody.operationId]))[0]!.n), 1)
     eq((await post("/admin/payments/cash", { ...cashBody, amount: "150.00" }, cashier)).json.error.code, "operation_conflict")
     eq((await post("/admin/payments/cash", { ...cashBody, operationId: "not-a-uuid" }, cashier)).status, 400)
@@ -2931,6 +2933,47 @@ describe("fee exceptions, promotion and payouts", () => {
     eq((await get(`/admin/students/${sa}/invoices`, readB1)).json.invoices.length, 1)
   })
 
+  test("promotion reads over HTTP: all-branches promotion.run, strict queries, no-store, paged review and targets", async () => {
+    const all = await withRole("prom_read_all", ["promotion.run"], null)
+    const branchOnly = await withRole("prom_read_b1", ["promotion.run"], b1)
+    const none = await withRole("prom_read_none", ["students.read"], null)
+    // A student with a grade and a class enrolment, so the draft has an item whose targets can be read.
+    const subj = await id(`INSERT INTO subject (name) VALUES ('Promo reads subject')`)
+    const cls = await id(`INSERT INTO course (subject_id, branch_id, name, kind) VALUES ($1,$2,'Promo reads class','class')`, [subj, b1])
+    const gradeId = String((await q(`SELECT id FROM grade_level WHERE ordinal = 6`))[0]!.id)
+    await q(`INSERT INTO course_grade_level (course_id, grade_level_id) VALUES ($1,$2)`, [cls, gradeId])
+    const pupilId = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('PRH1','Promo Reads Pupil','2014-05-01')`)
+    await q(`INSERT INTO student_level (student_id, grade_level_id, from_date) VALUES ($1,$2,'2027-01-01')`, [pupilId, gradeId])
+    await q(`INSERT INTO enrollment (course_id, student_id) VALUES ($1,$2)`, [cls, pupilId])
+    const made = await post("/admin/promotion/runs", { note: "reads over http" }, all)
+    eq(made.status, 201)
+    const runId = made.json.runId as string
+    const list = await get("/admin/promotion/runs?status=draft&limit=1", all)
+    eq([list.status, list.cache, list.json.runs.length, list.json.runs[0].status], [200, "no-store", 1, "draft"])
+    eq((await get("/admin/promotion/runs", branchOnly)).status, 403)
+    eq((await get("/admin/promotion/runs", none)).status, 403)
+    eq((await get("/admin/promotion/runs?status=gone", all)).status, 400)
+    eq((await get("/admin/promotion/runs?limit=101", all)).status, 400)
+    eq((await get("/admin/promotion/runs?offset=-1", all)).status, 400)
+    eq((await get("/admin/promotion/runs?extra=1", all)).status, 400)
+    const review = await get(`/admin/promotion/runs/${runId}/review?q=Promo%20Reads&limit=1`, all)
+    eq([review.status, review.cache, review.json.run.id, review.json.items.length, review.json.items[0]?.studentName], [200, "no-store", runId, 1, "Promo Reads Pupil"])
+    eq((await get(`/admin/promotion/runs/${runId}/review`, branchOnly)).status, 403)
+    eq((await get(`/admin/promotion/runs/${runId}/review?decision=bogus`, all)).status, 400)
+    eq((await get(`/admin/promotion/runs/${runId}/review?limit=201`, all)).status, 400)
+    eq((await get(`/admin/promotion/runs/${runId}/review?q=${"x".repeat(101)}`, all)).status, 400)
+    eq((await get("/admin/promotion/runs/not-a-uuid/review", all)).status, 400)
+    eq((await get("/admin/promotion/runs/00000000-0000-4000-8000-000000000000/review", all)).status, 404)
+    const missing = await get(`/admin/promotion/runs/${runId}/items/00000000-0000-4000-8000-000000000000/targets`, all)
+    eq(missing.status, 404)
+    eq((await get(`/admin/promotion/runs/${runId}/items/00000000-0000-4000-8000-000000000000/targets`, branchOnly)).status, 403)
+    const first = review.json.items[0]
+    eq(Boolean(first), true, "the draft has at least one item in this database")
+    const t = await get(`/admin/promotion/runs/${runId}/items/${first.id}/targets`, all)
+    eq([t.status, t.cache, Array.isArray(t.json.targets)], [200, "no-store", true])
+    await post(`/admin/promotion/runs/${runId}/discard`, {}, all)
+  })
+
   test("guardian reads over HTTP: they need guardians.manage, show only the viewer's branches, strict queries, no-store, NIC and email only in the detail", async () => {
     const manager = await withRole("gr_http_all", ["guardians.manage"], null)
     const near = await withRole("gr_http_b1", ["guardians.manage"], b1)
@@ -3011,7 +3054,21 @@ describe("fee exceptions, promotion and payouts", () => {
     eq((await call("DELETE", `/admin/roles/${builtIn}`, { cookie: manager })).status, 403)
     eq((await call("PUT", "/admin/roles/00000000-0000-4000-8000-000000000000", { body: { permissionCodes: ["students.read"] }, cookie: manager })).status, 404)
 
+    // An edit drawn from older permissions is refused with 409; one that says what it started from, or says nothing, goes through.
+    const stale = await call("PUT", url, { body: { permissionCodes: ["students.read"], basePermissionCodes: ["students.read"] }, cookie: manager })
+    eq([stale.status, stale.json.error.code], [409, "role_changed"])
+    eq((await call("PUT", url, { body: { permissionCodes: ["students.read"], basePermissionCodes: ["attendance.read", "students.read"] }, cookie: manager })).status, 200)
+    eq((await call("PUT", url, { body: { permissionCodes: ["students.read", "attendance.read"] }, cookie: manager })).status, 200)
+
     const holder = await newUser()
+    // A role id that is not the named role's is refused, for giving and for taking away.
+    const wrongId = "00000000-0000-4000-8000-0000000000aa"
+    const badAssign = await post("/admin/roles/assign", { userId: holder, roleName: "ur_http_custom", roleId: wrongId }, manager)
+    eq([badAssign.status, badAssign.json.error.code], [409, "role_changed"])
+    eq((await post("/admin/roles/assign", { userId: holder, roleName: "ur_http_custom", roleId }, manager)).status, 200)
+    const badRevoke = await post("/admin/roles/revoke", { userId: holder, roleName: "ur_http_custom", roleId: wrongId }, manager)
+    eq([badRevoke.status, badRevoke.json.error.code], [409, "role_changed"])
+    eq((await post("/admin/roles/revoke", { userId: holder, roleName: "ur_http_custom", roleId }, manager)).status, 200)
     await post("/admin/roles/assign", { userId: holder, roleName: "ur_http_custom" }, manager)
     const used = await call("DELETE", url, { cookie: manager })
     eq([used.status, used.json.error.code], [409, "role_in_use"])

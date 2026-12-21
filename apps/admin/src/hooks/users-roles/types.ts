@@ -16,7 +16,7 @@ export type UserRow = {
 
 export type UsersParams = { page: number; search: string; status: string; kind: string }
 
-export type UserAssignment = { id: string; role: string; branchId: string | null; branchName: string | null }
+export type UserAssignment = { id: string; role: string; roleId: string; branchId: string | null; branchName: string | null }
 export type UserProfile = { kind: Exclude<UserKind, "staff">; id: string; label: string; hint: string | null }
 
 export type UserDetail = {
@@ -29,5 +29,8 @@ export type RoleRow = { id: string; name: string; description: string | null; is
 export type PermissionRow = { code: string; description: string | null; roles: string[] }
 
 export type RoleInput = { description: string | null; permissionCodes: string[] }
+/** An edit also says which permissions it started from, so the server can refuse it when someone else changed them meanwhile. */
+export type RoleChangeInput = RoleInput & { basePermissionCodes: string[] }
 export type NewRoleInput = RoleInput & { name: string }
-export type AssignInput = { userId: string; roleName: string; branchId: string | null }
+/** `roleId` is the role the person reviewed; the server refuses it if a role of that name was deleted and made again since. */
+export type AssignInput = { userId: string; roleName: string; roleId?: string; branchId: string | null }
