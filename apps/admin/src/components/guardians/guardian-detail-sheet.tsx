@@ -56,9 +56,10 @@ export function GuardianDetailSheet({
             <SheetHeader ref={headerRef} tabIndex={-1} className="border-b p-6 pr-14 outline-none">
               <SheetTitle className="flex items-center gap-2 text-lg">
                 <UserIcon className="size-5" aria-hidden="true" />
-                {row.fullName}
+                {/* The fresh detail when it is here, so the header agrees with the contact section after an edit; the row while it loads. */}
+                {d ? d.guardian.fullName : row.fullName}
               </SheetTitle>
-              <SheetDescription>{formatPhone(row.phone)}</SheetDescription>
+              <SheetDescription>{formatPhone(d ? d.guardian.phone : row.phone)}</SheetDescription>
             </SheetHeader>
 
             <div className="flex flex-col gap-6 p-6">

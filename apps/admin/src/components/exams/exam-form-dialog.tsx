@@ -19,7 +19,8 @@ import type { AttemptScoring, ExamMode, ResultsVisibility } from "@/hooks/exams/
 import { useCreateExam } from "@/hooks/exams/use-exam-mutations"
 import { useCourses } from "@/hooks/courses/use-courses"
 import { useLecturers } from "@/hooks/lecturers/use-lecturers"
-import { useDaySubmitBlocked } from "@/hooks/organization/use-organization-day"
+import { OrganizationDayStatus } from "@/components/organization/organization-day-gate"
+import { useDaySubmitBlocked, useOrganizationDay } from "@/hooks/organization/use-organization-day"
 import { useOrganization } from "@/hooks/organization/use-organization"
 import { ApiError } from "@/lib/api-client"
 
@@ -65,6 +66,7 @@ function CreateForm({ onSaving, onCancel, onDone }: { onSaving: (saving: boolean
   const courses = useCourses()
   const timeZone = useOrganization().data?.timezone ?? null
   const dayBlocked = useDaySubmitBlocked()
+  const day = useOrganizationDay()
   const [draft, setDraft] = useState<ExamDraft>(emptyExamDraft)
   const [errors, setErrors] = useState<ExamErrors>({})
   const [serverError, setServerError] = useState<string | null>(null)
@@ -214,6 +216,8 @@ function CreateForm({ onSaving, onCancel, onDone }: { onSaving: (saving: boolean
         <Input id="exam-weight" inputMode="decimal" value={draft.weight} onChange={(e) => change({ weight: e.target.value }, ["weight"])} disabled={saving} aria-invalid={errors.weight ? true : undefined} aria-describedby={errors.weight ? "exam-weight-error" : undefined} />
       </Field>
 
+      {/* An online exam needs the organization's date; paper does not, so only an online draft shows why it cannot be created yet, and can retry. */}
+      {online ? <OrganizationDayStatus day={day} /> : null}
       <ServerError message={serverError} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>Cancel</Button>

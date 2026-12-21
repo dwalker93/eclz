@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { draftCents, emptyAdjustDraft, isReduction, reducibleItems, signedCents, validateAdjust } from "./invoice-form"
+import { draftCents, emptyAdjustDraft, isReduction, reducibleItems, remainingCents, signedCents, validateAdjust } from "./invoice-form"
 import type { AdjustDraft } from "./invoice-form"
 import type { InvoiceItem } from "./types"
 
@@ -115,5 +115,25 @@ describe("validateAdjust", () => {
   test("every wrong field is named at once", () => {
     const r = validateAdjust(draft({ kind: "discount", amount: "", description: "", reason: "" }), items)
     expect(Object.keys(r.errors ?? {}).sort()).toEqual(["amount", "description", "reason"])
+  })
+})
+
+describe("what a reduction can still take", () => {
+  const fee = item({ id: "fee", amount: "1000.00" })
+  const earlier = item({ id: "d1", kind: "discount", amount: "-300.00", appliesToItemId: "fee" })
+  const gone = item({ id: "d2", kind: "discount", amount: "-200.00", appliesToItemId: "fee", cancelledAt: "2026-12-02T00:00:00Z" })
+
+  test("the charge less what was already taken off it, ignoring cancelled lines", () => {
+    expect(remainingCents(fee, [fee])).toBe(100000)
+    expect(remainingCents(fee, [fee, earlier])).toBe(70000)
+    expect(remainingCents(fee, [fee, earlier, gone])).toBe(70000)
+  })
+
+  test("a draft is checked against that, not the original amount", () => {
+    const all = [fee, earlier]
+    const over = validateAdjust(draft({ kind: "discount", amount: "700.01", appliesToItemId: "fee" }), all)
+    expect(over.body).toBeNull()
+    expect(over.errors?.amount).toContain("700.00")
+    expect(validateAdjust(draft({ kind: "discount", amount: "700", appliesToItemId: "fee" }), all).errors).toBeNull()
   })
 })

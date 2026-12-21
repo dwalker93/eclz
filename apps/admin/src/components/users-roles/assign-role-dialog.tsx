@@ -109,7 +109,7 @@ function AssignForm({
     setErrors({})
     setServerError(null)
     onSaving(true)
-    assign.mutate(checked.body, {
+    assign.mutate({ ...checked.body, roleId: roles.find((r) => r.name === roleName)?.id }, {
       onSuccess: (r) => onDone(r.created ? `${roleName} was given to ${user.name || "the user"}.` : `${user.name || "The user"} already had ${roleName} there.`),
       onError: (e) => setServerError(e instanceof ApiError ? e.message : "Could not give the role."),
       onSettled: () => onSaving(false),

@@ -31,7 +31,8 @@ test.describe.serial("results", () => {
     await page.getByRole("dialog").getByRole("button", { name: "Close exam" }).click();
     await expect.poll(async () => (await first<{ status: string }>("SELECT status FROM exam WHERE title = 'Science Paper 1'"))?.status).toBe("closed");
 
-    await page.getByRole("button", { name: /^Release 3 results$/ }).click();
+    await page.getByRole("button", { name: "Release results", exact: true }).click();
+    await expect(page.getByRole("dialog")).toContainText("3 of them are in the branches you can see");
     await page.getByRole("dialog").getByRole("button", { name: "Release results" }).click();
     await expect.poll(async () => (await resultOf("Science Paper 1", "Amaya Silva"))?.released_at).not.toBeNull();
     expect((await rows("SELECT 1 FROM exam_result r JOIN exam e ON e.id = r.exam_id WHERE e.title = 'Science Paper 1' AND r.released_at IS NOT NULL")).length).toBe(3);
@@ -53,7 +54,7 @@ test.describe.serial("results", () => {
 
   test("override a released online result", async ({ page }) => {
     await pick(page, "Maths Quiz 1");
-    await page.getByRole("button", { name: /^Release \d+ results?$/ }).click();
+    await page.getByRole("button", { name: "Release results", exact: true }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Release results" }).click();
     await expect.poll(async () => (await resultOf("Maths Quiz 1", "Amaya Silva"))?.released_at).not.toBeNull();
     await page.getByRole("button", { name: "View the result of Amaya Silva" }).click();

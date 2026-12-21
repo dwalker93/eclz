@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { MARK_BATCH, PartialSaveError, inBatches, sendInBatches } from "./mark-batches"
+import { MARK_BATCH, PartialSaveError, acceptedEntries, inBatches, sendInBatches } from "./mark-batches"
 import type { MarkEntry, MarkResult } from "./types"
 
 const entries = (n: number): MarkEntry[] => Array.from({ length: n }, (_, i) => ({ studentId: `s${i}`, status: "present" as const }))
@@ -56,5 +56,20 @@ describe("sendInBatches", () => {
     let calls = 0
     const r = await sendInBatches([], (b) => (calls++, ok(b)))
     expect([calls, r]).toEqual([0, { marked: 0, changed: 0, notifications: 0 }])
+  })
+})
+
+describe("the entries a save got in", () => {
+  const five = [1, 2, 3, 4, 5]
+
+  test("all of them after a success, none after a plain failure or a failure of another kind", () => {
+    expect(acceptedEntries(five)).toEqual(five)
+    expect(acceptedEntries(five, new Error("offline"))).toEqual([])
+    expect(acceptedEntries(five, "nope")).toEqual([])
+  })
+
+  test("after a part-way stop, the ones before the batch that failed", () => {
+    expect(acceptedEntries(five, new PartialSaveError(3, 5, new Error("x")))).toEqual([1, 2, 3])
+    expect(acceptedEntries(five, new PartialSaveError(0, 5, new Error("x")))).toEqual([])
   })
 })

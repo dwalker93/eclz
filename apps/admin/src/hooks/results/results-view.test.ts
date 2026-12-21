@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
-import { RESULT_PAGE_SIZE, canOverride, examPickerQuery, hasActiveFilters, marksText, resultActions, rosterQuery } from "./results-view"
-import type { RosterParams } from "./types"
+import { EXAM_PICKER_LIMIT, RESULT_PAGE_SIZE, canOverride, currentRow, examPickerQuery, hasActiveFilters, marksText, resultActions, rosterQuery } from "./results-view"
+import type { RosterParams, RosterRow } from "./types"
 
 const params = (over: Partial<RosterParams> = {}): RosterParams => ({ examId: "e1", page: 0, search: "", courseId: "all", branchId: "all", state: "all", source: "all", ...over })
 
@@ -78,5 +78,28 @@ describe("canOverride", () => {
     expect(canOverride({ mode: "online_mcq" }, "unreleased")).toBe(false)
     expect(canOverride({ mode: "online_mcq" }, "not_entered")).toBe(false)
     expect(canOverride({ mode: "paper" }, "released")).toBe(false)
+  })
+})
+
+describe("currentRow", () => {
+  const stale: RosterRow = { studentId: "s1", studentNo: "S-1", name: "Ann", courseId: "c", courseName: "Maths", branchId: "b", branchName: "Main", marks: "30.00", grade: "B", remarks: "neat", source: "manual", state: "unreleased", releasedAt: null, attempts: 0 }
+  const result = { marks: "42.00", grade: "A", remarks: "better", source: "manual_override" as const, releasedAt: "2027-03-01T00:00:00Z", updatedAt: "2027-03-01T00:00:00Z", attemptId: null }
+
+  test("with no detail yet the register row stands", () => {
+    expect(currentRow(stale, undefined)).toBe(stale)
+  })
+
+  test("the result read now wins: marks, grade, remarks, source, and the release state that gates the actions", () => {
+    expect(currentRow(stale, { result: result as never })).toEqual({ ...stale, marks: "42.00", grade: "A", remarks: "better", source: "manual_override", releasedAt: "2027-03-01T00:00:00Z", state: "released" })
+    expect(currentRow(stale, { result: { ...result, releasedAt: null } as never }).state).toBe("unreleased")
+  })
+
+  test("a result that is gone is not entered", () => {
+    expect(currentRow(stale, { result: null })).toEqual({ ...stale, marks: null, grade: null, remarks: null, source: null, releasedAt: null, state: "not_entered" })
+  })
+
+  test("the exam picker asks for a known page size", () => {
+    expect(EXAM_PICKER_LIMIT).toBe(50)
+    expect(examPickerQuery("").get("limit")).toBe(String(EXAM_PICKER_LIMIT))
   })
 })

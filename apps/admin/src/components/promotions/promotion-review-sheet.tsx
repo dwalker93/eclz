@@ -1,593 +1,283 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
+import type { ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@workspace/ui/components/dialog"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
-import { Separator } from "@workspace/ui/components/separator"
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@workspace/ui/components/sheet"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@workspace/ui/components/table"
-import { cn } from "@workspace/ui/lib/utils"
-import {
-  BanIcon,
-  CircleAlertIcon,
-  CircleCheckIcon,
-  InfoIcon,
-  TriangleAlertIcon,
-} from "lucide-react"
+import { Input } from "@workspace/ui/components/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@workspace/ui/components/select"
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@workspace/ui/components/sheet"
+import { Skeleton } from "@workspace/ui/components/skeleton"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@workspace/ui/components/table"
+import { BadgeCheckIcon, CalendarIcon, ChevronLeftIcon, ChevronRightIcon, InfoIcon, PencilIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react"
 
 import { PromotionStatusBadge } from "@/components/promotions/promotion-status-badge"
-import {
-  getPromotionDecisionLabel,
-  getPromotionRunSummary,
-  promotionDecisionOptions,
-  type PromotionDecision,
-  type PromotionItemRecord,
-  type PromotionRunRecord,
-} from "@/lib/promotions-data"
-import { formatDisplayDate, formatDateTime } from "@/lib/students-data"
+import { clampPage, pageCount, shownRange } from "@/hooks/exams/exam-view"
+import { ALL, REVIEW_PAGE_SIZE, canConfirm, classText, confirmBlockedReason, countsText, decisionLabels, decisionOptions, formatDay, hasReviewFilters } from "@/hooks/promotions/promotions-view"
+import type { DecisionFilter, ReviewItem, RunRow } from "@/hooks/promotions/types"
+import { usePromotionReview } from "@/hooks/promotions/use-promotions"
+import { useOrganization } from "@/hooks/organization/use-organization"
+import { formatInstant } from "@/hooks/payments/payment-view"
+import { ApiError } from "@/lib/api-client"
 
-type PromotionReviewSheetProps = {
-  run: PromotionRunRecord | null
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  onConfirmed: (run: PromotionRunRecord) => void
-}
-
-const decisionStyles: Record<PromotionDecision, string> = {
-  move:
-    "border-emerald-600/20 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/20 dark:text-emerald-400",
-  stay:
-    "border-sky-600/20 bg-sky-500/10 text-sky-700 dark:border-sky-400/20 dark:text-sky-400",
-  skip: "border-border bg-muted text-muted-foreground",
-  needs_review:
-    "border-amber-600/20 bg-amber-500/10 text-amber-700 dark:border-amber-400/20 dark:text-amber-400",
-}
-
+/**
+ * One run for review: its header and counts, then the items one page at a time (search, decision filter). A draft can be edited item by item, have its
+ * date changed, be discarded or be confirmed; a finished run is read-only. The sheet keeps the run it was opened with, and the result of an action
+ * shows inside it, because the sheet comes back after each dialog.
+ */
 export function PromotionReviewSheet({
-  run,
+  run: opened,
   open,
   onOpenChange,
-  onConfirmed,
-}: PromotionReviewSheetProps) {
-  const [decisions, setDecisions] = useState<
-    Record<string, PromotionDecision>
-  >({})
-  const [confirmOpen, setConfirmOpen] = useState(false)
+  notice,
+  onDismissNotice,
+  onEditItem,
+  onDate,
+  onDiscard,
+  onConfirm,
+}: {
+  run: RunRow | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  notice: string | null
+  onDismissNotice: () => void
+  onEditItem: (run: RunRow, item: ReviewItem) => void
+  onDate: (run: RunRow) => void
+  onDiscard: (run: RunRow) => void
+  onConfirm: (run: RunRow) => void
+}) {
   const headerRef = useRef<HTMLDivElement>(null)
+  const timeZone = useOrganization().data?.timezone ?? null
+  const [input, setInput] = useState("")
+  const [search, setSearch] = useState("")
+  const [decision, setDecision] = useState<DecisionFilter>("all")
+  const [page, setPage] = useState(0)
+
+  // A different run starts from the first page with no filters.
+  const runId = opened?.id ?? null
+  useEffect(() => {
+    setInput("")
+    setSearch("")
+    setDecision("all")
+    setPage(0)
+  }, [runId])
 
   useEffect(() => {
-    setDecisions(
-      run
-        ? Object.fromEntries(run.items.map((item) => [item.id, item.decision]))
-        : {}
-    )
-    setConfirmOpen(false)
-  }, [run])
+    const t = window.setTimeout(() => {
+      setSearch(input.trim())
+      setPage(0)
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [input])
 
-  const items: PromotionItemRecord[] = run
-    ? run.items.map((item) => ({
-        ...item,
-        decision: decisions[item.id] ?? item.decision,
-      }))
-    : []
-  const summary = getPromotionRunSummary(items)
-  const readOnly = run?.status !== "draft"
-  const canConfirm = !readOnly && summary.needsReview === 0
+  const query = usePromotionReview({ runId: open ? runId : null, search, decision, page })
+  const settled = query.data !== undefined && !query.isPlaceholderData && query.data.run.id === runId
+  const run = settled ? query.data!.run : opened
+  const items = settled ? query.data!.items : null
+  const total = settled ? query.data!.total : 0
+  const totalPages = pageCount(total, REVIEW_PAGE_SIZE)
+  const currentPage = Math.min(page, totalPages - 1) + 1
 
-  function setDecision(itemId: string, decision: PromotionDecision) {
-    setDecisions((previous) => ({ ...previous, [itemId]: decision }))
-  }
+  useEffect(() => {
+    if (query.data && !query.isPlaceholderData && page > clampPage(page, total, REVIEW_PAGE_SIZE)) setPage(clampPage(page, total, REVIEW_PAGE_SIZE))
+  }, [query.data, query.isPlaceholderData, page, total])
 
-  function resetDecisions() {
-    if (!run) return
-    setDecisions(
-      Object.fromEntries(run.items.map((item) => [item.id, item.decision]))
-    )
-  }
+  const draft = run?.status === "draft"
+  const blocked = run ? confirmBlockedReason(run) : null
+  const anyFilter = hasReviewFilters({ search, decision })
+  const loadError = query.error ? (query.error instanceof ApiError ? query.error.message : "Could not load the run.") : null
+  const range = items ? shownRange(currentPage - 1, items.length, total, REVIEW_PAGE_SIZE) : null
+  const busy = query.isFetching && !query.isError
 
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent side="right" initialFocus={headerRef} className="w-full gap-0 overflow-y-auto p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-4xl">
+        {run ? (
+          <>
+            <SheetHeader ref={headerRef} tabIndex={-1} className="border-b p-6 pr-14 outline-none">
+              <SheetTitle className="flex flex-wrap items-center gap-2 text-lg">
+                {run.effectiveDate ? `Promotion effective ${formatDay(run.effectiveDate)}` : "Promotion run"}
+                <PromotionStatusBadge status={run.status} />
+              </SheetTitle>
+              <SheetDescription>
+                {run.students} {run.students === 1 ? "student" : "students"} · {run.items} {run.items === 1 ? "item" : "items"} · made by {run.performedBy} on {formatInstant(run.performedAt, timeZone)}
+                {run.confirmedAt ? ` · confirmed ${formatInstant(run.confirmedAt, timeZone)}` : ""}
+                {run.note ? ` · ${run.note}` : ""}
+              </SheetDescription>
+            </SheetHeader>
+
+            <div className="flex flex-col gap-5 p-6">
+              {notice ? (
+                <div role="status" className="flex items-start justify-between gap-3 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
+                  <div className="flex items-start gap-2">
+                    <InfoIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <span>{notice}</span>
+                  </div>
+                  <Button variant="ghost" size="icon-xs" onClick={onDismissNotice} aria-label="Dismiss notice">
+                    <XIcon />
+                  </Button>
+                </div>
+              ) : null}
+
+              <section aria-label="Run summary" className="flex flex-col gap-3">
+                <p className="text-sm text-muted-foreground">{countsText(run.counts)}</p>
+                {draft ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button variant="outline" size="sm" onClick={() => onDate(run)}>
+                      <CalendarIcon data-icon="inline-start" />
+                      Change date
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={() => onDiscard(run)}>
+                      <Trash2Icon data-icon="inline-start" />
+                      Discard run
+                    </Button>
+                    <Button size="sm" disabled={!canConfirm(run)} onClick={() => onConfirm(run)}>
+                      <BadgeCheckIcon data-icon="inline-start" />
+                      Confirm promotion
+                    </Button>
+                    {blocked ? <span className="text-xs text-muted-foreground">{blocked}</span> : null}
+                  </div>
+                ) : null}
+              </section>
+
+              <section aria-label="Items" className="flex flex-col gap-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="relative">
+                    <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                    <Input type="search" value={input} onChange={(e) => setInput(e.target.value)} placeholder="Student name or number" aria-label="Search items" maxLength={100} className="pl-8" />
+                  </div>
+                  <Select items={decisionOptions()} value={decision} onValueChange={(v) => { setDecision((v ?? ALL) as DecisionFilter); setPage(0) }}>
+                    <SelectTrigger className="w-full" aria-label="Filter by decision">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {decisionOptions().map((o) => (
+                        <SelectItem key={o.value} value={o.value}>
+                          {o.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {loadError ? (
+                  <div role="alert" className="flex items-center gap-3 text-sm text-destructive">
+                    <span>{loadError}</span>
+                    <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
+                      Try again
+                    </Button>
+                  </div>
+                ) : null}
+
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="text-muted-foreground">Student</TableHead>
+                      <TableHead className="text-muted-foreground">Class</TableHead>
+                      <TableHead className="text-muted-foreground">Decision</TableHead>
+                      <TableHead className="w-20 text-right">
+                        <span className="sr-only">Actions</span>
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody aria-busy={busy}>
+                    {!settled && !loadError ? (
+                      <ItemsSkeleton />
+                    ) : items && items.length > 0 ? (
+                      items.map((i) => (
+                        <TableRow key={i.id}>
+                          <TableCell className="py-3 align-top">
+                            <div className="flex flex-col">
+                              <span className="font-medium">{i.studentName}</span>
+                              <span className="text-xs text-muted-foreground">
+                                {i.studentNo} · {i.gradeFrom ?? "No grade"}
+                                {i.gradeTo ? ` → ${i.gradeTo}` : ""}
+                              </span>
+                            </div>
+                          </TableCell>
+                          <TableCell className="align-top text-sm">{i.from ? <ClassChange from={classText(i.from)} to={i.to ? classText(i.to) : null} /> : <span className="text-muted-foreground">No class enrolment</span>}</TableCell>
+                          <TableCell className="align-top">
+                            <div className="flex flex-col gap-1">
+                              <Badge variant={i.decision === "needs_review" ? "destructive" : "secondary"} className="w-fit">
+                                {decisionLabels[i.decision]}
+                              </Badge>
+                              {i.note ? <span className="text-xs text-muted-foreground">{i.note}</span> : null}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right align-top">
+                            {draft ? (
+                              <Button variant="ghost" size="sm" onClick={() => onEditItem(run, i)} aria-label={`Edit ${i.studentName}`}>
+                                <PencilIcon data-icon="inline-start" />
+                                Edit
+                              </Button>
+                            ) : null}
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    ) : (
+                      <TableRow>
+                        <TableCell colSpan={4} className="h-32 text-center text-sm text-muted-foreground">
+                          {loadError ? "The items could not be loaded." : anyFilter ? "No items match the filters." : "This run has no items."}
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm text-muted-foreground" aria-live="polite">
+                    {range ? (
+                      <>
+                        Showing <span className="tabular-nums">{range.from}–{range.to}</span> of <span className="tabular-nums">{range.total}</span> items
+                      </>
+                    ) : (
+                      "No items to show"
+                    )}
+                  </p>
+                  <div className="flex items-center gap-1">
+                    <Button variant="ghost" size="sm" onClick={() => setPage(Math.max(0, currentPage - 2))} disabled={currentPage === 1 || busy} aria-label="Previous page of items">
+                      <ChevronLeftIcon aria-hidden="true" />
+                      Previous
+                    </Button>
+                    <span className="px-1 text-sm tabular-nums text-muted-foreground">
+                      {currentPage} / {totalPages}
+                    </span>
+                    <Button variant="ghost" size="sm" onClick={() => setPage(currentPage)} disabled={currentPage === totalPages || busy} aria-label="Next page of items">
+                      Next
+                      <ChevronRightIcon aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </>
+        ) : null}
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+function ClassChange({ from, to }: { from: string; to: string | null }): ReactNode {
+  return (
+    <div className="flex flex-col">
+      <span>{from}</span>
+      {to ? <span className="text-xs text-muted-foreground">→ {to}</span> : null}
+    </div>
+  )
+}
+
+function ItemsSkeleton() {
   return (
     <>
-      <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent
-          side="right"
-          initialFocus={headerRef}
-          className="w-full gap-0 overflow-y-auto p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-5xl"
-        >
-          {run ? (
-            <>
-              <SheetHeader
-                ref={headerRef}
-                tabIndex={-1}
-                className="border-b p-6 pr-14 outline-none"
-              >
-                <SheetTitle className="text-lg">{run.title}</SheetTitle>
-                <SheetDescription>
-                  {run.scopeBranch} · {run.scopeGrade} ·{" "}
-                  {run.scopeCourseGroup}
-                </SheetDescription>
-                <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                  <PromotionStatusBadge status={run.status} />
-                  <Badge variant="outline" className="rounded-full">
-                    Effective {formatDisplayDate(run.effectiveDate)}
-                  </Badge>
-                  <Badge variant="outline" className="rounded-full">
-                    {items.length} {items.length === 1 ? "item" : "items"}
-                  </Badge>
-                  <Badge variant="outline" className="rounded-full">
-                    Created {formatDateTime(run.performedAt)}
-                  </Badge>
-                </div>
-              </SheetHeader>
-
-              <div className="flex flex-col gap-6 p-6">
-                {run.status === "draft" ? (
-                  <div className="flex items-start gap-2 rounded-lg border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-                    <InfoIcon
-                      className="mt-0.5 size-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      This is a draft review. Changing decisions only updates
-                      this preview; no grade, class, enrollment or billing
-                      record changes before confirmation.
-                    </span>
-                  </div>
-                ) : run.status === "confirmed" ? (
-                  <div className="flex items-start gap-2 rounded-lg border border-emerald-600/20 bg-emerald-500/10 px-3 py-2.5 text-sm text-emerald-800 dark:text-emerald-300">
-                    <CircleCheckIcon
-                      className="mt-0.5 size-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      Confirmed
-                      {run.confirmedAt
-                        ? ` on ${formatDateTime(run.confirmedAt)}`
-                        : ""}
-                      . This historical run is read-only in the demo.
-                    </span>
-                  </div>
-                ) : (
-                  <div className="flex items-start gap-2 rounded-lg border bg-muted/40 px-3 py-2.5 text-sm text-muted-foreground">
-                    <BanIcon
-                      className="mt-0.5 size-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      This run was discarded and is read-only. Nothing from this
-                      proposal was applied.
-                    </span>
-                  </div>
-                )}
-
-                <section className="flex flex-col gap-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold">Decision summary</h3>
-                    <span className="text-xs text-muted-foreground">
-                      {run.note}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    <SummaryTile
-                      label="Move"
-                      value={summary.move}
-                      tone="move"
-                    />
-                    <SummaryTile
-                      label="Stay"
-                      value={summary.stay}
-                      tone="stay"
-                    />
-                    <SummaryTile
-                      label="Skip"
-                      value={summary.skip}
-                      tone="skip"
-                    />
-                    <SummaryTile
-                      label="Needs review"
-                      value={summary.needsReview}
-                      tone="needs_review"
-                    />
-                  </div>
-                </section>
-
-                <section className="flex flex-col gap-2 rounded-lg border bg-muted/30 p-3">
-                  <h3 className="text-sm font-semibold">How decisions behave</h3>
-                  <ul className="grid grid-cols-1 gap-1.5 text-xs text-muted-foreground sm:grid-cols-2">
-                    <li>
-                      <span className="font-medium text-foreground">Move</span>{" "}
-                      creates next-grade class placement from the effective
-                      date.
-                    </li>
-                    <li>
-                      <span className="font-medium text-foreground">Stay</span>{" "}
-                      advances the grade but pins the enrollment billing grade.
-                    </li>
-                    <li>
-                      <span className="font-medium text-foreground">Skip</span>{" "}
-                      leaves the current grade and class unchanged.
-                    </li>
-                    <li>
-                      <span className="font-medium text-foreground">
-                        Needs review
-                      </span>{" "}
-                      blocks confirmation until resolved.
-                    </li>
-                  </ul>
-                </section>
-
-                <Separator />
-
-                <section className="flex flex-col gap-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold">Review items</h3>
-                    <span className="text-xs text-muted-foreground">
-                      One item per active class enrollment
-                    </span>
-                  </div>
-
-                  {items.length > 0 ? (
-                    <div className="rounded-lg border">
-                      <Table className="min-w-[780px] table-fixed">
-                        <colgroup>
-                          <col className="w-[150px]" />
-                          <col className="w-[190px]" />
-                          <col className="w-[190px]" />
-                          <col className="w-[190px]" />
-                          <col />
-                        </colgroup>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead className="pl-3 whitespace-normal text-muted-foreground">
-                              Student
-                            </TableHead>
-                            <TableHead className="whitespace-normal text-muted-foreground">
-                              Current grade / class
-                            </TableHead>
-                            <TableHead className="whitespace-normal text-muted-foreground">
-                              Proposed next class
-                            </TableHead>
-                            <TableHead className="whitespace-normal text-muted-foreground">
-                              Decision
-                            </TableHead>
-                            <TableHead className="pr-3 whitespace-normal text-muted-foreground">
-                              Reason / warning
-                            </TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {items.map((item) => (
-                            <TableRow key={item.id}>
-                              <TableCell className="pl-3 whitespace-normal">
-                                <div className="flex flex-col">
-                                  <span className="font-medium">
-                                    {item.studentName}
-                                  </span>
-                                  <span className="text-xs text-muted-foreground">
-                                    {item.studentNo}
-                                  </span>
-                                </div>
-                              </TableCell>
-                              <TableCell className="whitespace-normal">
-                                <div className="flex flex-col">
-                                  <span>{item.currentGrade}</span>
-                                  <span className="text-xs text-muted-foreground">
-                                    {item.currentClass} ·{" "}
-                                    {item.currentBranch}
-                                  </span>
-                                </div>
-                              </TableCell>
-                              <TableCell className="whitespace-normal">
-                                <div className="flex flex-col">
-                                  <span>
-                                    {item.proposedCourseName ??
-                                      "No next class matched"}
-                                  </span>
-                                  {item.billingGradeName ? (
-                                    <span className="text-xs text-sky-700 dark:text-sky-400">
-                                      Billing grade stays{" "}
-                                      {item.billingGradeName}
-                                    </span>
-                                  ) : null}
-                                </div>
-                              </TableCell>
-                              <TableCell className="whitespace-normal">
-                                {readOnly ? (
-                                  <DecisionBadge decision={item.decision} />
-                                ) : (
-                                  <Select
-                                    items={promotionDecisionOptions}
-                                    value={item.decision}
-                                    onValueChange={(value) =>
-                                      setDecision(
-                                        item.id,
-                                        (value ??
-                                          "needs_review") as PromotionDecision
-                                      )
-                                    }
-                                  >
-                                    <SelectTrigger
-                                      className="w-[170px]"
-                                      aria-label={`Decision for ${item.studentName}`}
-                                    >
-                                      <SelectValue />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      {promotionDecisionOptions.map((option) => (
-                                        <SelectItem
-                                          key={option.value}
-                                          value={option.value}
-                                        >
-                                          {option.label}
-                                        </SelectItem>
-                                      ))}
-                                    </SelectContent>
-                                  </Select>
-                                )}
-                              </TableCell>
-                              <TableCell className="pr-3 whitespace-normal">
-                                {item.note ? (
-                                  <span
-                                    className={cn(
-                                      "flex items-start gap-1.5 text-xs",
-                                      item.decision === "needs_review"
-                                        ? "text-amber-700 dark:text-amber-400"
-                                        : "text-muted-foreground"
-                                    )}
-                                  >
-                                    {item.decision === "needs_review" ? (
-                                      <TriangleAlertIcon
-                                        className="mt-0.5 size-3.5 shrink-0"
-                                        aria-hidden="true"
-                                      />
-                                    ) : (
-                                      <InfoIcon
-                                        className="mt-0.5 size-3.5 shrink-0"
-                                        aria-hidden="true"
-                                      />
-                                    )}
-                                    {item.note}
-                                  </span>
-                                ) : (
-                                  <span className="text-xs text-muted-foreground">
-                                    —
-                                  </span>
-                                )}
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-8 text-center">
-                      <div className="flex size-8 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                        <InfoIcon className="size-4" aria-hidden="true" />
-                      </div>
-                      <span className="text-sm font-medium">
-                        No review items in this run
-                      </span>
-                      <p className="max-w-sm text-sm text-muted-foreground">
-                        Nothing is proposed for this cohort, so there is no
-                        grade or class placement to confirm.
-                      </p>
-                    </div>
-                  )}
-                </section>
-              </div>
-
-              <div className="sticky bottom-0 flex flex-wrap items-center justify-end gap-2 border-t bg-popover p-4">
-                <span className="mr-auto text-xs text-muted-foreground">
-                  {readOnly
-                    ? "Read-only sample run"
-                    : canConfirm
-                      ? "All items resolved. Confirmation is the only step that would apply changes."
-                      : `${summary.needsReview} ${
-                          summary.needsReview === 1 ? "item needs" : "items need"
-                        } review before confirmation.`}
-                </span>
-                {!readOnly && run.items.length > 0 ? (
-                  <Button variant="ghost" onClick={resetDecisions}>
-                    Reset decisions
-                  </Button>
-                ) : null}
-                <Button variant="outline" onClick={() => onOpenChange(false)}>
-                  Close
-                </Button>
-                {!readOnly && run.items.length > 0 ? (
-                  <Button
-                    onClick={() => setConfirmOpen(true)}
-                    disabled={!canConfirm}
-                  >
-                    Confirm run
-                  </Button>
-                ) : null}
-              </div>
-            </>
-          ) : null}
-        </SheetContent>
-      </Sheet>
-
-      {run ? (
-        <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-          <DialogContent className="sm:max-w-lg">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <TriangleAlertIcon
-                  className="size-4 text-amber-500"
-                  aria-hidden="true"
-                />
-                Confirm promotion run
-              </DialogTitle>
-              <DialogDescription>
-                Review the impact summary for “{run.title}”. No changes occur
-                before confirmation.
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="flex flex-col gap-4">
-              <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
-                <ConfirmField
-                  label="Effective date"
-                  value={formatDisplayDate(run.effectiveDate)}
-                />
-                <ConfirmField label="Items" value={String(summary.total)} />
-                <ConfirmField label="Branch scope" value={run.scopeBranch} />
-                <ConfirmField label="Grade scope" value={run.scopeGrade} />
-              </dl>
-
-              <ul className="flex flex-col gap-2 text-sm">
-                <li className="flex items-start gap-2">
-                  <Badge
-                    variant="outline"
-                    className={cn(
-                      "rounded-full",
-                      decisionStyles.move
-                    )}
-                  >
-                    Move
-                  </Badge>
-                  <span>
-                    {summary.move} — a next-grade class placement is created
-                    from {formatDisplayDate(run.effectiveDate)}.
-                  </span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <Badge
-                    variant="outline"
-                    className={cn("rounded-full", decisionStyles.stay)}
-                  >
-                    Stay
-                  </Badge>
-                  <span>
-                    {summary.stay} — the grade advances but the enrollment
-                    billing grade is pinned to the current grade.
-                  </span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <Badge
-                    variant="outline"
-                    className={cn("rounded-full", decisionStyles.skip)}
-                  >
-                    Skip
-                  </Badge>
-                  <span>{summary.skip} — no grade or class change.</span>
-                </li>
-                {summary.needsReview > 0 ? (
-                  <li className="flex items-start gap-2">
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        "rounded-full",
-                        decisionStyles.needs_review
-                      )}
-                    >
-                      Review
-                    </Badge>
-                    <span>
-                      {summary.needsReview} — left unchanged until resolved.
-                    </span>
-                  </li>
-                ) : null}
-              </ul>
-
-              <div className="flex items-start gap-2 rounded-md border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-                <CircleAlertIcon
-                  className="mt-0.5 size-4 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>
-                  Confirmation is the only step that would apply changes. In
-                  this UI demo it closes the preview only — no student grade,
-                  class enrollment or billing record is changed.
-                </span>
-              </div>
-            </div>
-
-            <DialogFooter className="gap-2">
-              <Button variant="outline" onClick={() => setConfirmOpen(false)}>
-                Cancel
-              </Button>
-              <Button
-                onClick={() => {
-                  setConfirmOpen(false)
-                  onOpenChange(false)
-                  onConfirmed(run)
-                }}
-              >
-                Confirm run (demo)
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      ) : null}
+      {Array.from({ length: 5 }).map((_, index) => (
+        <TableRow key={index}>
+          <TableCell className="py-3"><Skeleton className="h-3.5 w-40" /></TableCell>
+          <TableCell><Skeleton className="h-3.5 w-36" /></TableCell>
+          <TableCell><Skeleton className="h-5 w-24 rounded-full" /></TableCell>
+          <TableCell><Skeleton className="ml-auto h-7 w-14 rounded-md" /></TableCell>
+        </TableRow>
+      ))}
     </>
-  )
-}
-
-function SummaryTile({
-  label,
-  value,
-  tone,
-}: {
-  label: string
-  value: number
-  tone: PromotionDecision
-}) {
-  return (
-    <div className={cn("flex flex-col gap-0.5 rounded-lg border p-3", decisionStyles[tone])}>
-      <span className="text-2xl font-semibold tabular-nums">{value}</span>
-      <span className="text-xs font-medium">{label}</span>
-    </div>
-  )
-}
-
-function DecisionBadge({ decision }: { decision: PromotionDecision }) {
-  return (
-    <Badge
-      variant="outline"
-      className={cn("rounded-full", decisionStyles[decision])}
-    >
-      {getPromotionDecisionLabel(decision)}
-    </Badge>
-  )
-}
-
-function ConfirmField({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-        {label}
-      </dt>
-      <dd className="text-sm">{value}</dd>
-    </div>
   )
 }

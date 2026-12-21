@@ -1,8 +1,9 @@
 import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { branch, guardian, lecturer, staffRoleAssignment, student, studentBranch, studentGuardian, user } from "@workspace/db/schema";
-import { branchScope, guardianInScope } from "./authorization";
+import { branchScope, canonicalUuid, guardianInScope } from "./authorization";
 import { ServiceError } from "./errors";
 import { sqlCount } from "./lookups";
+import { normalizeSriLankaPhone } from "./notifications";
 import { type Db } from "./types";
 
 const SNAPSHOT = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
@@ -30,8 +31,8 @@ export interface GuardianListRow {
  * NIC and email are returned by the detail read only, which already needs the permission that edits them; the list never carries them.
  */
 export function createGuardianAdminService(db: Db) {
-  async function scopeOf(actor: string): Promise<"all" | string[]> {
-    const scope = await branchScope(db, actor, "guardians.manage");
+  async function scopeOf(actor: string, q: Parameters<typeof branchScope>[0] = db): Promise<"all" | string[]> {
+    const scope = await branchScope(q, actor, "guardians.manage");
     if (scope !== "all" && scope.length === 0) throw new ServiceError("forbidden", "You may not do this (guardians.manage).");
     return scope;
   }
@@ -71,10 +72,11 @@ export function createGuardianAdminService(db: Db) {
       const offset = Math.max(input.offset ?? 0, 0);
       const empty = { guardians: [] as GuardianListRow[], total: 0 };
       // A branch filter outside the viewer's branches would tell them where a guardian's other children are.
-      if (input.branchId && scope !== "all" && !scope.includes(input.branchId)) return empty;
+      const branchId = input.branchId ? canonicalUuid(input.branchId) : undefined;
+      if (branchId && scope !== "all" && !scope.includes(branchId)) return empty;
       const where: (SQL | undefined)[] = [];
       if (scope !== "all") where.push(hasChildIn(sql.raw('"guardian"."id"'), scope));
-      if (input.branchId) where.push(hasChildIn(sql.raw('"guardian"."id"'), [input.branchId]));
+      if (branchId) where.push(hasChildIn(sql.raw('"guardian"."id"'), [branchId]));
       if (input.link === "linked") where.push(sql`EXISTS (SELECT 1 FROM ${studentGuardian} sg WHERE sg.guardian_id = "guardian"."id")`);
       if (input.link === "unlinked") where.push(sql`NOT EXISTS (SELECT 1 FROM ${studentGuardian} sg WHERE sg.guardian_id = "guardian"."id")`);
       if (input.login === "with") where.push(sql`${guardian.userId} IS NOT NULL`);
@@ -82,7 +84,16 @@ export function createGuardianAdminService(db: Db) {
       const search = input.search?.trim();
       if (search) {
         const like = `%${likeEscape(search)}%`;
-        where.push(sql`(${guardian.fullName} ILIKE ${like} ESCAPE '\\' OR ${guardian.phone} ILIKE ${like} ESCAPE '\\')`);
+        // A phone pasted as it is shown ("077 123 4567", "+94 77 123 4567") matches the stored number: digits against digits, and a full number by its last nine.
+        // Only a search written like a number is read as one; "100%" or "Anula 5" stay plain text searches.
+        const phoneLike = /^[\d\s+\-().]+$/.test(search);
+        const digits = phoneLike ? search.replace(/\D/g, "") : "";
+        const full = phoneLike ? normalizeSriLankaPhone(search) : null;
+        const stored = sql`regexp_replace(coalesce(${guardian.phone}, ''), '[^0-9]', '', 'g')`;
+        const phoneAlso: SQL[] = [];
+        if (digits.length >= 3) phoneAlso.push(sql`${stored} LIKE ${`%${digits}%`}`);
+        if (full) phoneAlso.push(sql`right(${stored}, 9) = ${full.slice(-9)}`);
+        where.push(sql`(${guardian.fullName} ILIKE ${like} ESCAPE '\\' OR ${guardian.phone} ILIKE ${like} ESCAPE '\\'${phoneAlso.length ? sql` OR ${sql.join(phoneAlso, sql` OR `)}` : sql``})`);
       }
       const cond = and(...where);
       return db.transaction(async (tx) => {
@@ -116,11 +127,12 @@ export function createGuardianAdminService(db: Db) {
 
     /** One guardian in full, with the children the viewer may see. */
     async detail(input: { actor: string; id: string }) {
-      const scope = await scopeOf(input.actor);
-      const [g] = await db.select({ id: guardian.id }).from(guardian).where(eq(guardian.id, input.id));
-      if (!g) throw new ServiceError("not_found", "Guardian not found.");
-      if (!(await guardianInScope(db, input.actor, input.id))) throw new ServiceError("forbidden", "You may not do this (guardians.manage).");
+      // The access check and the detail are read in one snapshot, so a link removed in between cannot leave a record the viewer no longer qualifies for.
       return db.transaction(async (tx) => {
+        const scope = await scopeOf(input.actor, tx);
+        const [g] = await tx.select({ id: guardian.id }).from(guardian).where(eq(guardian.id, input.id));
+        if (!g) throw new ServiceError("not_found", "Guardian not found.");
+        if (!(await guardianInScope(tx, input.actor, input.id))) throw new ServiceError("forbidden", "You may not do this (guardians.manage).");
         const [r] = await tx
           .select({
             id: guardian.id,

@@ -9,7 +9,7 @@ import { Skeleton } from "@workspace/ui/components/skeleton"
 import { CheckIcon, ClipboardListIcon, HistoryIcon, ListChecksIcon, PencilIcon, UserIcon, WrenchIcon, XIcon } from "lucide-react"
 
 import { ResultSourceBadge, ResultStateBadge } from "@/components/results/result-status-badge"
-import { canOverride, marksText } from "@/hooks/results/results-view"
+import { canOverride, currentRow, marksText } from "@/hooks/results/results-view"
 import type { ResultDetail, RosterExam, RosterRow } from "@/hooks/results/types"
 import { useResultDetail } from "@/hooks/results/use-results"
 import { useOrganization } from "@/hooks/organization/use-organization"
@@ -39,6 +39,8 @@ export function ResultDetailSheet({
   const timeZone = useOrganization().data?.timezone ?? null
   const detail = useResultDetail(open && exam && row ? exam.id : null, open && row ? row.studentId : null)
   const d = detail.data && row && detail.data.student.id === row.studentId ? detail.data : undefined
+  // The header, the gates and the marks form follow the result as read now, not the register row the sheet was opened from.
+  const now = row ? currentRow(row, d) : null
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -54,9 +56,9 @@ export function ResultDetailSheet({
                 {row.studentNo} · {row.courseName} · {row.branchName} · {exam.title}
               </SheetDescription>
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <span className="text-sm font-medium tabular-nums">{marksText(row.marks, exam.maxMarks)}</span>
-                <ResultStateBadge state={row.state} />
-                <ResultSourceBadge source={row.source} />
+                <span className="text-sm font-medium tabular-nums">{marksText(now!.marks, exam.maxMarks)}</span>
+                <ResultStateBadge state={now!.state} />
+                <ResultSourceBadge source={now!.source} />
               </div>
             </SheetHeader>
 
@@ -188,12 +190,12 @@ export function ResultDetailSheet({
 
                   <div className="flex flex-wrap justify-end gap-2 border-t pt-4">
                     {exam.mode === "paper" && exam.status !== "draft" ? (
-                      <Button variant="outline" onClick={() => onEnterMarks(row)}>
+                      <Button variant="outline" onClick={() => onEnterMarks(now!)}>
                         <PencilIcon data-icon="inline-start" />
                         {d.result ? "Edit marks" : "Enter marks"}
                       </Button>
                     ) : null}
-                    {canOverride(exam, row.state) ? (
+                    {canOverride(exam, now!.state) ? (
                       <Button variant="outline" onClick={() => onOverride(d)}>
                         <WrenchIcon data-icon="inline-start" />
                         Change result

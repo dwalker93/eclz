@@ -2,7 +2,7 @@ import { Badge } from "@workspace/ui/components/badge"
 import { cn } from "@workspace/ui/lib/utils"
 import { BanIcon, BadgeCheckIcon, FilePenIcon } from "lucide-react"
 
-import type { PromotionRunStatus } from "@/lib/promotions-data"
+import type { RunStatus as PromotionRunStatus } from "@/hooks/promotions/types"
 
 const statusConfig: Record<
   PromotionRunStatus,

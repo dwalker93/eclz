@@ -88,6 +88,24 @@ export function tabCount(counts: InvoiceCounts | undefined, tab: InvoiceTab): nu
   return counts[tab]
 }
 
+/** What the tab counts depend on: every filter except the tab and the page (the server counts each standing for the same search, branch and dates). */
+export function countsKey(f: { search: string; branchId: string; issuedFrom: string; issuedTo: string; dueFrom: string; dueTo: string }): string {
+  return JSON.stringify([f.search, f.branchId, f.issuedFrom, f.issuedTo, f.dueFrom, f.dueTo])
+}
+
+/**
+ * The counts to show: the settled answer's own; while another page or tab loads, the last settled counts if they were for the same filters; and nothing
+ * (not another filter set's numbers) while a changed filter loads.
+ */
+export function visibleCounts(
+  settled: InvoiceCounts | undefined,
+  last: { key: string; counts: InvoiceCounts } | null,
+  key: string,
+): InvoiceCounts | undefined {
+  if (settled) return settled
+  return last && last.key === key ? last.counts : undefined
+}
+
 /** What an item is called: its description, or its kind when it has none ("package fee"). */
 export const itemText = (i: Pick<InvoiceItem, "description" | "kind">) => i.description?.trim() || i.kind.replace(/_/g, " ")
 
@@ -95,15 +113,14 @@ export const itemText = (i: Pick<InvoiceItem, "description" | "kind">) => i.desc
 export type ItemGroup = { item: InvoiceItem; reductions: InvoiceItem[] }
 
 /**
- * The invoice's items for display: each charge followed by the discounts and negative adjustments that reduce it. A reduction whose charge is not on the
- * invoice stands on its own, so nothing the server sent is hidden.
+ * The invoice's items for display: each charge followed by the discounts and negative adjustments that reduce it. Only a reduction (a negative amount) of a
+ * charge (a positive amount) on the invoice is tucked under it. Everything else stands as a line of its own, so a positive adjustment that names another item
+ * is still a charge with its own reductions, and a reduction whose charge is missing is not hidden.
  */
 export function groupItems(items: InvoiceItem[]): ItemGroup[] {
-  const ids = new Set(items.map((i) => i.id))
-  const reducing = (i: InvoiceItem) => i.appliesToItemId !== null && ids.has(i.appliesToItemId)
-  return items
-    .filter((i) => !reducing(i))
-    .map((item) => ({ item, reductions: items.filter((r) => r.appliesToItemId === item.id) }))
+  const positive = new Set(items.filter((i) => Number(i.amount) > 0).map((i) => i.id))
+  const reducing = (i: InvoiceItem) => Number(i.amount) < 0 && i.appliesToItemId !== null && positive.has(i.appliesToItemId)
+  return items.filter((i) => !reducing(i)).map((item) => ({ item, reductions: items.filter((r) => reducing(r) && r.appliesToItemId === item.id) }))
 }
 
 /** The standing of an installment, in words. */

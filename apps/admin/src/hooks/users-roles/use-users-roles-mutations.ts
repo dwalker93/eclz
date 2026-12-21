@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 
 import { api } from "@/lib/api-client"
 import { usersRolesKeys } from "./keys"
-import type { AssignInput, NewRoleInput, RoleInput, UserStatus } from "./types"
+import type { AssignInput, NewRoleInput, RoleChangeInput, UserStatus } from "./types"
 
 /** Anything saved here changes the register, the open user, the roles with their holders, and the catalogue's role lists. */
 function useRefresh() {
@@ -46,7 +46,7 @@ export function useCreateRole() {
 /** `PUT /admin/roles/:id`: replaces a custom role's description and permissions. */
 export function useUpdateRole() {
   const refresh = useRefresh()
-  return useMutation({ mutationFn: ({ id, input }: { id: string; input: RoleInput }) => api<{ id: string }>(`/admin/roles/${id}`, { method: "PUT", body: input }), onSettled: refresh })
+  return useMutation({ mutationFn: ({ id, input }: { id: string; input: RoleChangeInput }) => api<{ id: string }>(`/admin/roles/${id}`, { method: "PUT", body: input }), onSettled: refresh })
 }
 
 /** `DELETE /admin/roles/:id`: a custom role nobody holds. */

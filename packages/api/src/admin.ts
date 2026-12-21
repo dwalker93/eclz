@@ -162,14 +162,15 @@ export function createAdminRoutes({ db, auth, acl, accessAdmin, payments, conten
     const b = await jsonBody(c, z.object({ studentId: uuid, branchId: uuid, amount: money, paidOn: z.string().optional(), referenceNo: z.string().max(100).optional(), operationId: uuid.optional() }).and(allocation));
     await requirePermission(db, user, "payments.record_cash", { branchId: b.branchId });
     const ev = await payments.recordCashPayment({ ...b, recordedBy: user });
-    return c.json({ payment: ev.payment, receiptNo: ev.receipt.receiptNo });
+    // The status lets a client tell a fresh collection from a replayed one whose payment was voided since.
+    return c.json({ payment: ev.payment, receiptNo: ev.receipt.receiptNo, status: ev.payment.status });
   });
 
   // ---- roles and users (organization-wide: an all-branches roles.manage assignment is needed)
 
   addAccessAdminRoutes(app, { db, accessAdmin });
 
-  const roleBody = z.object({ userId: uuid, roleName: z.string().min(1).max(100), branchId: uuid.nullish() });
+  const roleBody = z.object({ userId: uuid, roleName: z.string().min(1).max(100), roleId: uuid.optional(), branchId: uuid.nullish() });
 
   app.post("/roles/assign", async (c) => {
     const user = c.get("principal").userId;

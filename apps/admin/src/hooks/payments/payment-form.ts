@@ -133,6 +133,31 @@ export function cashOperation(previous: CashOperation | null, body: CashPaymentI
   return previous && previous.key === key ? previous : { key, id: newId() }
 }
 
+/** A cash request whose answer never came: the exact body and id that were sent, and the draft they were made from. */
+export type UnresolvedCash = { signature: string; id: string; body: CashPaymentInput }
+
+/** What the person has typed or chosen (not what the open invoices say now), so an edit can be told from a refresh. */
+export const cashSignature = (form: unknown, manual: unknown): string => JSON.stringify([form, manual])
+
+/**
+ * The request to send again as it was: only while the draft is still the one it was made from. The open invoices may have moved since (the first try may
+ * have gone through), so the body is never rebuilt from them; an edited draft is a new entry.
+ */
+export function resumeCash(unresolved: UnresolvedCash | null, signature: string): UnresolvedCash | null {
+  return unresolved && unresolved.signature === signature ? unresolved : null
+}
+
+/** Whether a failed try leaves the question open: no answer at all (no status) or a 5xx may have been recorded; a 4xx is the server's final word. */
+export const leavesCashUnresolved = (status: number | null): boolean => status === null || !isFinalRefusal(status)
+
+/** What the form says when the server answered. A same-id retry can be answered with a payment that was voided after the first try. */
+export function cashDoneMessage(r: { receiptNo: string; status?: string }): string {
+  if (r.status !== undefined && r.status !== "verified") {
+    return `This entry was already recorded (receipt ${r.receiptNo}), and that payment has since been ${r.status.replace(/_/g, " ")}. Nothing new was charged. Start a new entry if the money is still to be collected.`
+  }
+  return `Cash recorded and verified. Receipt ${r.receiptNo} issued.`
+}
+
 /**
  * Whether asking again can change a refusal. A 4xx answer (someone else acted first, the payment is no longer pending, no permission) is the server's
  * final word; no answer at all (status 0, the network) and a 5xx may pass.

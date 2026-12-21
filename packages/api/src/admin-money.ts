@@ -1,5 +1,5 @@
 import { course, enrollment, feeException } from "@workspace/db/schema";
-import { branchScope, FEE_EXCEPTION_STATUSES, isCalendarDay, requirePermission, ServiceError, type Db, type FeeExceptionService, type PayoutService, type PromotionService } from "@workspace/domain";
+import { branchScope, createPromotionAdminService, FEE_EXCEPTION_STATUSES, isCalendarDay, PROMOTION_ITEM_DECISIONS, PROMOTION_RUN_STATUSES, requirePermission, ServiceError, type Db, type FeeExceptionService, type PayoutService, type PromotionService } from "@workspace/domain";
 import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { z } from "zod";
@@ -23,6 +23,7 @@ export interface MoneyRouteDeps {
  * payouts span the whole institute (every student and every branch's commission), so they need an all-branches assignment (I2).
  */
 export function addMoneyRoutes(app: Hono<Env>, { db, feeExceptions, promotion, payouts }: MoneyRouteDeps) {
+  const promotionReads = createPromotionAdminService(db);
   async function enrollmentBranch(enrollmentId: string): Promise<string> {
     const [r] = await db.select({ branchId: course.branchId }).from(enrollment).innerJoin(course, eq(course.id, enrollment.courseId)).where(eq(enrollment.id, enrollmentId));
     if (!r) throw new ServiceError("not_found", "Enrolment not found.");
@@ -107,6 +108,38 @@ export function addMoneyRoutes(app: Hono<Env>, { db, feeExceptions, promotion, p
     await orgWide(c, "promotion.run");
     const b = await jsonBody(c, z.object({ effectiveDate: day.optional(), note: z.string().max(300).optional() }));
     return c.json(await promotion.createDraft({ ...b, performedBy: c.get("principal").userId }), 201);
+  });
+
+  // The screen's reads: the runs, one run for review (paged), and the classes one item may move to. All no-store; all-branches `promotion.run` like the writes.
+  app.get("/promotion/runs", async (c) => {
+    await orgWide(c, "promotion.run");
+    const q = z
+      .object({ status: z.enum(PROMOTION_RUN_STATUSES).optional(), limit: z.coerce.number().int().min(1).max(100).optional(), offset: z.coerce.number().int().min(0).optional() })
+      .strict()
+      .parse(c.req.query());
+    c.header("cache-control", "no-store");
+    return c.json(await promotionReads.runs(q));
+  });
+
+  app.get("/promotion/runs/:id/review", async (c) => {
+    await orgWide(c, "promotion.run");
+    const q = z
+      .object({
+        q: z.string().max(100).optional(),
+        decision: z.enum(PROMOTION_ITEM_DECISIONS).optional(),
+        limit: z.coerce.number().int().min(1).max(200).optional(),
+        offset: z.coerce.number().int().min(0).optional(),
+      })
+      .strict()
+      .parse(c.req.query());
+    c.header("cache-control", "no-store");
+    return c.json(await promotionReads.review({ runId: uuid.parse(c.req.param("id")), search: q.q, decision: q.decision, limit: q.limit, offset: q.offset }));
+  });
+
+  app.get("/promotion/runs/:id/items/:itemId/targets", async (c) => {
+    await orgWide(c, "promotion.run");
+    c.header("cache-control", "no-store");
+    return c.json(await promotionReads.targets({ runId: uuid.parse(c.req.param("id")), itemId: uuid.parse(c.req.param("itemId")) }));
   });
 
   app.get("/promotion/runs/:id", async (c) => {

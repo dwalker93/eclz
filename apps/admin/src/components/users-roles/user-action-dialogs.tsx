@@ -224,7 +224,7 @@ export function RevokeRoleDialog({ userId, userName, assignment, open, onOpenCha
         if (!assignment) return
         setError(null)
         revoke.mutate(
-          { userId, roleName: assignment.role, branchId: assignment.branchId },
+          { userId, roleName: assignment.role, roleId: assignment.roleId, branchId: assignment.branchId },
           {
             onSuccess: () => {
               onOpenChange(false)

@@ -89,7 +89,7 @@ export function validateOverride(draft: OverrideDraft, studentId: string, max: s
   if (!why) errors.reason = "Say why this result is being changed."
   else if (why.length > TEXT_MAX) errors.reason = `Keep the reason within ${TEXT_MAX} characters.`
   if (Object.keys(errors).length > 0) return { body: null, errors }
-  const body: OverrideInput = { studentId, marks: draft.marks.trim(), reason: why }
-  if (draft.remarks.trim()) body.remarks = draft.remarks.trim()
+  // Always sent, even when empty: an empty remark clears the saved one, and leaving it out would keep it.
+  const body: OverrideInput = { studentId, marks: draft.marks.trim(), remarks: draft.remarks.trim(), reason: why }
   return { body, errors: null }
 }

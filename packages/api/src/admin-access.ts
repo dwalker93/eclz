@@ -61,7 +61,7 @@ export function addAccessAdminRoutes(app: Hono<Env>, { db, accessAdmin }: { db: 
   app.put("/roles/:id", async (c) => {
     const actor = c.get("principal").userId;
     await requirePermission(db, actor, "roles.manage");
-    const b = await jsonBody(c, roleBody.strict());
+    const b = await jsonBody(c, roleBody.extend({ basePermissionCodes: z.array(z.string().min(1).max(100)).max(200).optional() }).strict());
     return c.json(await accessAdmin.updateRole({ roleId: uuid.parse(c.req.param("id")), ...b, actor }));
   });
 

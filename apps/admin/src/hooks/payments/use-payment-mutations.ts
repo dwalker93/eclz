@@ -1,13 +1,17 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 
 import { api } from "@/lib/api-client"
+import { invoiceKeys } from "@/hooks/invoices/keys"
 import { paymentKeys } from "./keys"
 import type { AllocationLine, CashPaymentInput } from "./types"
 
-/** Every action changes the register, its counts and the payment's own pages, so all of them are read again. */
+/**
+ * Every action changes the register, its counts and the payment's own pages, and a verified or voided payment moves what an invoice has paid and its
+ * standing, so the invoice lists and pages are read again too.
+ */
 function useRefreshPayments() {
   const queryClient = useQueryClient()
-  return () => queryClient.invalidateQueries({ queryKey: paymentKeys.all })
+  return () => Promise.all([queryClient.invalidateQueries({ queryKey: paymentKeys.all }), queryClient.invalidateQueries({ queryKey: invoiceKeys.all })])
 }
 
 /** `POST /admin/payments/:id/verify` with the lines the person saw; the server checks them again (E4, E5) and answers with the receipt number. */
@@ -42,7 +46,7 @@ export function useVoidPayment() {
 export function useRecordCash() {
   const refresh = useRefreshPayments()
   return useMutation({
-    mutationFn: (input: CashPaymentInput) => api<{ payment: { id: string }; receiptNo: string }>("/admin/payments/cash", { method: "POST", body: input }),
+    mutationFn: (input: CashPaymentInput) => api<{ payment: { id: string }; receiptNo: string; status?: string }>("/admin/payments/cash", { method: "POST", body: input }),
     onSettled: refresh,
   })
 }

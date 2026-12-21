@@ -280,12 +280,18 @@ function RosterForm({
     event?.preventDefault()
     if (pending || entries.length === 0 || problem) return
     setError(null)
-    const snapshot = submittedDrafts(entries, drafts)
+    const atSave = drafts
     mark.mutate(
-      { id: session.id, entries },
+      {
+        id: session.id,
+        entries,
+        // Before the roster is read again: the rows the server took (all, or those before a part-way stop) are what the merge treats as saved.
+        onAccepted: (accepted) => {
+          sent.current = submittedDrafts(accepted, atSave)
+        },
+      },
       {
         onSuccess: (r) => {
-          sent.current = snapshot
           onNotice(
             `Saved ${r.marked} ${r.marked === 1 ? "mark" : "marks"}.${r.notifications > 0 ? ` ${r.notifications} guardian ${r.notifications === 1 ? "notice" : "notices"} sent.` : ""}`
           )

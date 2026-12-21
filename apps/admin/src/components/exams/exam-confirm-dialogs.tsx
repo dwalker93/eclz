@@ -23,13 +23,18 @@ export function PublishExamDialog({ exam, open, onOpenChange, onDone }: Props) {
   const publish = usePublishExam()
   const [error, setError] = useState<string | null>(null)
   const saving = publish.isPending
+  // Every way out (the buttons, Escape, the backdrop) clears the last error with it.
+  const cancel = () => {
+    setError(null)
+    onOpenChange(false)
+  }
   return (
     <Dialog
       open={open && exam !== null}
       onOpenChange={(next) => {
         if (!next && saving) return
-        if (!next) setError(null)
-        onOpenChange(next)
+        if (next) onOpenChange(next)
+        else cancel()
       }}
     >
       <DialogContent showCloseButton={!saving} className="sm:max-w-lg">
@@ -51,7 +56,7 @@ export function PublishExamDialog({ exam, open, onOpenChange, onDone }: Props) {
         </div>
         <ServerError message={error} />
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
+          <Button type="button" variant="outline" onClick={cancel} disabled={saving}>
             Keep as draft
           </Button>
           <Button
@@ -82,13 +87,17 @@ export function CloseExamDialog({ exam, open, onOpenChange, onDone }: Omit<Props
   const close = useCloseExam()
   const [error, setError] = useState<string | null>(null)
   const saving = close.isPending
+  const cancel = () => {
+    setError(null)
+    onOpenChange(false)
+  }
   return (
     <Dialog
       open={open && exam !== null}
       onOpenChange={(next) => {
         if (!next && saving) return
-        if (!next) setError(null)
-        onOpenChange(next)
+        if (next) onOpenChange(next)
+        else cancel()
       }}
     >
       <DialogContent showCloseButton={!saving} className="sm:max-w-lg">
@@ -108,7 +117,7 @@ export function CloseExamDialog({ exam, open, onOpenChange, onDone }: Omit<Props
         </div>
         <ServerError message={error} />
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
+          <Button type="button" variant="outline" onClick={cancel} disabled={saving}>
             Keep open
           </Button>
           <Button

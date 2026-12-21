@@ -111,6 +111,9 @@ describe("one user in full", () => {
     const d = await admin.user({ id: counselor });
     eq([d.user.name, d.user.phone, d.user.status, d.user.twoFactorEnabled], ["Chamari Counselor", "0771110000", "active", false], "user");
     eq(d.assignments.map((a) => [a.role, a.branchName]), [["attendance_marker", null], ["student_counselor", "Kandy"], ["student_counselor", "Main"]], "assignments");
+    // Each carries the id of the role it was reviewed under, so a later change can name it.
+    const roleIds = new Map((await q(`SELECT name, id FROM role WHERE name IN ('attendance_marker','student_counselor')`)).map((r) => [String(r.name), String(r.id)]));
+    eq(d.assignments.map((a) => a.roleId), d.assignments.map((a) => roleIds.get(a.role)), "assignment role ids");
     eq(d.profiles, [], "no linked records");
     const s = await admin.user({ id: stuUser });
     eq(s.profiles.map((p) => [p.kind, p.label, p.hint]), [["student", "Sam Student", "S-100"]], "student record");
@@ -209,5 +212,105 @@ describe("custom roles", () => {
     const a = (await q(`SELECT before_data FROM audit_log WHERE action = 'role.delete' AND entity_id = $1`, [mine]))[0]!;
     eq((a.before_data as { name: string; permissions: string[] }).name, "fee_clerk", "audit keeps the name");
     await fails("not_found", () => acl.assignRole({ userId: boss, roleName: "fee_clerk", actor: boss }));
+  });
+});
+
+describe("a role changed or replaced under a reviewer", () => {
+  const permsOf = async (roleId: string) =>
+    (await q(`SELECT p.code FROM role_permission rp JOIN permission p ON p.id = rp.permission_id WHERE rp.role_id = $1 ORDER BY p.code`, [roleId])).map((r) => String(r.code));
+
+  test("two creates that both pass the name check: the loser gets role_exists, not a database error", async () => {
+    await admin.createRole({ name: "race_role", permissionCodes: ["students.read"], actor: boss });
+    // A service whose duplicate look-up misses, as when the other request had not committed yet; the unique index then decides.
+    const blind = {
+      transaction: <T>(cb: (tx: unknown) => Promise<T>) =>
+        db.transaction((tx) => {
+          let selects = 0;
+          return cb(
+            new Proxy(tx as object, {
+              get(t, k) {
+                const v = (t as Record<string | symbol, unknown>)[k];
+                if (k === "select") {
+                  return (...a: unknown[]) => {
+                    selects++;
+                    return selects === 2 ? { from: () => ({ where: () => Promise.resolve([]) }) } : (v as (...x: unknown[]) => unknown).apply(t, a);
+                  };
+                }
+                return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(t) : v;
+              },
+            }),
+          );
+        }),
+    };
+    const racer = createAccessAdminService(blind as never);
+    await fails("role_exists", () => racer.createRole({ name: "race_role", permissionCodes: ["students.read"], actor: boss }));
+    eq(Number((await q(`SELECT count(*)::int AS n FROM role WHERE name = 'race_role'`))[0]!.n), 1);
+  });
+
+  test("a database error other than the role-name clash is not passed off as role_exists", async () => {
+    const failing = (error: unknown) => ({
+      transaction: <T>(cb: (tx: unknown) => Promise<T>) =>
+        db.transaction((tx) =>
+          cb(
+            new Proxy(tx as object, {
+              get(t, k) {
+                const v = (t as Record<string | symbol, unknown>)[k];
+                if (k === "insert") return () => ({ values: () => ({ returning: () => Promise.reject(error) }) });
+                return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(t) : v;
+              },
+            }),
+          ),
+        ),
+    });
+    const input = { name: "never_made", permissionCodes: ["students.read"], actor: boss };
+    const other = Object.assign(new Error("boom"), { code: "XX000" });
+    const wrongIndex = Object.assign(new Error("duplicate key value violates unique constraint \"some_other_uq\""), { code: "23505", constraint: "some_other_uq" });
+    for (const error of [other, wrongIndex]) {
+      const e = await createAccessAdminService(failing(error) as never).createRole(input).then(() => null, (x: unknown) => x);
+      eq(e, error);
+    }
+    eq(Number((await q(`SELECT count(*)::int AS n FROM role WHERE name = 'never_made'`))[0]!.n), 0);
+  });
+
+  test("an edit that was drawn from older permissions is refused and changes nothing; one from the current set goes through", async () => {
+    const { id: roleId } = await admin.createRole({ name: "stale_edit", permissionCodes: ["students.read", "invoices.read"], actor: boss });
+    // Another administrator removes invoices.read.
+    await admin.updateRole({ roleId, permissionCodes: ["students.read"], actor: boss });
+    await fails("role_changed", () => admin.updateRole({ roleId, description: "Only a description", permissionCodes: ["students.read", "invoices.read"], basePermissionCodes: ["invoices.read", "students.read"], actor: boss }));
+    eq(await permsOf(roleId), ["students.read"]);
+    eq(Number((await q(`SELECT count(*)::int AS n FROM audit_log WHERE action = 'role.update' AND entity_id = $1`, [roleId]))[0]!.n), 1);
+    // The same number of permissions with one different, and a longer list that starts the same, are both other sets.
+    await fails("role_changed", () => admin.updateRole({ roleId, permissionCodes: ["students.read"], basePermissionCodes: ["invoices.read"], actor: boss }));
+    await fails("role_changed", () => admin.updateRole({ roleId, permissionCodes: ["students.read"], basePermissionCodes: ["students.read", "students.update"], actor: boss }));
+    // An editor that started from fewer permissions than the role now has (a prefix of them) is stale too.
+    await fails("role_changed", () => admin.updateRole({ roleId, permissionCodes: ["students.read"], basePermissionCodes: [], actor: boss }));
+    eq(await permsOf(roleId), ["students.read"]);
+    // The same set in another order, with a repeat, is the same set.
+    await admin.updateRole({ roleId, description: "Fresh", permissionCodes: ["students.read", "payments.verify"], basePermissionCodes: ["students.read", "students.read"], actor: boss });
+    eq(await permsOf(roleId), ["payments.verify", "students.read"]);
+    // Not saying what it loaded still works (older callers).
+    await admin.updateRole({ roleId, permissionCodes: ["students.read"], actor: boss });
+    eq(await permsOf(roleId), ["students.read"]);
+  });
+
+  test("assigning or taking away a role by the id that was reviewed: a role deleted and recreated under the name is refused", async () => {
+    const user = await newUser({ name: "Holder Hasini" });
+    const { id: oldId } = await admin.createRole({ name: "replaced_role", permissionCodes: ["students.read"], actor: boss });
+    await admin.deleteRole({ roleId: oldId, actor: boss });
+    const { id: newId } = await admin.createRole({ name: "replaced_role", permissionCodes: ["payments.verify"], actor: boss });
+    const held = async () => Number((await q(`SELECT count(*)::int AS n FROM staff_role_assignment WHERE user_id = $1 AND role_id = $2`, [user, newId]))[0]!.n);
+
+    await fails("role_changed", () => acl.assignRole({ userId: user, roleName: "replaced_role", roleId: oldId, actor: boss }));
+    eq(await held(), 0);
+    await acl.assignRole({ userId: user, roleName: "replaced_role", roleId: newId, actor: boss });
+    eq(await held(), 1);
+    await fails("role_changed", () => acl.revokeRole({ userId: user, roleName: "replaced_role", roleId: oldId, actor: boss }));
+    eq(await held(), 1);
+    eq(await acl.revokeRole({ userId: user, roleName: "replaced_role", roleId: newId, actor: boss }), true);
+    eq(await held(), 0);
+    // Without an id the name still decides.
+    await acl.assignRole({ userId: user, roleName: "replaced_role", actor: boss });
+    eq(await held(), 1);
+    eq(await acl.revokeRole({ userId: user, roleName: "replaced_role", actor: boss }), true);
   });
 });

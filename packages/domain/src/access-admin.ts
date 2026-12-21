@@ -5,7 +5,7 @@
  */
 import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { branch, guardian, lecturer, permission, role, rolePermission, staffRoleAssignment, student, user } from "@workspace/db/schema";
-import { writeAudit } from "./audit";
+import { isConstraintError, writeAudit } from "./audit";
 import { ServiceError } from "./errors";
 import { sqlCount } from "./lookups";
 import { type Db } from "./types";
@@ -120,7 +120,7 @@ export function createAccessAdminService(db: Db) {
           tx.select({ id: student.id, label: student.fullName, hint: student.studentNo }).from(student).where(eq(student.userId, u.id)),
           tx.select({ id: guardian.id, label: guardian.fullName }).from(guardian).where(eq(guardian.userId, u.id)),
           tx
-            .select({ id: staffRoleAssignment.id, role: role.name, branchId: staffRoleAssignment.branchId, branchName: branch.name })
+            .select({ id: staffRoleAssignment.id, role: role.name, roleId: role.id, branchId: staffRoleAssignment.branchId, branchName: branch.name })
             .from(staffRoleAssignment)
             .innerJoin(role, eq(role.id, staffRoleAssignment.roleId))
             .leftJoin(branch, eq(branch.id, staffRoleAssignment.branchId))
@@ -145,7 +145,7 @@ export function createAccessAdminService(db: Db) {
             twoFactorEnabled: u.twoFactorEnabled === true,
           },
           profiles,
-          assignments: assignments.map((a) => ({ id: a.id, role: a.role, branchId: a.branchId, branchName: a.branchId ? (a.branchName ?? "") : null })),
+          assignments: assignments.map((a) => ({ id: a.id, role: a.role, roleId: a.roleId, branchId: a.branchId, branchName: a.branchId ? (a.branchName ?? "") : null })),
         };
       }, SNAPSHOT);
     },
@@ -191,7 +191,14 @@ export function createAccessAdminService(db: Db) {
         const perms = await permissionIds(tx, input.permissionCodes);
         const [dup] = await tx.select({ id: role.id }).from(role).where(eq(role.name, name));
         if (dup) throw new ServiceError("role_exists", "A role with that name exists.");
-        const [row] = await tx.insert(role).values({ name, description, isSystem: false }).returning({ id: role.id });
+        // Two requests can both pass the check above; the unique index decides, and the loser gets the same answer.
+        let row: { id: string } | undefined;
+        try {
+          [row] = await tx.insert(role).values({ name, description, isSystem: false }).returning({ id: role.id });
+        } catch (e) {
+          if (isConstraintError(e, "role_name_unique", "23505")) throw new ServiceError("role_exists", "A role with that name exists.");
+          throw e;
+        }
         await tx.insert(rolePermission).values(perms.map((p) => ({ roleId: row!.id, permissionId: p.id })));
         await writeAudit(tx, { actor: input.actor, action: "role.create", entityType: "role", entityId: row!.id, after: { name, description, permissions: perms.map((p) => p.code).sort() } });
         return { id: row!.id };
@@ -199,7 +206,7 @@ export function createAccessAdminService(db: Db) {
     },
 
     /** Replaces a custom role's description and permissions. A built-in role cannot be changed. Audited (J3) with what was added and removed. */
-    async updateRole(input: { roleId: string; description?: string | null; permissionCodes: string[]; actor: string }) {
+    async updateRole(input: { roleId: string; description?: string | null; permissionCodes: string[]; basePermissionCodes?: string[]; actor: string }) {
       const description = input.description?.trim() || null;
       if (description && description.length > ROLE_DESCRIPTION_MAX) throw new ServiceError("invalid_input", `Keep the description within ${ROLE_DESCRIPTION_MAX} characters.`);
       return db.transaction(async (tx) => {
@@ -208,6 +215,10 @@ export function createAccessAdminService(db: Db) {
         if (r.isSystem) throw new ServiceError("forbidden", "A built-in role cannot be changed.");
         const next = await permissionIds(tx, input.permissionCodes);
         const before = (await tx.select({ code: permission.code }).from(rolePermission).innerJoin(permission, eq(permission.id, rolePermission.permissionId)).where(eq(rolePermission.roleId, r.id))).map((x) => x.code);
+        // The editor says which permissions it loaded; if someone changed them since, its draft could undo that change.
+        if (input.basePermissionCodes && !sameCodes(input.basePermissionCodes, before)) {
+          throw new ServiceError("role_changed", "This role was changed by someone else. Reload it and make your change again.");
+        }
         await tx.delete(rolePermission).where(eq(rolePermission.roleId, r.id));
         await tx.insert(rolePermission).values(next.map((p) => ({ roleId: r.id, permissionId: p.id })));
         await tx.update(role).set({ description }).where(eq(role.id, r.id));
@@ -240,5 +251,10 @@ export function createAccessAdminService(db: Db) {
       });
     },
   };
+}
+function sameCodes(a: string[], b: string[]): boolean {
+  const x = [...new Set(a)].sort();
+  const y = [...new Set(b)].sort();
+  return x.length === y.length && x.every((c, i) => c === y[i]);
 }
 export type AccessAdminService = ReturnType<typeof createAccessAdminService>;

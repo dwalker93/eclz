@@ -22,6 +22,16 @@ export class PartialSaveError extends Error {
 }
 
 /**
+ * The entries the server took from a save, given how it ended: all of them when it succeeded, the first `saved` of a save that stopped part way (the
+ * batches go one after the other, in order), and none when it failed outright or the error is of another kind.
+ */
+export function acceptedEntries<T>(entries: T[], error?: unknown): T[] {
+  if (error === undefined) return entries
+  if (error instanceof PartialSaveError) return entries.slice(0, error.saved)
+  return []
+}
+
+/**
  * Sends the entries in batches the server accepts, one after the other, and adds the answers up. The first batch that fails stops the save: the batches
  * before it stay saved, and the error says how many. A failure of the first batch is the plain error, since nothing was saved.
  */

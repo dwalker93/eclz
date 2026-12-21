@@ -30,6 +30,7 @@ const STATUS: Partial<Record<ServiceErrorCode, Status>> = {
   last_root_admin: 409,
   role_exists: 409,
   role_in_use: 409,
+  role_changed: 409,
   already_purchased: 409,
   already_handed_over: 409,
   payment_not_pending: 409,

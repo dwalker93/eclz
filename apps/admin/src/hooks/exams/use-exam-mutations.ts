@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 
 import { api } from "@/lib/api-client"
+import { bankKeys } from "@/hooks/question-bank/keys"
 import { resultKeys } from "@/hooks/results/keys"
 import { examKeys } from "./keys"
 import type { CreateExamInput, ExamRow, SetQuestionsInput } from "./types"
@@ -8,9 +9,22 @@ import type { CreateExamInput, ExamRow, SetQuestionsInput } from "./types"
 /** Every authoring change reads the register, its counts and the open exam again. */
 function useRefreshExams() {
   const queryClient = useQueryClient()
-  // Closing or publishing also changes what the Results screen shows (its exam picker and release button).
-  return () => Promise.all([queryClient.invalidateQueries({ queryKey: examKeys.all }), queryClient.invalidateQueries({ queryKey: resultKeys.all })])
+  // Closing or publishing also changes what the Results screen shows (its exam picker and release button), and which exams hold a question and how many
+  // (a draft's questions, and a published exam's frozen copy), which the question bank shows.
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: examKeys.all }),
+      queryClient.invalidateQueries({ queryKey: resultKeys.all }),
+      queryClient.invalidateQueries({ queryKey: bankKeys.all }),
+    ])
 }
+
+/** What publishing answers: the routes wrap the service's own result (`{ exam, notifications }`) in `{ exam }`. */
+export type PublishResult = { exam: ExamRow; notifications: number }
+/** What closing answers, wrapped the same way. */
+export type CloseResult = { exam: ExamRow; expired: number }
+/** The service's result inside the `{ exam }` envelope the routes add, so a caller reads `notifications` and `expired` where they are. */
+export const unwrapExam = <T,>(envelope: { exam: T }): T => envelope.exam
 
 /** `POST /admin/exams/exams`: a draft exam. */
 export function useCreateExam() {
@@ -34,7 +48,7 @@ export function useSetExamQuestions() {
 export function usePublishExam() {
   const refresh = useRefreshExams()
   return useMutation({
-    mutationFn: (id: string) => api<{ exam: ExamRow; notifications: number }>(`/admin/exams/exams/${id}/publish`, { method: "POST", body: {} }),
+    mutationFn: async (id: string) => unwrapExam(await api<{ exam: PublishResult }>(`/admin/exams/exams/${id}/publish`, { method: "POST", body: {} })),
     onSettled: refresh,
   })
 }
@@ -43,7 +57,7 @@ export function usePublishExam() {
 export function useCloseExam() {
   const refresh = useRefreshExams()
   return useMutation({
-    mutationFn: (id: string) => api<{ exam: ExamRow; expired: number }>(`/admin/exams/exams/${id}/close`, { method: "POST", body: {} }),
+    mutationFn: async (id: string) => unwrapExam(await api<{ exam: CloseResult }>(`/admin/exams/exams/${id}/close`, { method: "POST", body: {} })),
     onSettled: refresh,
   })
 }

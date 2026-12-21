@@ -314,8 +314,14 @@ describe("Cash (E11)", () => {
       const ok = settled.filter((r) => r.status === "fulfilled");
       eq(await count(st), 1);
       eq((await invoiceRow(inv)).amount_paid, "300.00");
-      // Whatever the second one did, it never made a second payment; when it answered, it answered with the first receipt.
-      if (ok.length === 2) eq((ok[0] as PromiseFulfilledResult<{ receipt: { receiptNo: string } }>).value.receipt.receiptNo, (ok[1] as PromiseFulfilledResult<{ receipt: { receiptNo: string } }>).value.receipt.receiptNo);
+      // The loser of the race waits for the winner and answers with what it made: both succeed, with one payment, one receipt and the same allocations.
+      eq(ok.length, 2, `both requests must be answered, got ${settled.map((r) => r.status).join(", ")}`);
+      type Ev = { payment: { id: string }; receipt: { receiptNo: string }; allocations: { id: string; amount: string }[] };
+      const [x, y] = ok.map((r) => (r as PromiseFulfilledResult<Ev>).value);
+      eq(x!.payment.id, y!.payment.id);
+      eq(x!.receipt.receiptNo, y!.receipt.receiptNo);
+      eq(x!.allocations.map((a) => [a.id, a.amount]), y!.allocations.map((a) => [a.id, a.amount]));
+      eq(Number((await q(`SELECT count(*)::int AS n FROM receipt WHERE payment_id = $1`, [x!.payment.id]))[0]!.n), 1);
     });
 
     test("a new id is a new collection, and an entry with no id is never matched", async () => {

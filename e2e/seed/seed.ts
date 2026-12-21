@@ -14,9 +14,10 @@ import {
   hmacSigner,
 } from "../../packages/domain/src";
 import { ACCOUNTS, PASSWORD } from "../lib/accounts";
+import { e2eDatabase } from "../lib/dburl";
 
 const url = process.env.DATABASE_URL ?? "";
-if (!/\/[A-Za-z0-9_]*_e2e(\?.*)?$/.test(url)) {
+if (!e2eDatabase(url)) {
   console.error("Refusing to seed: DATABASE_URL must point at a database whose name ends in _e2e.");
   process.exit(1);
 }
@@ -127,11 +128,34 @@ try {
   await ex.setQuestions({ examId: online.id, questions: [{ questionId: q1.id }, { questionId: q2.id }] } as never);
   await ex.publishExam({ examId: online.id } as never);
   const att1 = await ex.startAttempt({ examId: online.id, studentId: students[0]! } as never);
-  await ex.submitAttempt({ attemptId: (att1 as any).id ?? (att1 as any).attempt?.id } as never).catch(() => undefined);
+  // A real failure here stops the seed: the attempt must be submitted, not left to expire.
+  await ex.submitAttempt({ attemptId: att1.paper.attemptId, studentId: students[0]! });
   await ex.closeExam({ examId: online.id } as never).catch((e: unknown) => console.warn("close online:", (e as Error).message));
   const paper = await ex.createExam({ lecturerId: lecturer1, title: "Science Paper 1", mode: "paper", courseIds: [cSci], examDate: "2026-12-12", maxMarks: 50 } as never);
   await ex.publishExam({ examId: paper.id } as never);
   await ex.createExam({ lecturerId: lecturer1, title: "Draft Paper", mode: "paper", courseIds: [cMaths], examDate: "2026-12-30", maxMarks: 100 } as never);
+
+  // Promotion: three grade 6 students in a class, a grade 7 class with room and a full one (the second candidate makes the move a choice),
+  // one grade 6 student with no class, and one grade 7 student in the full class (no grade 8 class exists).
+  const grade = (ord: number) => one(sql`SELECT id FROM grade_level WHERE ordinal = ${ord}`);
+  const [g6, g7] = [await grade(6), await grade(7)];
+  const klass = async (name: string, g: string, capacity: number | null) => {
+    const c = await one(sql`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled, capacity) VALUES (${subjMaths}, ${colombo}, ${name}, 'class', 'scheduled', false, ${capacity}) RETURNING id`);
+    await db.execute(sql`INSERT INTO course_grade_level (course_id, grade_level_id) VALUES (${c}, ${g})`);
+    const f = await one(sql`INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type, frequency) VALUES (${colombo}, ${c}, 'Monthly', true, 'recurring', 'monthly') RETURNING id`);
+    await db.execute(sql`INSERT INTO fee_rate (fee_structure_id, grade_level_id, amount, effective_from) VALUES (${f}, ${g}, 3000, '2020-01-01')`);
+    return c;
+  };
+  const cM6 = await klass("Maths Grade 6", g6, null);
+  const cM7 = await klass("Maths Grade 7", g7, 2);
+  const cM7E = await klass("Maths Grade 7 Evening", g7, 1);
+  for (const [i, st] of students.entries()) {
+    if (i === 5) continue; // Farhan has no grade
+    await db.execute(sql`INSERT INTO student_level (student_id, grade_level_id, from_date) VALUES (${st}, ${i === 4 ? g7 : g6}, '2026-01-01')`);
+  }
+  for (const i of [0, 1, 2]) await db.execute(sql`INSERT INTO enrollment (course_id, student_id) VALUES (${cM6}, ${students[i]})`);
+  await db.execute(sql`INSERT INTO enrollment (course_id, student_id) VALUES (${cM7E}, ${students[4]})`);
+  void cM7;
 
   console.log(JSON.stringify({ ok: true, accounts: Object.keys(accounts), ids: { colombo, kandy, cMaths, cSci, cMathsK, iOpen, iOverdue, iForCash, iRetry, pVerify: (pVerify as any).id, pReject: (pReject as any).id } }));
 } finally {

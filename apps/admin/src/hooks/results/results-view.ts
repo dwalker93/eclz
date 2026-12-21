@@ -1,5 +1,5 @@
 /** What the results directory and sheets show, as plain functions. */
-import type { ResultSource, ResultState, RosterExam, RosterParams, RosterSummary } from "./types"
+import type { ResultDetail, ResultSource, ResultState, RosterExam, RosterParams, RosterRow, RosterSummary } from "./types"
 
 export const RESULT_PAGE_SIZE = 20
 export const ALL = "all"
@@ -29,6 +29,9 @@ export function rosterQuery(p: RosterParams): URLSearchParams {
 export const hasActiveFilters = (p: Pick<RosterParams, "search" | "courseId" | "branchId" | "state" | "source">) =>
   p.search.trim().length > 0 || [p.courseId, p.branchId, p.state, p.source].some((v) => applied(v) !== null)
 
+/** How many exams the picker asks for at a time; more are found by searching the title. */
+export const EXAM_PICKER_LIMIT = 50
+
 /** "40 / 50", or just the marks when the total is not known; "–" before anything is entered. */
 export function marksText(marks: string | null, max: string | null): string {
   if (marks === null) return "–"
@@ -37,7 +40,7 @@ export function marksText(marks: string | null, max: string | null): string {
 
 /** The query string of `GET /admin/exams` for the exam picker: published and closed exams only, searched on the title. */
 export function examPickerQuery(search: string): URLSearchParams {
-  const qs = new URLSearchParams({ started: "true", limit: "50" })
+  const qs = new URLSearchParams({ started: "true", limit: String(EXAM_PICKER_LIMIT) })
   const q = search.trim().slice(0, 100)
   if (q) qs.set("q", q)
   return qs
@@ -58,3 +61,15 @@ export function resultActions(exam: Pick<RosterExam, "mode" | "status">, summary
 
 /** Whether a result can be changed by hand through the override: an online result that has been released. */
 export const canOverride = (exam: Pick<RosterExam, "mode">, state: ResultState) => exam.mode === "online_mcq" && state === "released"
+
+/**
+ * The roster row brought up to date with the result read for it: the marks, grade, remarks, source and release state of the result that exists now, or
+ * not entered when there is none. The register row it was opened from can be older (another person entered or released it meanwhile), and the header,
+ * the action gates and the marks form all start from this.
+ */
+export function currentRow(row: RosterRow, detail: Pick<ResultDetail, "result"> | undefined): RosterRow {
+  if (!detail) return row
+  const r = detail.result
+  if (!r) return { ...row, marks: null, grade: null, remarks: null, source: null, releasedAt: null, state: "not_entered" }
+  return { ...row, marks: r.marks, grade: r.grade, remarks: r.remarks, source: r.source, releasedAt: r.releasedAt, state: r.releasedAt ? "released" : "unreleased" }
+}

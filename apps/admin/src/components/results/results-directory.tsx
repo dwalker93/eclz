@@ -22,7 +22,7 @@ import { useBranches } from "@/hooks/branches/use-branches"
 import { branchFilterOptions } from "@/hooks/attendance/attendance-view"
 import { useCourses } from "@/hooks/courses/use-courses"
 import { clampPage, pageCount, shownRange } from "@/hooks/exams/exam-view"
-import { ALL, RESULT_PAGE_SIZE, hasActiveFilters, marksText, resultActions, sourceLabels, stateLabels, visibilityLabels } from "@/hooks/results/results-view"
+import { ALL, EXAM_PICKER_LIMIT, RESULT_PAGE_SIZE, hasActiveFilters, marksText, resultActions, sourceLabels, stateLabels, visibilityLabels } from "@/hooks/results/results-view"
 import type { ResultDetail, RosterRow } from "@/hooks/results/types"
 import { useResultExams, useRoster } from "@/hooks/results/use-results"
 import { usePagination } from "@/hooks/use-pagination"
@@ -183,6 +183,8 @@ export function ResultsDirectory() {
               </div>
             ) : exams.data && exams.data.exams.length === 0 && !pickerSearch && examId === null ? (
               <p className="text-sm text-muted-foreground">No exam has been published yet, so there are no results to show.</p>
+            ) : exams.data && exams.data.exams.length >= EXAM_PICKER_LIMIT && !pickerSearch ? (
+              <p className="text-xs text-muted-foreground">Showing the latest {EXAM_PICKER_LIMIT} exams. Search by title to find an older one.</p>
             ) : null}
             {exam ? (
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -217,7 +219,7 @@ export function ResultsDirectory() {
                   {actions?.release ? (
                     <Button size="sm" onClick={() => setDialog({ kind: "release" })}>
                       <SendIcon data-icon="inline-start" />
-                      Release {actions.waiting === 1 ? "1 result" : `${actions.waiting} results`}
+                      Release results
                     </Button>
                   ) : null}
                 </div>

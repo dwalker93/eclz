@@ -115,6 +115,32 @@ describe("roster", () => {
     eq(names(await reads.roster({ examId: paper.id, scope: [b1, b2] })).length, 4, "both");
   });
 
+  test("a student whose result is recorded in a branch the viewer cannot see is left out, not shown as not entered", async () => {
+    // Eve is in a Kandy class (enrolled first) and a Main class of the same exam; her marks were entered under the Kandy one.
+    const k = await newCourse(b2, "Science K");
+    const m = await newCourse(b1, "Science M");
+    const eve = await enrol(k, "Eve Dual", "S-050");
+    await id(`INSERT INTO enrollment (course_id, student_id, access_status, access_starts_on) VALUES ($1,$2,'active','2027-01-01')`, [m, eve]);
+    const fay = await enrol(m, "Fay Main", "S-051");
+    const sci = await ex.createExam({ lecturerId: lec, title: "Science paper", mode: "paper", courseIds: [k, m], examDate: "2027-03-22", maxMarks: 50 });
+    await ex.publishExam({ examId: sci.id });
+    await ex.enterMarks({ examId: sci.id, entries: [{ studentId: eve, marks: 44 }], actor: null });
+    // Whichever class the marks went under, the viewer of the other branch must not see her as unentered.
+    const at = String((await q(`SELECT c.branch_id FROM exam_result r JOIN course c ON c.id = r.course_id WHERE r.exam_id = $1 AND r.student_id = $2`, [sci.id, eve]))[0]!.branch_id);
+    const other = at === b1 ? b2 : b1;
+    const blind = await reads.roster({ examId: sci.id, scope: [other] });
+    eq(names(blind), at === b1 ? [] : ["Fay Main"], "the other branch lists only students with nothing hidden");
+    eq(blind.summary.students, blind.rows.length, "and counts only them");
+    eq(blind.rows.some((r) => r.marks !== null), false, "no marks are shown");
+    eq([blind.summary.average, blind.summary.highest], [null, null], "and none are averaged in");
+    eq(blind.summary.notEntered, blind.rows.length, "nobody is wrongly entered");
+    const owner = await reads.roster({ examId: sci.id, scope: [at] });
+    eq(names(owner).includes("Eve Dual"), true, "the branch that holds the result sees it");
+    eq(owner.summary.entered, 1);
+    eq(names(await reads.roster({ examId: sci.id, scope: "all" })), ["Eve Dual", "Fay Main"], "everyone sees both");
+    void fay;
+  });
+
   test("a student enrolled in two attached courses is one row, in the course of the first enrolment", async () => {
     const both = await enrol(c1, "Eve Both", "S-005");
     await id(`INSERT INTO enrollment (course_id, student_id, access_status, access_starts_on) VALUES ($1,$2,'active','2027-01-01')`, [c2, both]);
@@ -224,6 +250,13 @@ describe("a released online result changed by hand", () => {
 
   test("an unscoped override still works for the owner and all-branches staff", async () => {
     await ex.overrideResult({ examId: online.id, studentId: cat, marks: 1, reason: "Partial credit", actor: registrar });
+    // Remarks left out keep what is saved; an empty one clears it (stored as nothing, not as an empty string).
+    const remarksOf = async () => (await q(`SELECT remarks FROM exam_result WHERE exam_id = $1 AND student_id = $2`, [online.id, ann]))[0]!.remarks;
+    eq(await remarksOf(), "Rechecked", "set by the earlier override");
+    await ex.overrideResult({ examId: online.id, studentId: ann, marks: 1, reason: "Same remarks", actor: registrar });
+    eq(await remarksOf(), "Rechecked", "left out keeps them");
+    await ex.overrideResult({ examId: online.id, studentId: ann, marks: 1, remarks: "  ", reason: "Clear remarks", actor: registrar });
+    eq(await remarksOf(), null, "empty clears them");
     eq((await reads.resultDetail({ examId: online.id, studentId: cat, scope: "all" })).result!.source, "manual_override", "override");
   });
 });

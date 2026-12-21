@@ -129,7 +129,7 @@ function RoleForm({
     if (!role) return
     setErrors({})
     onSaving(true)
-    update.mutate({ id: role.id, input: checked.body }, { onSuccess: () => onDone(`The role ${role.name} was saved.`), onError: fail, onSettled: () => onSaving(false) })
+    update.mutate({ id: role.id, input: { ...checked.body, basePermissionCodes: [...new Set(role.permissionCodes)].sort() } }, { onSuccess: () => onDone(`The role ${role.name} was saved.`), onError: fail, onSettled: () => onSaving(false) })
   }
 
   return (

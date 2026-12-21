@@ -17,6 +17,7 @@ import {
   tabLabel,
   whenText,
 } from "./exam-view"
+import { unwrapExam } from "./use-exam-mutations"
 import type { ExamListParams } from "./types"
 
 const params = (over: Partial<ExamListParams> = {}): ExamListParams => ({ page: 0, tab: "all", search: "", mode: ALL, courseId: ALL, branchId: ALL, ...over })
@@ -104,5 +105,14 @@ describe("examActions", () => {
   test("only a published exam can be closed, and a closed one has no action", () => {
     expect(examActions("published", "online_mcq", 3)).toEqual({ editQuestions: false, publish: false, close: true })
     expect(examActions("closed", "paper", 0)).toEqual({ editQuestions: false, publish: false, close: false })
+  })
+})
+
+describe("what publish and close answer", () => {
+  test("the routes wrap the service's result in { exam }, and callers read the service's own fields", () => {
+    const published = unwrapExam({ exam: { exam: { id: "e1" }, notifications: 12 } as { exam: { id: string }; notifications: number } })
+    expect(published.notifications).toBe(12)
+    const closed = unwrapExam({ exam: { exam: { id: "e1" }, expired: 3 } as { exam: { id: string }; expired: number } })
+    expect(closed.expired).toBe(3)
   })
 })
