@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, lte, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import {
   guardian,
   invoice,
@@ -120,13 +120,13 @@ export async function queueNotifications(
 
 // ---- rendering
 
-const camel = (s: string) => s.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
+export const camelPlaceholder = (s: string) => s.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
 
 /** Fills {{placeholders}} from the payload. `{{student_name}}` and `{{studentName}}` both read `studentName`. A missing value becomes empty text. */
 export function renderTemplate(text: string, payload: Record<string, unknown> | null | undefined): string {
   const data = payload ?? {};
   return text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_, key: string) => {
-    const v = data[key] ?? data[camel(key)];
+    const v = data[key] ?? data[camelPlaceholder(key)];
     return v === undefined || v === null ? "" : String(v);
   });
 }
@@ -150,15 +150,37 @@ const DEFAULT_TEXT: Partial<Record<NotificationEvent, { subject: string; body: s
   },
 };
 
+/**
+ * An exam payload stores instants as UTC ISO text and the exam day as YYYY-MM-DD. They are worded for a reader here, when the message is composed, so rows
+ * queued earlier read properly too. Anything that is not in the stored form is left as it is.
+ */
+function readable(event: string, payload: Record<string, unknown> | null, timeZone: string): Record<string, unknown> | null {
+  if (event !== "exam_published" || !payload) return payload;
+  const word = (value: unknown, pattern: RegExp, options: Intl.DateTimeFormatOptions) =>
+    typeof value === "string" && pattern.test(value) ? new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", ...options }).format(new Date(value)) : value;
+  const instant = (value: unknown) => word(value, /^\d{4}-\d{2}-\d{2}T/, { timeZone, hour: "numeric", minute: "2-digit", hour12: true });
+  // A calendar day has no time zone: reading it in UTC keeps it the same day everywhere.
+  return { ...payload, opensAt: instant(payload.opensAt), closesAt: instant(payload.closesAt), examDate: word(payload.examDate, /^\d{4}-\d{2}-\d{2}$/, { timeZone: "UTC" }) };
+}
+
+/** The built-in wording. A paper exam has no opening window, so it says the day instead, or only that the exam is out. */
+function defaultText(event: string, payload: Record<string, unknown> | null): { subject: string; body: string } {
+  const text = DEFAULT_TEXT[event as NotificationEvent] ?? { subject: "Notification", body: "You have a new notification." };
+  if (event !== "exam_published" || (payload?.opensAt && payload.closesAt)) return text;
+  return { subject: text.subject, body: payload?.examDate ? "{{examTitle}} is on {{examDate}}." : "{{examTitle}} has been published." };
+}
+
 export function composeMessage(
   event: string,
   payload: Record<string, unknown> | null,
   template?: { subject: string | null; body: string } | null,
+  timeZone = "Asia/Colombo",
 ): { subject: string; body: string } {
-  const fallback = DEFAULT_TEXT[event as NotificationEvent] ?? { subject: "Notification", body: "You have a new notification." };
+  const fallback = defaultText(event, payload);
+  const data = readable(event, payload, timeZone);
   return {
-    subject: renderTemplate(template?.subject ?? fallback.subject, payload),
-    body: renderTemplate(template?.body ?? fallback.body, payload),
+    subject: renderTemplate(template?.subject ?? fallback.subject, data),
+    body: renderTemplate(template?.body ?? fallback.body, data),
   };
 }
 
@@ -295,23 +317,39 @@ export function createNotificationService(db: Db, opts: { now?: () => Date; prov
     if (!u || u.status !== "active") throw new Error("user inactive");
     const [tpl] = row.templateId ? await tx.select().from(notificationTemplate).where(eq(notificationTemplate.id, row.templateId)) : [];
     const payload = (row.payload ?? null) as Record<string, unknown> | null;
-    const msg = composeMessage(row.event, payload, tpl);
+    const msg = composeMessage(row.event, payload, tpl, org.timezone);
+
+    /**
+     * Kept just before the provider is called, so an operator can look the attempt up in the provider's records even if this process stops during the call.
+     * A claim that is no longer ours writes nothing and sends nothing.
+     */
+    async function record(to: string | null, subject: string | null, body: string) {
+      const kept = await tx
+        .update(notification)
+        .set({ attemptedAt: now(), attemptedTo: to, attemptedSubject: subject, attemptedBody: body })
+        .where(and(eq(notification.id, row.id), eq(notification.status, "sending"), eq(notification.attempts, row.attempts)))
+        .returning({ id: notification.id });
+      if (kept.length === 0) throw new Error("lease nearly over; message not sent");
+    }
 
     if (row.channel === "email") {
       if (!u.email) throw new Error("no email address");
       if (!providers.email) throw new Error("no email provider configured");
       assertLeaseLeft(deadline);
+      await record(u.email, msg.subject, msg.body);
       await withTimeout(providers.email({ to: u.email, subject: msg.subject, body: msg.body }, { idempotencyKey: row.id }));
     } else if (row.channel === "sms") {
       const to = u.phone ? normalizeSriLankaPhone(u.phone) : null;
       if (!to) throw new Error(u.phone ? "invalid phone number" : "no phone number");
       if (!providers.sms) throw new Error("no sms provider configured");
       assertLeaseLeft(deadline);
+      await record(to, null, msg.body);
       await withTimeout(providers.sms({ to, body: msg.body }, { idempotencyKey: row.id }));
     } else {
       const subs = await tx.select().from(pushSubscription).where(eq(pushSubscription.userId, row.userId)).orderBy(asc(pushSubscription.id));
       if (subs.length === 0) throw new Error("no push subscription");
       if (!providers.push) throw new Error("no push provider configured");
+      await record(null, msg.subject, msg.body);
       let delivered = 0;
       let last: unknown = "";
       let unknown = false;
@@ -383,7 +421,12 @@ export function createNotificationService(db: Db, opts: { now?: () => Date; prov
             .for("update", { skipLocked: true });
           if (!next) return null;
           const claimedUntil = new Date(now().getTime() + leaseMs);
-          const [row] = await tx.update(notification).set({ status: "sending", claimedUntil }).where(eq(notification.id, next.id)).returning();
+          const [row] = await tx
+            .update(notification)
+            // A new attempt: what an earlier one handed to the provider must not be read as this one's.
+            .set({ status: "sending", claimedUntil, attempts: sql`${notification.attempts} + 1`, attemptedAt: null, attemptedTo: null, attemptedSubject: null, attemptedBody: null })
+            .where(eq(notification.id, next.id))
+            .returning();
           return row ?? null;
         });
         if (!claimed) break;
@@ -453,7 +496,8 @@ export function createNotificationService(db: Db, opts: { now?: () => Date; prov
         .where(and(eq(notification.userId, input.userId), eq(notification.channel, "in_app"), input.unreadOnly ? isNull(notification.readAt) : undefined))
         .orderBy(desc(notification.createdAt), desc(notification.id))
         .limit(limit);
-      return rows.map((r) => ({ ...r, message: composeMessage(r.event, r.payload as Record<string, unknown> | null) }));
+      const { timezone } = await loadOrganization(db);
+      return rows.map((r) => ({ ...r, message: composeMessage(r.event, r.payload as Record<string, unknown> | null, null, timezone) }));
     },
 
     /** Marks in-app notifications read for their owner only. Already read ones keep their first read time. */

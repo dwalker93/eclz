@@ -59,6 +59,7 @@ import {
   emptyFilters,
   entityTypeLabel,
   entityTypeOptions,
+  entryTime,
   hasFilters,
   presetRange,
   rangeOptions,
@@ -71,7 +72,6 @@ import {
   useAuditFacets,
 } from "@/hooks/audit-log/use-audit-log"
 import { clampPage, pageCount, shownRange } from "@/hooks/exams/exam-view"
-import { formatInstant } from "@/hooks/payments/payment-view"
 import { usePagination } from "@/hooks/use-pagination"
 import { ApiError } from "@/lib/api-client"
 
@@ -107,6 +107,15 @@ export function AuditLogDirectory() {
       : "Could not load the audit log."
     : null
   const busy = query.isFetching && !query.isError
+  // Without these there are no filter choices, totals or timezone.
+  // A refusal is already said once, by the list.
+  const refused =
+    facetsQuery.error instanceof ApiError && facetsQuery.error.status === 403
+  const facetsError = facetsQuery.error && !refused
+    ? facetsQuery.error instanceof ApiError
+      ? facetsQuery.error.message
+      : "Could not reach the server."
+    : null
 
   useEffect(() => {
     if (settled && page > clampPage(page, total, AUDIT_PAGE_SIZE))
@@ -206,6 +215,30 @@ export function AuditLogDirectory() {
               <XIcon />
             </Button>
           </div>
+        ) : null}
+
+        {facetsError ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
+          >
+            <span>
+              {facets ? "The filter choices could not be refreshed." : "The filters, totals and times could not be loaded."}{" "}
+              {facetsError}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void facetsQuery.refetch()}
+              disabled={facetsQuery.isFetching}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : !facets && !refused ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Loading filters and totals…
+          </p>
         ) : null}
 
         {summary ? (
@@ -467,7 +500,7 @@ export function AuditLogDirectory() {
                       onClick={() => openDetail(record)}
                     >
                       <TableCell className="py-3 pl-4 whitespace-nowrap text-muted-foreground sm:pl-6">
-                        {formatInstant(record.at, timeZone)}
+                        {entryTime(record.at, timeZone)}
                       </TableCell>
                       <TableCell>
                         {record.actorUserId === null ? (

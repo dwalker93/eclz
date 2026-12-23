@@ -36,7 +36,7 @@ export function NotificationTemplates({ onNotify }: { onNotify: (message: string
       <CardHeader className="border-b px-4 py-4 sm:px-6">
         <CardTitle>Message wording</CardTitle>
         <CardDescription>
-          For SMS, email and push. In-app messages use the built-in wording. A change applies to messages created after you save.
+          For SMS, email and push. In-app messages use the built-in wording. A change applies to messages created after you save. A message still waiting, or sent again, also takes the new wording if this wording had been saved before it was created.
         </CardDescription>
       </CardHeader>
 

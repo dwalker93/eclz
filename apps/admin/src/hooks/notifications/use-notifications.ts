@@ -29,20 +29,23 @@ export function useTemplates() {
 }
 
 /** A write refreshes what it changed whether it succeeds or not: a refusal often means the screen is out of date. */
-function useWrite<T>(part: "log" | "channels" | "templates", send: (input: T) => Promise<unknown>) {
+type Part = "log" | "channels" | "templates"
+function useWrite<T>(parts: Part[], send: (input: T) => Promise<unknown>) {
   const queryClient = useQueryClient()
-  return useMutation({ mutationFn: send, onSettled: () => queryClient.invalidateQueries({ queryKey: [...root, part] }) })
+  return useMutation({ mutationFn: send, onSettled: () => Promise.all(parts.map((part) => queryClient.invalidateQueries({ queryKey: [...root, part] }))) })
 }
 
-export const useRetry = () => useWrite("log", (id: string) => api(`/admin/notifications/${id}/retry`, { method: "POST" }))
+export const useRetry = () => useWrite(["log"], (id: string) => api(`/admin/notifications/${id}/retry`, { method: "POST" }))
 
 export const useResolve = () =>
-  useWrite("log", ({ id, outcome }: { id: string; outcome: "sent" | "not_delivered" }) => api(`/admin/notifications/${id}/resolve`, { method: "POST", body: { outcome } }))
+  useWrite(["log"], ({ id, outcome, attempt }: { id: string; outcome: "sent" | "not_delivered"; attempt: number }) =>
+    api(`/admin/notifications/${id}/resolve`, { method: "POST", body: { outcome, attempt } }))
 
 export const useSetChannel = () =>
-  useWrite("channels", ({ channel, enabled }: { channel: ExternalChannel; enabled: boolean }) => api(`/admin/notification-channels/${channel}`, { method: "PUT", body: { enabled } }))
+  useWrite(["channels"], ({ channel, enabled }: { channel: ExternalChannel; enabled: boolean }) => api(`/admin/notification-channels/${channel}`, { method: "PUT", body: { enabled } }))
 
 export const useSaveTemplate = () =>
-  useWrite("templates", ({ event, channel, body }: { event: string; channel: ExternalChannel; body: { subject?: string; body: string } }) =>
+  // The log words each message from its template, so it changes too.
+  useWrite(["templates", "log"], ({ event, channel, body }: { event: string; channel: ExternalChannel; body: { subject?: string; body: string } }) =>
     api(`/admin/notification-templates/${event}/${channel}`, { method: "PUT", body })
   )

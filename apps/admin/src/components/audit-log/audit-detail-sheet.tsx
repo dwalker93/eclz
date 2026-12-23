@@ -22,10 +22,9 @@ import {
 } from "lucide-react"
 
 import { AuditJsonView } from "@/components/audit-log/audit-json-view"
-import { entityTypeLabel, fieldCount } from "@/hooks/audit-log/audit-view"
+import { entityTypeLabel, fieldCount, entryTime } from "@/hooks/audit-log/audit-view"
 import type { AuditEntry } from "@/hooks/audit-log/types"
 import { useAuditEntry } from "@/hooks/audit-log/use-audit-log"
-import { formatInstant } from "@/hooks/payments/payment-view"
 import { ApiError } from "@/lib/api-client"
 
 type AuditDetailSheetProps = {
@@ -74,7 +73,7 @@ export function AuditDetailSheet({
                     {entityTypeLabel(record.entityType)}
                   </Badge>
                   <span className="text-xs text-muted-foreground">
-                    {formatInstant(record.at, timeZone)}
+                    {entryTime(record.at, timeZone)}
                   </span>
                 </div>
                 <SheetTitle className="font-mono text-lg">
@@ -119,7 +118,7 @@ export function AuditDetailSheet({
                 <dl className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
                   <Field
                     label="Timestamp"
-                    value={formatInstant(record.at, timeZone)}
+                    value={entryTime(record.at, timeZone)}
                   />
                   <Field label="Actor" value={actor} />
                   <Field label="Action" value={record.action} mono />

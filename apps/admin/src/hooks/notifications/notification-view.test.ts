@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { actionFor, channelBlock, emptyFilters, hasFilters, listQuery, preview, validateTemplate } from "./notification-view"
+import { actionFor, channelBlock, emptyFilters, hasFilters, listQuery, preview, validateTemplate, attemptNote, unknownPlaceholder } from "./notification-view"
 import type { Template } from "./types"
 
 const template: Template = { event: "installment_due", channel: "sms", subject: null, body: "x", defaultSubject: null, defaultBody: "x", custom: false, placeholders: ["amountDue"] }
@@ -38,5 +38,21 @@ describe("templates", () => {
     expect(validateTemplate(template, "", "b".repeat(1001)).error).toContain("1,000")
     expect(validateTemplate(template, "", "{{name}}").error).toBe("{{name}} is not a placeholder of this message.")
     expect(preview("Pay {{ amountDue }}{{other}}")).toBe("Pay 4,500.00")
+  })
+})
+
+describe("placeholder spellings and attempts", () => {
+  test("snake_case is accepted and previewed like camelCase", () => {
+    expect(unknownPlaceholder("{{ student_name }} {{studentName}}", ["studentName"])).toBeNull()
+    expect(unknownPlaceholder("{{student_nam}}", ["studentName"])).toBe("student_nam")
+    expect(preview("Hi {{student_name}}")).toBe("Hi Nimali Perera")
+  })
+
+  test("the sheet says why nothing is shown about an attempt", () => {
+    expect(attemptNote({ attempts: 1, attemptedAt: "2026-11-16T00:00:00Z", status: "sent" })).toBeNull()
+    expect(attemptNote({ attempts: 0, attemptedAt: null, status: "queued" })).toBe("Not attempted yet.")
+    expect(attemptNote({ attempts: 0, attemptedAt: null, status: "unconfirmed" })).toBe("Not recorded for this message.")
+    expect(attemptNote({ attempts: 2, attemptedAt: null, status: "sending" })).toBe("Not handed to the provider yet.")
+    expect(attemptNote({ attempts: 2, attemptedAt: null, status: "failed" })).toContain("latest attempt")
   })
 })

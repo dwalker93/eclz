@@ -1,3 +1,4 @@
+import { formatInstant } from "@/hooks/payments/payment-view"
 import type { AuditFacets, AuditParams } from "./types"
 
 export const ALL = "all"
@@ -73,3 +74,6 @@ export const fieldCount = (v: unknown) => (v !== null && typeof v === "object" &
 export function truncateValue(value: string, max = 64) {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`
 }
+
+/** A time in the organization's timezone, or nothing until the timezone is known: a UTC time would read as a local one. */
+export const entryTime = (at: string, timeZone: string | null) => (timeZone ? formatInstant(at, timeZone) : "…")

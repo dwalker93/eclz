@@ -230,8 +230,14 @@ export function addMoneyRoutes(app: Hono<Env>, { db, feeExceptions, promotion, p
 
   app.post("/payouts/:id/approve", async (c) => {
     await orgWide(c, "payouts.manage");
+    const b = await jsonBody(c, z.object({ expectedNet: z.string().regex(/^\d{1,12}(\.\d{1,2})?$/) }));
+    const { status, ...r } = await payouts.approvePayout({ payoutId: uuid.parse(c.req.param("id")), approvedBy: c.get("principal").userId, ...b });
+    if (status === "changed") {
+      const message = `The amount changed to ${r.payout.netPayable} because a payment was voided. Nothing was approved. Check the new totals and approve again.`;
+      return c.json({ error: { code: "payout_changed", message } }, 409);
+    }
     // Same top-level shape as refresh: { payout, pulledReversals }.
-    return c.json(await payouts.approvePayout({ payoutId: uuid.parse(c.req.param("id")), approvedBy: c.get("principal").userId }));
+    return c.json(r);
   });
 
   app.post("/payouts/:id/paid", async (c) => {

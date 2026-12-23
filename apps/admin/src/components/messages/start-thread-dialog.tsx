@@ -1,373 +1,173 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
-import type { FormEvent, ReactNode } from "react"
+import { useEffect, useRef, useState } from "react"
+import type { FormEvent } from "react"
 
 import { Avatar, AvatarFallback } from "@workspace/ui/components/avatar"
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { Checkbox } from "@workspace/ui/components/checkbox"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@workspace/ui/components/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@workspace/ui/components/dialog"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@workspace/ui/components/select"
 import { Textarea } from "@workspace/ui/components/textarea"
 import { cn } from "@workspace/ui/lib/utils"
-import {
-  InfoIcon,
-  MessageSquareIcon,
-  SearchIcon,
-  UsersRoundIcon,
-  XIcon,
-} from "lucide-react"
+import { SearchIcon, XIcon } from "lucide-react"
 
-import {
-  CURRENT_USER_ID,
-  getMessageParticipantInitials,
-  messageCourseOptions,
-  messageParticipants,
-  messageRoleFilterOptions,
-  type MessageParticipant,
-} from "@/lib/messages-data"
-
-export type StartThreadInput = {
-  subject: string
-  courseId: string | null
-  participantIds: string[]
-  body: string
-}
+import { useCourses } from "@/hooks/courses/use-courses"
+import { initials, LIMITS, newThreadErrors } from "@/hooks/messages/message-view"
+import type { StaffOption } from "@/hooks/messages/types"
+import { useCreateThread, useStaff } from "@/hooks/messages/use-messages"
 
 type StartThreadDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onCreate: (input: StartThreadInput) => void
+  onCreated: (id: string) => void
 }
 
-const courseItems = [
-  { value: "none", label: "No course" },
-  ...messageCourseOptions,
-]
-
-export function StartThreadDialog({
-  open,
-  onOpenChange,
-  onCreate,
-}: StartThreadDialogProps) {
+export function StartThreadDialog({ open, onOpenChange, onCreated }: StartThreadDialogProps) {
   const [subject, setSubject] = useState("")
   const [courseId, setCourseId] = useState("none")
-  const [participantIds, setParticipantIds] = useState<string[]>([])
-  const [roleFilter, setRoleFilter] = useState("all")
-  const [participantSearch, setParticipantSearch] = useState("")
+  const [chosen, setChosen] = useState<StaffOption[]>([])
+  const [input, setInput] = useState("")
+  const [search, setSearch] = useState("")
   const [body, setBody] = useState("")
   const [errors, setErrors] = useState<string[]>([])
+  const create = useCreateThread()
+  const sending = useRef(false)
+  const people = useStaff(search, open)
+  const courses = useCourses()
+  const courseItems = [{ value: "none", label: "No course" }, ...(courses.data ?? []).map((c) => ({ value: c.id, label: `${c.name} · ${c.branch.name}` }))]
 
   useEffect(() => {
     if (!open) return
-
     setSubject("")
     setCourseId("none")
-    setParticipantIds([])
-    setRoleFilter("all")
-    setParticipantSearch("")
+    setChosen([])
+    setInput("")
+    setSearch("")
     setBody("")
     setErrors([])
+    create.reset()
+    // Only when the dialog opens: the draft survives a refused save.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  const availableParticipants = useMemo(() => {
-    const query = participantSearch.trim().toLowerCase()
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(input.trim()), 300)
+    return () => clearTimeout(timer)
+  }, [input])
 
-    return messageParticipants
-      .filter((participant) => participant.id !== CURRENT_USER_ID)
-      .filter(
-        (participant) =>
-          roleFilter === "all" || participant.role === roleFilter
-      )
-      .filter(
-        (participant) =>
-          query.length === 0 ||
-          participant.fullName.toLowerCase().includes(query) ||
-          participant.detail.toLowerCase().includes(query)
-      )
-  }, [participantSearch, roleFilter])
+  const toggle = (person: StaffOption, checked: boolean) => setChosen((previous) => [...previous.filter((p) => p.id !== person.id), ...(checked ? [person] : [])])
 
-  const selectedParticipants = participantIds
-    .map((id) => messageParticipants.find((participant) => participant.id === id))
-    .filter((participant): participant is MessageParticipant =>
-      Boolean(participant)
-    )
-
-  function toggleParticipant(id: string, checked: boolean) {
-    setParticipantIds((previous) =>
-      checked
-        ? previous.includes(id)
-          ? previous
-          : [...previous, id]
-        : previous.filter((participantId) => participantId !== id)
-    )
-  }
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-
-    const nextErrors: string[] = []
-
-    if (!subject.trim()) nextErrors.push("Subject is required.")
-    if (participantIds.length === 0) {
-      nextErrors.push("Select at least one participant.")
+    if (sending.current) return
+    const draft = { subject, courseId: courseId === "none" ? null : courseId, participantIds: chosen.map((p) => p.id), body }
+    const found = newThreadErrors(draft)
+    setErrors(found)
+    if (found.length > 0) return
+    sending.current = true
+    try {
+      const made = await create.mutateAsync(draft)
+      onOpenChange(false)
+      onCreated(made.id)
+    } catch {
+      // Shown from the mutation's error below.
+    } finally {
+      sending.current = false
     }
-
-    if (nextErrors.length > 0) {
-      setErrors(nextErrors)
-      return
-    }
-
-    setErrors([])
-    onCreate({
-      subject: subject.trim(),
-      courseId: courseId === "none" ? null : courseId,
-      participantIds,
-      body: body.trim(),
-    })
-    onOpenChange(false)
   }
+
+  const shownErrors = create.error ? [create.error.message] : errors
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="grid-cols-1 max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <MessageSquareIcon className="size-4" aria-hidden="true" />
-            Start a thread
-          </DialogTitle>
-          <DialogDescription>
-            Choose who should be in the conversation, add an optional course
-            context, and write the first message. This is a UI demo — no
-            invitations or notifications are sent.
-          </DialogDescription>
+          <DialogTitle>Start a conversation</DialogTitle>
+          <DialogDescription>Only the people you choose can read it, and they cannot be changed later. No email or SMS is sent.</DialogDescription>
         </DialogHeader>
 
-        <form
-          id="start-thread-form"
-          className="flex flex-col gap-5"
-          onSubmit={handleSubmit}
-          noValidate
-        >
-          {errors.length > 0 ? (
-            <div
-              role="alert"
-              className="flex flex-col gap-1 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive"
-            >
-              {errors.map((error) => (
+        <form id="start-thread-form" className="flex flex-col gap-5" onSubmit={submit} noValidate>
+          {shownErrors.length > 0 ? (
+            <div role="alert" className="flex flex-col gap-1 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+              {shownErrors.map((error) => (
                 <span key={error}>{error}</span>
               ))}
             </div>
           ) : null}
 
-          <Field
-            label="Subject"
-            htmlFor="thread-subject"
-            required
-            hint="Keep it short so the thread is easy to find in the inbox."
-          >
-            <Input
-              id="thread-subject"
-              value={subject}
-              onChange={(event) => setSubject(event.target.value)}
-              placeholder="e.g. Grade 11 revision timetable"
-            />
-          </Field>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="thread-subject">Subject</Label>
+            <Input id="thread-subject" value={subject} maxLength={LIMITS.subject} onChange={(event) => setSubject(event.target.value)} placeholder="e.g. Grade 11 revision timetable" />
+          </div>
 
-          <Field
-            label="Course context"
-            htmlFor="thread-course"
-            hint="Optional. Link the thread to one course."
-          >
-            <Select
-              items={courseItems}
-              value={courseId}
-              onValueChange={(value) => setCourseId(value ?? "none")}
-            >
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="thread-course">Course (optional)</Label>
+            <Select items={courseItems} value={courseId} onValueChange={(value) => setCourseId(value ?? "none")}>
               <SelectTrigger id="thread-course" className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="none">No course</SelectItem>
-                {messageCourseOptions.map((option) => (
+                {courseItems.map((option) => (
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-          </Field>
+          </div>
 
           <section className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Label>
-                Participants
-                <span className="ml-0.5 text-destructive" aria-hidden="true">
-                  *
-                </span>
-              </Label>
-              <span className="text-xs text-muted-foreground">
-                {participantIds.length}{" "}
-                {participantIds.length === 1 ? "participant" : "participants"}{" "}
-                selected
-              </span>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="thread-people">Staff</Label>
+              <span className="text-xs text-muted-foreground">{chosen.length} selected</span>
             </div>
 
-            {selectedParticipants.length > 0 ? (
+            {chosen.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
-                {selectedParticipants.map((participant) => (
-                  <Button
-                    key={participant.id}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-7 gap-1 rounded-full pr-1.5 pl-2.5"
-                    onClick={() => toggleParticipant(participant.id, false)}
-                  >
-                    {participant.fullName}
+                {chosen.map((person) => (
+                  <Button key={person.id} type="button" variant="outline" size="sm" className="h-7 gap-1 rounded-full pr-1.5 pl-2.5" onClick={() => toggle(person, false)}>
+                    {person.name}
                     <XIcon className="size-3.5" aria-hidden="true" />
-                    <span className="sr-only">
-                      Remove {participant.fullName}
-                    </span>
+                    <span className="sr-only">Remove {person.name}</span>
                   </Button>
                 ))}
               </div>
             ) : null}
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,10rem)]">
-              <div className="relative">
-                <SearchIcon
-                  className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <Input
-                  value={participantSearch}
-                  onChange={(event) =>
-                    setParticipantSearch(event.target.value)
-                  }
-                  placeholder="Search students, guardians, lecturers or staff"
-                  aria-label="Search participants"
-                  className="pl-8"
-                />
-              </div>
-
-              <Select
-                items={messageRoleFilterOptions}
-                value={roleFilter}
-                onValueChange={(value) => setRoleFilter(value ?? "all")}
-              >
-                <SelectTrigger className="w-full" aria-label="Filter by role">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {messageRoleFilterOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            <div className="relative">
+              <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <Input id="thread-people" value={input} maxLength={100} onChange={(event) => setInput(event.target.value)} placeholder="Search by name or email" className="pl-8" />
             </div>
 
             <div className="max-h-64 overflow-y-auto rounded-lg border">
-              {availableParticipants.length > 0 ? (
-                <div className="flex flex-col divide-y">
-                  {availableParticipants.map((participant) => {
-                    const checked = participantIds.includes(participant.id)
-
-                    return (
-                      <label
-                        key={participant.id}
-                        className={cn(
-                          "flex cursor-pointer items-center gap-3 px-3 py-2.5 transition-colors hover:bg-muted/60",
-                          checked && "bg-muted/40"
-                        )}
-                      >
-                        <Checkbox
-                          checked={checked}
-                          onCheckedChange={(value) =>
-                            toggleParticipant(participant.id, Boolean(value))
-                          }
-                        />
-                        <Avatar className="size-8">
-                          <AvatarFallback className="text-xs">
-                            {getMessageParticipantInitials(participant.id)}
-                          </AvatarFallback>
-                        </Avatar>
-                        <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="truncate text-sm font-medium">
-                            {participant.fullName}
-                          </span>
-                          <span className="truncate text-xs text-muted-foreground">
-                            {participant.detail}
-                          </span>
-                        </span>
-                        <Badge
-                          variant="outline"
-                          className="shrink-0 rounded-full text-muted-foreground"
-                        >
-                          {participant.role}
-                        </Badge>
-                      </label>
-                    )
-                  })}
-                </div>
-              ) : (
-                <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
-                  <UsersRoundIcon
-                    className="size-4 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <span className="text-sm font-medium">
-                    No participants match
-                  </span>
-                  <p className="text-xs text-muted-foreground">
-                    Try another name or choose a different role.
-                  </p>
-                </div>
-              )}
+              {(people.data ?? []).map((person) => {
+                const checked = chosen.some((p) => p.id === person.id)
+                return (
+                  <label key={person.id} className={cn("flex cursor-pointer items-center gap-3 border-b px-3 py-2.5 last:border-b-0 hover:bg-muted/60", checked && "bg-muted/40")}>
+                    <Checkbox checked={checked} onCheckedChange={(value) => toggle(person, Boolean(value))} />
+                    <Avatar className="size-8">
+                      <AvatarFallback className="text-xs">{initials(person.name)}</AvatarFallback>
+                    </Avatar>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-sm font-medium">{person.name}</span>
+                      <span className="truncate text-xs text-muted-foreground">{[person.roles.join(", ").replaceAll("_", " "), person.branches.join(", ")].filter(Boolean).join(" · ")}</span>
+                    </span>
+                  </label>
+                )
+              })}
+              {people.data?.length === 0 ? <p className="px-4 py-6 text-center text-sm text-muted-foreground">No staff match.</p> : null}
+              {people.isPending ? <p className="px-4 py-6 text-center text-sm text-muted-foreground">Loading staff…</p> : null}
+              {people.error ? <p role="alert" className="px-4 py-6 text-center text-sm text-destructive">{people.error.message}</p> : null}
             </div>
+            {people.data && people.data.length >= 30 ? <p className="text-xs text-muted-foreground">Showing the first 30. Search to find others.</p> : null}
           </section>
 
-          <Field
-            label="First message"
-            htmlFor="thread-first-message"
-            hint="Optional. You can also send the first message from the thread."
-          >
-            <Textarea
-              id="thread-first-message"
-              value={body}
-              onChange={(event) => setBody(event.target.value)}
-              rows={4}
-              placeholder="Write a short opening message."
-            />
-          </Field>
-
-          <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-            <InfoIcon
-              className="mt-0.5 size-3.5 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              Demo only: the thread exists in this browser session. No message,
-              invitation or notification is delivered to anyone.
-            </span>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="thread-first-message">First message (optional)</Label>
+            <Textarea id="thread-first-message" value={body} maxLength={LIMITS.body} onChange={(event) => setBody(event.target.value)} rows={4} />
           </div>
         </form>
 
@@ -375,43 +175,11 @@ export function StartThreadDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button type="submit" form="start-thread-form">
-            <MessageSquareIcon data-icon="inline-start" />
-            Start thread (demo)
+          <Button type="submit" form="start-thread-form" disabled={create.isPending}>
+            {create.isPending ? "Starting…" : "Start conversation"}
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  )
-}
-
-function Field({
-  label,
-  htmlFor,
-  required,
-  hint,
-  children,
-}: {
-  label: string
-  htmlFor: string
-  required?: boolean
-  hint?: string
-  children: ReactNode
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={htmlFor}>
-        <span>
-          {label}
-          {required ? (
-            <span className="ml-0.5 text-destructive" aria-hidden="true">
-              *
-            </span>
-          ) : null}
-        </span>
-      </Label>
-      {children}
-      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
-    </div>
   )
 }

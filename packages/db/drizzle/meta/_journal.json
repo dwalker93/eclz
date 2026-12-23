@@ -57,6 +57,13 @@
       "when": 1797876214569,
       "tag": "0007_promotion_run_revision",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798007514002,
+      "tag": "0008_notification_attempt",
+      "breakpoints": true
     }
   ]
 }

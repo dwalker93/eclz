@@ -1,7 +1,7 @@
 import { createBetterAuth, createAuthService } from "@workspace/auth";
 import {
   createAccessControlService, createAttendanceService, createBranchService, createOrganizationService, createCommissionRuleService, createContentService, createEnrollmentService, createExamService, createGradeLevelService,
-  createFeeExceptionService, createGuardianService, createNoticeService, createNoticeAdminService, createNotificationAdminService, createPaymentService, createInvoiceAdminService, createExamAdminService, createGuardianAdminService, createAccessAdminService, createPayoutService, createPromotionService,
+  createFeeExceptionService, createGuardianService, createNoticeService, createNoticeAdminService, createNotificationAdminService, createMessageService, createPaymentService, createInvoiceAdminService, createExamAdminService, createGuardianAdminService, createAccessAdminService, createPayoutService, createPromotionService,
   createReportService, createStudentService, createSubjectService, createLecturerService, createCourseService, createTermService, createIntakeService, createFeeStructureService, createScheduleSlotService, hmacSigner, type Db,
 } from "@workspace/domain";
 import { createApi, type ApiConfig } from "./app";
@@ -63,6 +63,7 @@ export function createDefaultApi(o: DefaultApiOptions) {
     notices: createNoticeService(db, opts),
     noticeReads: createNoticeAdminService(db, opts),
     notificationAdmin: createNotificationAdminService(db, { ...opts, smsConfigured: o.smsConfigured === true }),
+    messages: createMessageService(db, opts),
     reports: createReportService(db, opts),
     guardians: createGuardianService(db, opts),
     commissionRules: createCommissionRuleService(db, opts),

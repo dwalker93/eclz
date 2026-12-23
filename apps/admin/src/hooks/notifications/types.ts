@@ -5,6 +5,11 @@ export type SentEvent = "attendance_marked" | "exam_published" | "installment_du
 
 export type DeliveryRow = {
   id: string
+  attempts: number
+  attemptedAt: string | null
+  attemptedTo: string | null
+  attemptedSubject: string | null
+  attemptedBody: string | null
   event: string
   channel: Channel
   status: Status

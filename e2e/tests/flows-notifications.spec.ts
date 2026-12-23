@@ -17,12 +17,14 @@ test.describe.serial("notifications", () => {
       ))!.id;
     failed = await add("e2e-failed", "failed");
     unknown = await add("e2e-unknown", "unconfirmed");
+    await first("UPDATE notification SET attempts = 1, attempted_at = now(), attempted_to = '94770001111', attempted_body = 'As handed over' WHERE id = $1 RETURNING id", [unknown]);
   });
 
   test("switches SMS, rewords a message, sends a failed one again and settles an unknown one", async ({ page }) => {
     await page.goto("/notifications");
-    // The developer tools button the app shows in the bottom corner covers the sheet's footer buttons.
-    await page.addStyleTag({ content: '[data-testid="tanstack_devtools"] { display: none !important; }' });
+    // A production build carries no developer tools: their button used to cover the sheet's footer buttons.
+    await expect(page.getByRole("tab", { name: "Configuration" })).toBeVisible();
+    await expect(page.getByTestId("tanstack_devtools")).toHaveCount(0);
     await page.getByRole("tab", { name: "Configuration" }).click();
     const sms = page.getByRole("switch", { name: "Send by SMS" });
     await expect(page.getByRole("switch", { name: "Send by Email" })).toBeDisabled();
@@ -46,6 +48,7 @@ test.describe.serial("notifications", () => {
     await page.getByLabel("Search notifications").fill("e2e-failed");
     await expect(page.getByText("1 notification matches.")).toBeVisible();
     await page.getByRole("button", { name: "Open Payment due soon for Notify Probe" }).click();
+    await expect(dialog.getByText("Not recorded for this message.")).toBeVisible();
     await dialog.getByRole("button", { name: "Send again" }).click();
     await page.screenshot({ path: process.env.NOTIFY_SHOT ?? "report/notifications.png" });
     await dialog.getByRole("button", { name: "Confirm" }).click();
@@ -54,6 +57,20 @@ test.describe.serial("notifications", () => {
 
     await page.getByLabel("Search notifications").fill("e2e-unknown");
     await expect(page.getByRole("row").filter({ hasText: "Outcome unknown" })).toBeVisible();
+    await page.getByRole("button", { name: "Open Payment due soon for Notify Probe" }).click();
+    await expect(dialog.getByText("94770001111")).toBeVisible();
+    await expect(dialog.getByText("As handed over")).toBeVisible();
+    await expect(dialog.getByText(unknown)).toBeVisible();
+
+    // Sent again and unanswered again while the sheet is open: the decision was about the earlier attempt.
+    await first("UPDATE notification SET attempts = 2 WHERE id = $1 RETURNING id", [unknown]);
+    await dialog.getByRole("button", { name: "Delivered", exact: true }).click();
+    await dialog.getByRole("button", { name: "Confirm" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("sent again since you opened it");
+    expect((await first<{ status: string }>("SELECT status FROM notification WHERE id = $1", [unknown]))!.status).toBe("unconfirmed");
+    await dialog.getByRole("button", { name: "Close" }).first().click();
+    await expect(dialog).toHaveCount(0);
+
     await page.getByRole("button", { name: "Open Payment due soon for Notify Probe" }).click();
     await dialog.getByRole("button", { name: "Delivered", exact: true }).click();
     await dialog.getByRole("button", { name: "Confirm" }).click();

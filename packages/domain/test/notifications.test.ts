@@ -70,6 +70,18 @@ describe("pure helpers", () => {
   test("renderTemplate reads snake_case and camelCase, and blanks missing values", () => {
     eq(renderTemplate("Hi {{student_name}}, pay {{ amountDue }} by {{dueDate}}{{x}}.", { studentName: "Nimal", amountDue: "50.00", dueDate: "2027-03-12" }), "Hi Nimal, pay 50.00 by 2027-03-12.", "render");
   });
+  test("an exam message words its times in the organization's time zone, and reads well without an opening window", () => {
+    const online = { examTitle: "Term test", opensAt: "2026-11-20T03:30:00.000Z", closesAt: "2026-11-20T19:00:00.000Z", examDate: null };
+    eq(composeMessage("exam_published", online, null, "Asia/Colombo").body, "Term test is open from 20 Nov 2026, 9:00 am to 21 Nov 2026, 12:30 am.", "online");
+    eq(composeMessage("exam_published", online, null, "UTC").body, "Term test is open from 20 Nov 2026, 3:30 am to 20 Nov 2026, 7:00 pm.", "zone");
+    const paper = { examTitle: "Paper 1", opensAt: null, closesAt: null, examDate: "2026-11-20" };
+    eq(composeMessage("exam_published", paper, null, "America/New_York").body, "Paper 1 is on 20 Nov 2026.", "paper");
+    eq(composeMessage("exam_published", { ...paper, examDate: null }).body, "Paper 1 has been published.", "no day");
+    eq(composeMessage("exam_published", { ...online, closesAt: null }).body, "Term test has been published.", "half a window is not a window");
+    eq(composeMessage("exam_published", online, { subject: "{{examTitle}}", body: "From {{opensAt}}" }, "Asia/Colombo").body, "From 20 Nov 2026, 9:00 am", "template");
+    eq(composeMessage("exam_published", { examTitle: "{{examTitle}}", opensAt: "{{opensAt}}", closesAt: "{{closesAt}}" }).body, "{{examTitle}} is open from {{opensAt}} to {{closesAt}}.", "placeholders are left alone");
+    eq(composeMessage("installment_due", { studentName: "A", amountDue: "1.00", dueDate: "2026-11-20" }).body, "Payment of 1.00 for A is due on 2026-11-20.", "other events unchanged");
+  });
   test("composeMessage uses the template when given, else the default text", () => {
     eq(composeMessage("installment_due", { studentName: "A", amountDue: "1.00", dueDate: "d" }).body, "Payment of 1.00 for A is due on d.", "default");
     eq(composeMessage("installment_due", { studentName: "A" }, { subject: "S {{student_name}}", body: "B" }), { subject: "S A", body: "B" }, "template");

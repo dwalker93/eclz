@@ -1,9 +1,8 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
-import type { ReactNode } from "react"
+import { useEffect, useState } from "react"
+import type { KeyboardEvent } from "react"
 
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   Card,
@@ -11,30 +10,9 @@ import {
   CardHeader,
   CardTitle,
 } from "@workspace/ui/components/card"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
-import {
-  Pagination,
-  PaginationContent,
-  PaginationEllipsis,
-  PaginationItem,
-} from "@workspace/ui/components/pagination"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
+import { Label } from "@workspace/ui/components/label"
 import { Skeleton } from "@workspace/ui/components/skeleton"
-import { Switch } from "@workspace/ui/components/switch"
 import {
   Table,
   TableBody,
@@ -44,309 +22,150 @@ import {
   TableRow,
 } from "@workspace/ui/components/table"
 import {
-  BadgeCheckIcon,
-  BanknoteIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  DownloadIcon,
-  EllipsisVerticalIcon,
-  FilePenIcon,
-  FileTextIcon,
   HandCoinsIcon,
-  InfoIcon,
-  LockIcon,
   PlusIcon,
   PowerIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
-  SearchIcon,
-  Trash2Icon,
+  ShieldAlertIcon,
   XIcon,
 } from "lucide-react"
 
-import {
-  PayoutActionDialog,
-  type PayoutActionWithCreate,
-  type PayoutPaymentDetails,
-} from "@/components/teacher-payouts/payout-action-dialogs"
-import {
-  PayoutDetailSheet,
-  type PayoutAction,
-} from "@/components/teacher-payouts/payout-detail-sheet"
+import { PayoutCreateDialog } from "@/components/teacher-payouts/payout-create-dialog"
+import { PayoutDetailSheet } from "@/components/teacher-payouts/payout-detail-sheet"
 import { PayoutStatusBadge } from "@/components/teacher-payouts/payout-status-badge"
-import { usePagination } from "@/hooks/use-pagination"
-import { formatLkr } from "@/lib/courses-data"
-import { MOCK_TODAY, formatDisplayDate } from "@/lib/students-data"
 import {
-  formatPayoutAmount,
-  getNextPayoutNumber,
-  getPayoutLecturerFilterOptions,
-  getPayoutPeriodFilterOptions,
-  getPayoutPeriodLabel,
-  getPayoutUsageCounts,
-  initialPayouts,
-  payoutCandidates,
-  payoutModuleMock,
-  payoutStatusFilterOptions,
-  type TeacherPayoutRecord,
-} from "@/lib/teacher-payouts-data"
+  accessState,
+  blockerText,
+  money,
+  nextTab,
+  pageCount,
+  PAYOUT_SEARCH_MAX,
+  payoutTabs,
+  periodText,
+  rangeIsReversed,
+  shownRange,
+  tabCount,
+  tabLabels,
+} from "@/hooks/payouts/payout-view"
+import type { PayoutTab } from "@/hooks/payouts/types"
+import {
+  usePayoutBalances,
+  usePayoutRegister,
+} from "@/hooks/payouts/use-payouts"
 
-const PAGE_SIZE = 6
-
+/**
+ * Teacher payouts: who is ready to be paid, and the register of payouts by standing, all from the server. A payout is opened in a sheet for its entries and
+ * its actions.
+ */
 export function TeacherPayoutsDirectory() {
-  const [moduleEnabled, setModuleEnabled] = useState(payoutModuleMock.enabled)
-  const [payouts, setPayouts] = useState<TeacherPayoutRecord[]>(initialPayouts)
-  const [candidates, setCandidates] =
-    useState<TeacherPayoutRecord[]>(payoutCandidates)
+  const [tab, setTab] = useState<PayoutTab>("all")
+  const [input, setInput] = useState("")
   const [search, setSearch] = useState("")
-  const [lecturerFilter, setLecturerFilter] = useState("all")
-  const [periodFilter, setPeriodFilter] = useState("all")
-  const [statusFilter, setStatusFilter] = useState("all")
-  const [page, setPage] = useState(1)
+  const [from, setFrom] = useState("")
+  const [to, setTo] = useState("")
+  const [page, setPage] = useState(0)
+  const [openId, setOpenId] = useState<string | null>(null)
+  /** Null when the create dialog is closed; the lecturer it was opened for, or "" to choose one. */
+  const [creating, setCreating] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
-  const [selectedPayout, setSelectedPayout] =
-    useState<TeacherPayoutRecord | null>(null)
-  const [detailOpen, setDetailOpen] = useState(false)
-  const [action, setAction] = useState<PayoutActionWithCreate | null>(null)
-  const [actionPayout, setActionPayout] = useState<TeacherPayoutRecord | null>(
-    null
-  )
 
   useEffect(() => {
-    setPage(1)
-  }, [search, lecturerFilter, periodFilter, statusFilter])
+    const t = window.setTimeout(() => {
+      setSearch(input.trim())
+      setPage(0)
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [input])
 
+  const reversed = rangeIsReversed(from, to)
+  const query = usePayoutRegister({ tab, search, from, to, page }, !reversed)
+  const balances = usePayoutBalances()
+  // Rows and counts are shown only for an answer to the current question.
+  const data =
+    !reversed && !query.isPlaceholderData ? query.data : undefined
+  const total = data?.total ?? 0
+  const range = data ? shownRange(page, data.payouts.length, total) : null
+  const all = balances.data?.balances ?? []
+  const ready = all.filter((b) => b.blocker === null)
+  const waiting = all.filter((b) => b.blocker !== null)
+  const access = accessState(query.error) ?? accessState(balances.error)
+
+  // A page past the end (the last draft on it was approved or discarded) falls back to the last one.
   useEffect(() => {
-    if (!isRefreshing) return
+    if (data && page > pageCount(data.total) - 1)
+      setPage(pageCount(data.total) - 1)
+  }, [data, page])
 
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Teacher payouts refreshed from local mock data. No server request was made."
-      )
-    }, 500)
+  function changeTab(next: PayoutTab) {
+    setTab(next)
+    setPage(0)
+  }
 
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
+  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const next = nextTab(tab, event.key)
+    if (!next) return
+    event.preventDefault()
+    changeTab(next)
+    document.getElementById(`payout-tab-${next}`)?.focus()
+  }
 
-  const usage = getPayoutUsageCounts(payouts)
-  const lecturerFilterOptions = getPayoutLecturerFilterOptions(payouts)
-  const periodFilterOptions = getPayoutPeriodFilterOptions(payouts)
-
-  const filteredPayouts = useMemo(() => {
-    const query = search.trim().toLowerCase()
-
-    return payouts.filter((payout) => {
-      const matchesSearch =
-        query.length === 0 ||
-        [
-          payout.lecturerName,
-          payout.lecturerQualification,
-          payout.payoutNo,
-          payout.paymentReference ?? "",
-          getPayoutPeriodLabel(payout.periodId),
-        ].some((value) => value.toLowerCase().includes(query))
-
-      const matchesLecturer =
-        lecturerFilter === "all" || payout.lecturerId === lecturerFilter
-      const matchesPeriod =
-        periodFilter === "all" || payout.periodId === periodFilter
-      const matchesStatus =
-        statusFilter === "all" || payout.status === statusFilter
-
-      return matchesSearch && matchesLecturer && matchesPeriod && matchesStatus
-    })
-  }, [payouts, search, lecturerFilter, periodFilter, statusFilter])
-
-  const totalPages = Math.max(1, Math.ceil(filteredPayouts.length / PAGE_SIZE))
-  const currentPage = Math.min(page, totalPages)
-  const startIndex = (currentPage - 1) * PAGE_SIZE
-  const visiblePayouts = filteredPayouts.slice(
-    startIndex,
-    startIndex + PAGE_SIZE
+  const heading = (
+    <div className="flex flex-col gap-1">
+      <h1 className="text-2xl font-semibold tracking-tight">Teacher Payouts</h1>
+      <p className="max-w-2xl text-sm text-muted-foreground">
+        Pay lecturers what they have earned after commission. Create a draft,
+        approve it, then record the payment.
+      </p>
+    </div>
   )
 
-  const { pages, showLeftEllipsis, showRightEllipsis } = usePagination({
-    currentPage,
-    totalPages,
-    paginationItemsToDisplay: 5,
-  })
-
-  const hasActiveFilters =
-    search.length > 0 ||
-    lecturerFilter !== "all" ||
-    periodFilter !== "all" ||
-    statusFilter !== "all"
-
-  function clearFilters() {
-    setSearch("")
-    setLecturerFilter("all")
-    setPeriodFilter("all")
-    setStatusFilter("all")
-  }
-
-  function openDetail(payout: TeacherPayoutRecord) {
-    setSelectedPayout(payout)
-    setDetailOpen(true)
-  }
-
-  function openAction(
-    nextAction: PayoutActionWithCreate,
-    payout: TeacherPayoutRecord | null = null
-  ) {
-    setActionPayout(payout)
-    setDetailOpen(false)
-    setAction(nextAction)
-  }
-
-  function handleCreateDraft(candidate: TeacherPayoutRecord) {
-    const nextPayout: TeacherPayoutRecord = {
-      ...candidate,
-      payoutNo: getNextPayoutNumber(payouts, candidate.periodId),
-      status: "draft",
-      createdAt: `${MOCK_TODAY}T09:00:00+05:30`,
-      note: "Created as a local demo draft. Entries still need review before approval.",
-    }
-
-    setPayouts((current) => [nextPayout, ...current])
-    setCandidates((current) =>
-      current.filter((item) => item.id !== candidate.id)
+  if (access) {
+    return (
+      <main className="mx-auto size-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
+        <div className="flex flex-col gap-6">
+          {heading}
+          <Card className="py-0">
+            <div
+              role="status"
+              className="flex flex-col items-center gap-3 px-6 py-16 text-center"
+            >
+              {access === "forbidden" ? (
+                <ShieldAlertIcon
+                  className="size-6 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              ) : (
+                <PowerIcon
+                  className="size-6 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              )}
+              <p className="text-base font-medium">
+                {access === "forbidden"
+                  ? "You do not have permission"
+                  : "The commissions module is switched off"}
+              </p>
+              <p className="max-w-md text-sm text-muted-foreground">
+                {access === "forbidden"
+                  ? "Teacher payouts need the “manage payouts” permission across all branches."
+                  : "Payouts and earnings are kept. They show again when the module is switched on in the organization settings."}
+              </p>
+            </div>
+          </Card>
+        </div>
+      </main>
     )
-    setAction(null)
-    setActionPayout(null)
-    setNotice(
-      `Draft ${nextPayout.payoutNo} created for ${nextPayout.lecturerName} in this preview. Nothing was saved.`
-    )
-  }
-
-  function handleApprove(payout: TeacherPayoutRecord) {
-    setPayouts((current) =>
-      current.map((item) =>
-        item.id === payout.id
-          ? {
-              ...item,
-              status: "approved",
-              approvedAt: `${MOCK_TODAY}T10:00:00+05:30`,
-              approvedBy: "You (demo)",
-            }
-          : item
-      )
-    )
-    setAction(null)
-    setActionPayout(null)
-    setSelectedPayout((current) =>
-      current?.id === payout.id
-        ? {
-            ...current,
-            status: "approved",
-            approvedAt: `${MOCK_TODAY}T10:00:00+05:30`,
-            approvedBy: "You (demo)",
-          }
-        : current
-    )
-    setNotice(
-      `${payout.payoutNo} approved in this preview. Totals are frozen locally; nothing was saved.`
-    )
-  }
-
-  function handlePay(
-    payout: TeacherPayoutRecord,
-    details: PayoutPaymentDetails
-  ) {
-    const paidAt = `${details.paidAt}T14:00:00+05:30`
-    const update = (item: TeacherPayoutRecord): TeacherPayoutRecord =>
-      item.id === payout.id
-        ? {
-            ...item,
-            status: "paid",
-            paidAt,
-            paidBy: "You (demo)",
-            paymentReference: details.reference,
-            paymentMethod: details.method,
-            proofFileName: details.proofFileName,
-          }
-        : item
-
-    setPayouts((current) => current.map(update))
-    setAction(null)
-    setActionPayout(null)
-    setSelectedPayout((current) => (current ? update(current) : current))
-    setNotice(
-      `${payout.payoutNo} marked paid in this preview with reference ${details.reference}. No money moved and nothing was saved.`
-    )
-  }
-
-  function handleDiscard(payout: TeacherPayoutRecord) {
-    setPayouts((current) => current.filter((item) => item.id !== payout.id))
-    setCandidates((current) => [
-      {
-        ...payout,
-        status: "draft",
-        approvedAt: null,
-        approvedBy: null,
-        paidAt: null,
-        paidBy: null,
-        paymentReference: null,
-        paymentMethod: null,
-        proofFileName: null,
-        note: "Returned to the unbilled pool after a discarded draft.",
-      },
-      ...current,
-    ])
-    setAction(null)
-    setActionPayout(null)
-    setSelectedPayout(null)
-    setNotice(
-      `Draft ${payout.payoutNo} discarded in this preview. Its entries returned to the unbilled pool; nothing was deleted.`
-    )
-  }
-
-  function handleDetailAction(
-    nextAction: PayoutAction,
-    payout: TeacherPayoutRecord
-  ) {
-    openAction(nextAction, payout)
   }
 
   return (
     <main className="mx-auto size-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
       <div className="flex flex-col gap-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex flex-col gap-1">
-            <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
-              Teacher Payouts
-              <Badge variant="outline" className="rounded-full">
-                <HandCoinsIcon aria-hidden="true" />
-                Optional module
-              </Badge>
-            </h1>
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              Period payouts built from commission entries. Review accruals and
-              reversals, approve frozen totals, then record payment. Amounts are
-              illustrative and nothing is settled on this page.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={() =>
-                setNotice(
-                  "Export is a placeholder in this UI demo. No file was generated."
-                )
-              }
-            >
-              <DownloadIcon data-icon="inline-start" />
-              Export
-            </Button>
-            <Button
-              onClick={() => openAction("create")}
-              disabled={!moduleEnabled || candidates.length === 0}
-            >
-              <PlusIcon data-icon="inline-start" />
-              New draft
-            </Button>
-          </div>
+          {heading}
+          <Button onClick={() => setCreating("")} disabled={ready.length === 0}>
+            <PlusIcon data-icon="inline-start" />
+            Create payout
+          </Button>
         </div>
 
         {notice ? (
@@ -354,13 +173,7 @@ export function TeacherPayoutsDirectory() {
             role="status"
             className="flex items-start justify-between gap-3 rounded-lg border bg-muted/40 px-4 py-3 text-sm"
           >
-            <div className="flex items-start gap-2">
-              <InfoIcon
-                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <span>{notice}</span>
-            </div>
+            <span>{notice}</span>
             <Button
               variant="ghost"
               size="icon-xs"
@@ -373,653 +186,293 @@ export function TeacherPayoutsDirectory() {
         ) : null}
 
         <Card className="gap-0 py-0">
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
-            <div className="flex flex-col gap-0.5">
-              <CardTitle className="flex items-center gap-2">
-                <PowerIcon className="size-4" aria-hidden="true" />
-                {payoutModuleMock.label}
-              </CardTitle>
-              <CardDescription>{payoutModuleMock.hint}</CardDescription>
-            </div>
-            <div className="flex items-center gap-3">
-              <Badge variant="outline" className="rounded-full">
-                Organization fixture:{" "}
-                {payoutModuleMock.organizationEnabled ? "on" : "off"}
-              </Badge>
-              <Switch
-                checked={moduleEnabled}
-                onCheckedChange={(checked) => {
-                  setModuleEnabled(checked)
-                  setNotice(
-                    checked
-                      ? "Commissions module switched on in this preview. Teacher payouts are available."
-                      : "Commissions module switched off in this preview. The screen is hidden, but no payout or entry is deleted."
-                  )
-                }}
-                aria-label="Enable the commissions module"
-              />
-            </div>
+          <CardHeader className="border-b px-4 py-4 sm:px-6">
+            <CardTitle className="flex items-center gap-2">
+              <HandCoinsIcon className="size-4" aria-hidden="true" />
+              Ready to pay
+            </CardTitle>
+            <CardDescription>
+              Lecturers with earnings that no payout holds yet.
+            </CardDescription>
           </CardHeader>
-        </Card>
-
-        {!moduleEnabled ? (
-          <Card className="py-0">
-            <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
-              <div className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                <HandCoinsIcon className="size-6" aria-hidden="true" />
-              </div>
-              <div className="flex flex-col gap-1">
-                <p className="text-base font-medium">
-                  Commissions module is off
-                </p>
-                <p className="max-w-md text-sm text-muted-foreground">
-                  Teacher payouts are optional. Switching the module off hides
-                  this screen; sample payouts and entries are kept as-is and no
-                  data is deleted.
-                </p>
-              </div>
-              <Button variant="outline" onClick={() => setModuleEnabled(true)}>
-                <PowerIcon data-icon="inline-start" />
-                Turn module back on
+          {balances.isError ? (
+            <div
+              role="alert"
+              className="flex items-center gap-3 px-4 py-3 text-sm text-destructive sm:px-6"
+            >
+              <p>{balances.error.message}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void balances.refetch()}
+              >
+                Try again
               </Button>
             </div>
-          </Card>
-        ) : (
-          <>
-            {isRefreshing ? null : (
-              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <SummaryCard
-                  icon={<FilePenIcon aria-hidden="true" />}
-                  value={String(usage.draftCount)}
-                  label="Draft payouts"
-                  hint={`${usage.openEntries} entries · ${formatLkr(
-                    usage.draftValue
-                  )}`}
-                />
-                <SummaryCard
-                  icon={<BadgeCheckIcon aria-hidden="true" />}
-                  value={String(usage.approvedCount)}
-                  label="Approved, unpaid"
-                  hint={`Frozen totals · ${formatLkr(usage.approvedValue)}`}
-                />
-                <SummaryCard
-                  icon={<BanknoteIcon aria-hidden="true" />}
-                  value={String(usage.paidCount)}
-                  label="Paid payouts"
-                  hint={`Recorded · ${formatLkr(usage.paidValue)}`}
-                />
-                <SummaryCard
-                  icon={<RotateCcwIcon aria-hidden="true" />}
-                  value={
-                    usage.carryForward > 0
-                      ? formatPayoutAmount(-usage.carryForward)
-                      : "None"
-                  }
-                  label="Carry-forward out"
-                  hint={
-                    usage.carryForwardIn > 0
-                      ? `${formatPayoutAmount(
-                          -usage.carryForwardIn
-                        )} also carried in from prior periods`
-                      : "Negative balances moved to a later payout"
-                  }
-                />
+          ) : null}
+          {!balances.data ? (
+            balances.isError ? null : (
+              <div className="p-4 sm:px-6">
+                <Skeleton className="h-10 w-full" />
               </div>
-            )}
-
-            <Card className="gap-0 py-0">
-              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6">
-                <div className="flex flex-col gap-0.5">
-                  <CardTitle>Payout register</CardTitle>
-                  <CardDescription>
-                    {filteredPayouts.length}{" "}
-                    {filteredPayouts.length === 1 ? "payout" : "payouts"} match
-                    the current filters. {candidates.length} lecturer-period
-                    {candidates.length === 1 ? " has" : "s have"} unbilled
-                    entries.
-                  </CardDescription>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setIsRefreshing(true)}
-                  disabled={isRefreshing}
+            )
+          ) : all.length === 0 ? (
+            <p className="px-4 py-4 text-sm text-muted-foreground sm:px-6">
+              Nothing is waiting to be paid.
+            </p>
+          ) : (
+            <ul aria-label="Unpaid earnings" className="divide-y">
+              {[...ready, ...waiting].map((b) => (
+                <li
+                  key={b.lecturerId}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm sm:px-6"
                 >
-                  <RefreshCwIcon
-                    data-icon="inline-start"
-                    className={isRefreshing ? "animate-spin" : undefined}
-                  />
-                  {isRefreshing ? "Refreshing" : "Refresh"}
-                </Button>
-              </CardHeader>
-
-              <div className="border-b px-4 py-3 sm:px-6">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="relative">
-                    <SearchIcon
-                      className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <Input
-                      type="search"
-                      value={search}
-                      onChange={(event) => setSearch(event.target.value)}
-                      placeholder="Search lecturer, payout or reference"
-                      aria-label="Search teacher payouts"
-                      className="pl-8"
-                    />
+                  <div className="flex min-w-0 flex-col">
+                    <span className="font-medium">{b.lecturerName}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {b.entryCount}{" "}
+                      {b.entryCount === 1 ? "entry" : "entries"}
+                      {b.blocker ? ` · ${blockerText(b.blocker)}` : ""}
+                    </span>
                   </div>
-
-                  <Select
-                    items={lecturerFilterOptions}
-                    value={lecturerFilter}
-                    onValueChange={(value) => setLecturerFilter(value ?? "all")}
-                  >
-                    <SelectTrigger
-                      className="w-full"
-                      aria-label="Filter by lecturer"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {lecturerFilterOptions.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-
-                  <Select
-                    items={periodFilterOptions}
-                    value={periodFilter}
-                    onValueChange={(value) => setPeriodFilter(value ?? "all")}
-                  >
-                    <SelectTrigger
-                      className="w-full"
-                      aria-label="Filter by period"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {periodFilterOptions.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-
-                  <Select
-                    items={payoutStatusFilterOptions}
-                    value={statusFilter}
-                    onValueChange={(value) => setStatusFilter(value ?? "all")}
-                  >
-                    <SelectTrigger
-                      className="w-full"
-                      aria-label="Filter by status"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {payoutStatusFilterOptions.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="mt-2 flex justify-end">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={clearFilters}
-                    disabled={!hasActiveFilters}
-                  >
-                    Reset filters
-                  </Button>
-                </div>
-              </div>
-
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="h-11 pl-4 text-muted-foreground sm:pl-6">
-                      Lecturer
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">
-                      Period
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">
-                      Gross collected / base
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">
-                      Commission
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">
-                      Net payable
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">
-                      Status
-                    </TableHead>
-                    <TableHead className="text-muted-foreground">
-                      Paid date / reference
-                    </TableHead>
-                    <TableHead className="w-12 pr-4 text-right sm:pr-6">
-                      <span className="sr-only">Actions</span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {isRefreshing ? (
-                    <PayoutTableSkeleton />
-                  ) : visiblePayouts.length > 0 ? (
-                    visiblePayouts.map((payout) => (
-                      <TableRow key={payout.id}>
-                        <TableCell className="py-3 pl-4 sm:pl-6">
-                          <button
-                            type="button"
-                            onClick={() => openDetail(payout)}
-                            className="flex max-w-[220px] flex-col text-left focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                          >
-                            <span className="font-medium text-card-foreground hover:underline">
-                              {payout.lecturerName}
-                            </span>
-                            <span className="truncate text-xs text-muted-foreground">
-                              {payout.payoutNo} · {payout.lecturerQualification}
-                            </span>
-                          </button>
-                        </TableCell>
-
-                        <TableCell>
-                          <div className="flex flex-col gap-0.5">
-                            <span>{getPayoutPeriodLabel(payout.periodId)}</span>
-                            <span className="text-xs text-muted-foreground tabular-nums">
-                              {formatDisplayDate(payout.periodStart)} –{" "}
-                              {formatDisplayDate(payout.periodEnd)}
-                            </span>
-                          </div>
-                        </TableCell>
-
-                        <TableCell>
-                          <div className="flex flex-col gap-0.5">
-                            <span className="tabular-nums">
-                              {formatLkr(payout.grossCollected)}
-                            </span>
-                            <span className="text-xs text-muted-foreground tabular-nums">
-                              Base after reversals:{" "}
-                              {formatPayoutAmount(payout.commissionBase)}
-                            </span>
-                          </div>
-                        </TableCell>
-
-                        <TableCell>
-                          <div className="flex flex-col gap-0.5">
-                            <span className="tabular-nums">
-                              {formatPayoutAmount(payout.commissionAmount)}
-                            </span>
-                            <span className="text-xs text-muted-foreground">
-                              Institute share
-                            </span>
-                          </div>
-                        </TableCell>
-
-                        <TableCell>
-                          <div className="flex flex-col gap-0.5">
-                            <span className="font-medium tabular-nums">
-                              {formatLkr(payout.amountDue)}
-                            </span>
-                            {payout.carryForwardOut < 0 ? (
-                              <span className="text-xs text-amber-700 tabular-nums dark:text-amber-400">
-                                {formatPayoutAmount(payout.carryForwardOut)}{" "}
-                                carries forward
-                              </span>
-                            ) : payout.carryForwardIn < 0 ? (
-                              <span className="text-xs text-muted-foreground tabular-nums">
-                                {formatPayoutAmount(payout.carryForwardIn)}{" "}
-                                carried in
-                              </span>
-                            ) : null}
-                          </div>
-                        </TableCell>
-
-                        <TableCell>
-                          <PayoutStatusBadge status={payout.status} />
-                        </TableCell>
-
-                        <TableCell>
-                          {payout.paidAt ? (
-                            <div className="flex flex-col gap-0.5">
-                              <span>
-                                {formatDisplayDate(payout.paidAt.slice(0, 10))}
-                              </span>
-                              <span className="font-mono text-xs text-muted-foreground">
-                                {payout.paymentReference}
-                              </span>
-                            </div>
-                          ) : (
-                            <span className="text-muted-foreground">—</span>
-                          )}
-                        </TableCell>
-
-                        <TableCell className="pr-4 text-right sm:pr-6">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger
-                              render={
-                                <Button
-                                  variant="ghost"
-                                  size="icon-sm"
-                                  aria-label={`Actions for ${payout.lecturerName} ${getPayoutPeriodLabel(
-                                    payout.periodId
-                                  )} payout`}
-                                />
-                              }
-                            >
-                              <EllipsisVerticalIcon
-                                className="size-4"
-                                aria-hidden="true"
-                              />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-56">
-                              <DropdownMenuLabel className="truncate">
-                                {payout.payoutNo}
-                              </DropdownMenuLabel>
-                              <DropdownMenuItem
-                                onClick={() => openDetail(payout)}
-                              >
-                                <InfoIcon aria-hidden="true" />
-                                View details
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onClick={() => openAction("preview", payout)}
-                              >
-                                <FileTextIcon aria-hidden="true" />
-                                Preview entries
-                              </DropdownMenuItem>
-                              {payout.status === "draft" ? (
-                                <>
-                                  <DropdownMenuItem
-                                    onClick={() =>
-                                      openAction("approve", payout)
-                                    }
-                                  >
-                                    <BadgeCheckIcon aria-hidden="true" />
-                                    Approve payout
-                                  </DropdownMenuItem>
-                                  <DropdownMenuSeparator />
-                                  <DropdownMenuItem
-                                    variant="destructive"
-                                    onClick={() =>
-                                      openAction("discard", payout)
-                                    }
-                                  >
-                                    <Trash2Icon aria-hidden="true" />
-                                    Discard draft
-                                  </DropdownMenuItem>
-                                </>
-                              ) : null}
-                              {payout.status === "approved" ? (
-                                <DropdownMenuItem
-                                  onClick={() => openAction("pay", payout)}
-                                >
-                                  <BanknoteIcon aria-hidden="true" />
-                                  Pay payout
-                                </DropdownMenuItem>
-                              ) : null}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </TableCell>
-                      </TableRow>
-                    ))
-                  ) : (
-                    <TableRow>
-                      <TableCell colSpan={8} className="h-64 text-center">
-                        <div className="flex flex-col items-center gap-3">
-                          <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                            <HandCoinsIcon
-                              className="size-5"
-                              aria-hidden="true"
-                            />
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <p className="text-sm font-medium">
-                              No payouts match
-                            </p>
-                            <p className="text-sm text-muted-foreground">
-                              Try a different search term, lecturer, period or
-                              status.
-                            </p>
-                          </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={clearFilters}
-                            disabled={!hasActiveFilters}
-                          >
-                            Clear filters
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:px-6">
-                <p className="text-sm text-muted-foreground" aria-live="polite">
-                  {filteredPayouts.length > 0 ? (
-                    <>
-                      Showing{" "}
-                      <span className="tabular-nums">
-                        {startIndex + 1}–
-                        {Math.min(
-                          startIndex + PAGE_SIZE,
-                          filteredPayouts.length
-                        )}
-                      </span>{" "}
-                      of{" "}
-                      <span className="tabular-nums">
-                        {filteredPayouts.length}
-                      </span>{" "}
-                      payouts
-                    </>
-                  ) : (
-                    "No payouts to show"
-                  )}
-                </p>
-
-                <Pagination className="mx-0 w-auto justify-start sm:justify-end">
-                  <PaginationContent>
-                    <PaginationItem>
+                  <div className="flex items-center gap-3">
+                    <span className="font-medium tabular-nums">
+                      {money(b.net)}
+                    </span>
+                    {b.blocker ? null : (
                       <Button
-                        variant="ghost"
+                        variant="outline"
                         size="sm"
-                        onClick={() => setPage(Math.max(1, currentPage - 1))}
-                        disabled={currentPage === 1}
-                        aria-label="Go to previous page"
+                        onClick={() => setCreating(b.lecturerId)}
+                        aria-label={`Create payout for ${b.lecturerName}`}
                       >
-                        <ChevronLeftIcon aria-hidden="true" />
-                        Previous
+                        Create payout
                       </Button>
-                    </PaginationItem>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
 
-                    {showLeftEllipsis ? (
-                      <PaginationItem>
-                        <PaginationEllipsis />
-                      </PaginationItem>
-                    ) : null}
+        <div
+          role="tablist"
+          aria-label="Payout status"
+          onKeyDown={handleTabKeyDown}
+          className="inline-flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border bg-muted/40 p-1"
+        >
+          {payoutTabs.map((t) => (
+            <Button
+              key={t}
+              id={`payout-tab-${t}`}
+              role="tab"
+              aria-selected={tab === t}
+              aria-controls="payout-panel"
+              tabIndex={tab === t ? 0 : -1}
+              variant={tab === t ? "secondary" : "ghost"}
+              size="sm"
+              onClick={() => changeTab(t)}
+            >
+              {tabLabels[t]}
+              <span className="text-muted-foreground tabular-nums">
+                {tabCount(data?.counts, t) ?? "—"}
+              </span>
+            </Button>
+          ))}
+        </div>
 
-                    {pages.map((pageNumber) => {
-                      const isActive = pageNumber === currentPage
-
-                      return (
-                        <PaginationItem key={pageNumber}>
-                          <Button
-                            variant={isActive ? "outline" : "ghost"}
-                            size="icon-sm"
-                            onClick={() => setPage(pageNumber)}
-                            aria-current={isActive ? "page" : undefined}
-                            aria-label={`Go to page ${pageNumber}`}
-                            className="tabular-nums"
-                          >
-                            {pageNumber}
-                          </Button>
-                        </PaginationItem>
-                      )
-                    })}
-
-                    {showRightEllipsis ? (
-                      <PaginationItem>
-                        <PaginationEllipsis />
-                      </PaginationItem>
-                    ) : null}
-
-                    <PaginationItem>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          setPage(Math.min(totalPages, currentPage + 1))
-                        }
-                        disabled={currentPage === totalPages}
-                        aria-label="Go to next page"
-                      >
-                        Next
-                        <ChevronRightIcon aria-hidden="true" />
-                      </Button>
-                    </PaginationItem>
-                  </PaginationContent>
-                </Pagination>
-              </div>
-            </Card>
-
-            <div className="flex flex-col gap-3 lg:flex-row">
-              <div className="flex flex-1 items-start gap-2 rounded-lg border border-dashed px-4 py-3 text-xs text-muted-foreground">
-                <RotateCcwIcon
-                  className="mt-0.5 size-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>
-                  Draft previews group accrued and reversal entries. A reversal
-                  that exceeds available earnings is not paid as a negative
-                  amount; the balance carries forward to the lecturer&apos;s
-                  next payout.
-                </span>
-              </div>
-              <div className="flex items-start gap-2 rounded-lg border bg-muted/30 px-4 py-3 text-xs text-muted-foreground lg:max-w-sm">
-                <LockIcon
-                  className="mt-0.5 size-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>
-                  Approval freezes totals and entries. Paid payouts are
-                  immutable; a later correction is a new reversal entry in an
-                  open period.
-                </span>
-              </div>
+        <Card
+          id="payout-panel"
+          role="tabpanel"
+          aria-labelledby={`payout-tab-${tab}`}
+          className="gap-0 py-0"
+        >
+          <div className="flex flex-wrap items-end gap-3 border-b px-4 py-3 sm:px-6">
+            <div className="flex min-w-48 flex-1 flex-col gap-1.5">
+              <Label htmlFor="payout-search">Lecturer</Label>
+              <Input
+                id="payout-search"
+                type="search"
+                value={input}
+                maxLength={PAYOUT_SEARCH_MAX}
+                placeholder="Search by name"
+                onChange={(e) => setInput(e.target.value)}
+              />
             </div>
-          </>
-        )}
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="payout-from">Period ends from</Label>
+              <Input
+                id="payout-from"
+                type="date"
+                value={from}
+                onChange={(e) => {
+                  setFrom(e.target.value)
+                  setPage(0)
+                }}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="payout-to">to</Label>
+              <Input
+                id="payout-to"
+                type="date"
+                value={to}
+                onChange={(e) => {
+                  setTo(e.target.value)
+                  setPage(0)
+                }}
+              />
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={query.isFetching || reversed}
+              onClick={() => {
+                void query.refetch()
+                void balances.refetch()
+              }}
+            >
+              <RefreshCwIcon
+                data-icon="inline-start"
+                className={query.isFetching ? "animate-spin" : undefined}
+              />
+              Refresh
+            </Button>
+          </div>
+
+          {reversed ? (
+            <p role="alert" className="px-4 py-3 text-sm text-destructive sm:px-6">
+              The first day of the range is after the last.
+            </p>
+          ) : null}
+          {query.isError && !reversed ? (
+            <div
+              role="alert"
+              className="flex items-center gap-3 border-b px-4 py-3 text-sm text-destructive sm:px-6"
+            >
+              <p>{query.error.message}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void query.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : null}
+
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="pl-4 sm:pl-6">Lecturer</TableHead>
+                <TableHead>Period</TableHead>
+                <TableHead className="text-right">Collected</TableHead>
+                <TableHead className="text-right">To pay</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="pr-4 text-right sm:pr-6">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data?.payouts.map((p) => (
+                <TableRow key={p.id}>
+                  <TableCell className="pl-4 font-medium sm:pl-6">
+                    {p.lecturerName}
+                  </TableCell>
+                  <TableCell>
+                    {periodText(p.periodStart, p.periodEnd)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {money(p.grossCollected)}
+                  </TableCell>
+                  <TableCell className="text-right font-medium tabular-nums">
+                    {money(p.netPayable)}
+                  </TableCell>
+                  <TableCell>
+                    <PayoutStatusBadge status={p.status} />
+                  </TableCell>
+                  <TableCell className="pr-4 text-right sm:pr-6">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setOpenId(p.id)}
+                      aria-label={`Open payout for ${p.lecturerName}, ${periodText(p.periodStart, p.periodEnd)}`}
+                    >
+                      Open
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {!data && !query.isError && !reversed ? (
+                <TableRow>
+                  <TableCell colSpan={6} className="p-4">
+                    <Skeleton className="h-8 w-full" />
+                  </TableCell>
+                </TableRow>
+              ) : null}
+              {data && data.payouts.length === 0 ? (
+                <TableRow>
+                  <TableCell
+                    colSpan={6}
+                    className="h-28 text-center text-muted-foreground"
+                  >
+                    {search || from || to
+                      ? "No payouts match the search and dates."
+                      : "No payouts here yet."}
+                  </TableCell>
+                </TableRow>
+              ) : null}
+            </TableBody>
+          </Table>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-sm sm:px-6">
+            <p className="text-muted-foreground">
+              {range
+                ? `Showing ${range.from}–${range.to} of ${range.total}`
+                : data
+                  ? "No payouts to show"
+                  : ""}
+            </p>
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!data || page === 0}
+                onClick={() => setPage((p) => p - 1)}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!data || page >= pageCount(total) - 1}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        </Card>
       </div>
 
-      <PayoutActionDialog
-        action={action}
-        payout={actionPayout}
-        candidates={candidates}
-        onOpenChange={(open) => {
-          if (!open) {
-            setAction(null)
-            setActionPayout(null)
-          }
+      <PayoutCreateDialog
+        open={creating !== null}
+        onOpenChange={(open) => (open ? undefined : setCreating(null))}
+        balances={all}
+        lecturerId={creating ?? ""}
+        onCreated={(id, name) => {
+          setNotice(`Draft created for ${name}.`)
+          changeTab("draft")
+          setOpenId(id)
         }}
-        onCreateDraft={handleCreateDraft}
-        onApprove={handleApprove}
-        onPay={handlePay}
-        onDiscard={handleDiscard}
       />
-
       <PayoutDetailSheet
-        payout={selectedPayout}
-        open={detailOpen}
-        onOpenChange={setDetailOpen}
-        onAction={handleDetailAction}
-        onNotice={(message) => setNotice(message)}
+        payoutId={openId}
+        onClose={() => setOpenId(null)}
+        onDone={setNotice}
       />
     </main>
-  )
-}
-
-function SummaryCard({
-  icon,
-  value,
-  label,
-  hint,
-}: {
-  icon: ReactNode
-  value: string
-  label: string
-  hint: string
-}) {
-  return (
-    <Card size="sm" className="gap-1.5">
-      <CardHeader className="flex flex-row items-center gap-2">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-sm bg-primary/10 text-primary [&>svg]:size-4">
-          {icon}
-        </div>
-        <span className="truncate text-2xl font-semibold tabular-nums">
-          {value}
-        </span>
-      </CardHeader>
-      <div className="flex flex-col gap-0.5 px-4">
-        <span className="text-sm font-medium">{label}</span>
-        <span className="text-xs text-muted-foreground">{hint}</span>
-      </div>
-    </Card>
-  )
-}
-
-function PayoutTableSkeleton() {
-  return (
-    <>
-      {Array.from({ length: 6 }).map((_, index) => (
-        <TableRow key={index}>
-          <TableCell className="py-3 pl-4 sm:pl-6">
-            <div className="flex flex-col gap-1.5">
-              <Skeleton className="h-3.5 w-36" />
-              <Skeleton className="h-3 w-28" />
-            </div>
-          </TableCell>
-          <TableCell>
-            <div className="flex flex-col gap-1.5">
-              <Skeleton className="h-3.5 w-24" />
-              <Skeleton className="h-3 w-32" />
-            </div>
-          </TableCell>
-          <TableCell>
-            <div className="flex flex-col gap-1.5">
-              <Skeleton className="h-3.5 w-24" />
-              <Skeleton className="h-3 w-36" />
-            </div>
-          </TableCell>
-          <TableCell>
-            <Skeleton className="h-3.5 w-20" />
-          </TableCell>
-          <TableCell>
-            <Skeleton className="h-3.5 w-24" />
-          </TableCell>
-          <TableCell>
-            <Skeleton className="h-5 w-20 rounded-full" />
-          </TableCell>
-          <TableCell>
-            <Skeleton className="h-3.5 w-28" />
-          </TableCell>
-          <TableCell className="pr-4 sm:pr-6">
-            <Skeleton className="ml-auto size-7 rounded-md" />
-          </TableCell>
-        </TableRow>
-      ))}
-    </>
   )
 }

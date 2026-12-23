@@ -289,12 +289,16 @@ export function createPayoutService(db: Db, opts: { now?: () => Date } = {}) {
      * H8, J3: approves a draft. The totals are rebuilt first, and are fixed from here on: a payment voided later adds a reversal that is deducted
      * from the lecturer's next payout, never from this one, so the amount approved is the amount to transfer.
      */
-    async approvePayout(input: { payoutId: string; approvedBy: string }) {
+    async approvePayout(input: { payoutId: string; approvedBy: string; expectedNet?: string }) {
       return db.transaction(async (tx) => {
         await requireCommissions(tx);
         const p = await lockPayout(tx, input.payoutId);
         if (p.status !== "draft") throw new ServiceError("payout_not_draft", "Only a draft payout can be approved.");
         const { payout: fresh, pulledReversals } = await refreshDraftTotals(tx, p);
+        // The approver agreed to an amount. If the rebuilt one differs, nothing is approved; the new totals are kept so they can be seen and agreed to.
+        if (input.expectedNet !== undefined && toCents(fresh.netPayable) !== toCents(input.expectedNet)) {
+          return { status: "changed" as const, payout: fresh, pulledReversals };
+        }
         const [row] = await tx
           .update(teacherPayout)
           .set({ status: "approved", approvedBy: input.approvedBy })
@@ -308,7 +312,7 @@ export function createPayoutService(db: Db, opts: { now?: () => Date } = {}) {
           before: { status: p.status, netPayable: p.netPayable },
           after: { status: row!.status, netPayable: fresh.netPayable, pulledReversals },
         });
-        return { payout: row!, pulledReversals };
+        return { status: "approved" as const, payout: row!, pulledReversals };
       });
     },
 

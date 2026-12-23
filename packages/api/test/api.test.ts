@@ -28,6 +28,7 @@ import {
   createNoticeService,
   createNoticeAdminService,
   createNotificationAdminService,
+  createMessageService,
   createInvoiceAdminService,
   createExamAdminService,
   createGuardianAdminService,
@@ -64,6 +65,7 @@ const acl = createAccessControlService(db)
 const content = createContentService(db, { now })
 const notices = createNoticeService(db, { now })
 const noticeReads = createNoticeAdminService(db, { now })
+const messages = createMessageService(db, { now })
 const notificationAdmin = createNotificationAdminService(db, { now, smsConfigured: true })
 const reports = createReportService(db, { now })
 const guardians = createGuardianService(db, { now })
@@ -104,6 +106,7 @@ const app = createApi({
   notices,
   noticeReads,
   notificationAdmin,
+  messages,
   reports,
   guardians,
   commissionRules,
@@ -279,6 +282,7 @@ describe("guards and errors", () => {
         notices,
         noticeReads,
         notificationAdmin,
+        messages,
         reports,
         guardians,
         commissionRules,
@@ -3473,7 +3477,13 @@ describe("fee exceptions, promotion and payouts", () => {
       ],
       [200, second, "number"]
     )
-    const ok = await post(`/admin/payouts/${second}/approve`, {}, all)
+    // Approval names the amount that was agreed to: none or a malformed one is refused, and a different one approves nothing.
+    for (const bad of [{}, { expectedNet: "-80" }, { expectedNet: "80.001" }, { expectedNet: 80 }])
+      eq((await post(`/admin/payouts/${second}/approve`, bad, all)).status, 400)
+    const stale = await post(`/admin/payouts/${second}/approve`, { expectedNet: "90.00" }, all)
+    eq([stale.status, stale.json.error.code], [409, "payout_changed"])
+    eq((await get(`/admin/payouts/${second}`, all)).json.payout.status, "draft")
+    const ok = await post(`/admin/payouts/${second}/approve`, { expectedNet: "80.00" }, all)
     eq(
       [
         ok.status,
@@ -3488,7 +3498,7 @@ describe("fee exceptions, promotion and payouts", () => {
         .status,
       200
     )
-    eq((await post(`/admin/payouts/${draft}/approve`, {}, c1)).status, 403)
+    eq((await post(`/admin/payouts/${draft}/approve`, { expectedNet: "1.00" }, c1)).status, 403)
   })
 })
 
@@ -7096,6 +7106,7 @@ const deps = {
   notices,
   noticeReads,
   notificationAdmin,
+  messages,
   reports,
   guardians,
   commissionRules,
@@ -8220,9 +8231,11 @@ describe("notifications screen", () => {
     for (const [method, path, body] of writes) eq((await call(method, path, { cookie: nobody, body })).status, 403, path)
     for (const [method, path, body] of writes) eq((await call(method, path, { cookie: rootCookie, body })).status, 200, path)
     await q(`UPDATE notification SET status = 'unconfirmed', error = 'timed out' WHERE id = $1`, [rowId])
-    eq((await call("POST", `/admin/notifications/${rowId}/resolve`, { cookie: rootCookie, body: { outcome: "sent", extra: 1 } })).status, 400)
-    eq((await call("POST", `/admin/notifications/${rowId}/resolve`, { cookie: nobody, body: { outcome: "sent" } })).status, 403)
-    eq((await call("POST", `/admin/notifications/${rowId}/resolve`, { cookie: rootCookie, body: { outcome: "sent" } })).status, 200)
+    eq((await call("POST", `/admin/notifications/${rowId}/resolve`, { cookie: rootCookie, body: { outcome: "sent", attempt: 0, extra: 1 } })).status, 400)
+    eq((await call("POST", `/admin/notifications/${rowId}/resolve`, { cookie: rootCookie, body: { outcome: "sent" } })).status, 400, "an answer names its attempt")
+    eq((await call("POST", `/admin/notifications/${rowId}/resolve`, { cookie: rootCookie, body: { outcome: "sent", attempt: 1 } })).status, 409, "an answer about another attempt")
+    eq((await call("POST", `/admin/notifications/${rowId}/resolve`, { cookie: nobody, body: { outcome: "sent", attempt: 0 } })).status, 403)
+    eq((await call("POST", `/admin/notifications/${rowId}/resolve`, { cookie: rootCookie, body: { outcome: "sent", attempt: 0 } })).status, 200)
     eq((await call("PUT", "/admin/notification-templates/notice/sms", { cookie: rootCookie, body: { body: "x" } })).status, 400)
     eq((await call("PUT", "/admin/notification-channels/in_app", { cookie: rootCookie, body: { enabled: false } })).status, 400)
     const actions = await q(`SELECT DISTINCT action FROM audit_log WHERE action LIKE 'notification%' ORDER BY action`)
@@ -8230,6 +8243,49 @@ describe("notifications screen", () => {
     await call("PUT", "/admin/notification-channels/sms", { cookie: rootCookie, body: { enabled: false } })
     await q(`DELETE FROM notification WHERE id = $1`, [rowId])
     await q(`DELETE FROM notification_template`)
+  })
+})
+
+describe("messages screen", () => {
+  test("staff only; a thread belongs to its participants; reads are not cached and writes are strict", async () => {
+    const a = await newUser()
+    const b = await newUser()
+    for (const who of [a, b]) await acl.assignRole({ userId: who, roleName: "root_admin", actor: root })
+    const aCookie = await staffCookie(a)
+    const bCookie = await staffCookie(b)
+    const rootCookie = await staffCookie(root)
+    const nobody = await staffCookie(await newUser())
+    for (const path of ["/admin/message-people", "/admin/message-threads"]) {
+      eq((await call("GET", path, {})).status, 401, path)
+      eq((await call("GET", path, { cookie: nobody })).status, 403, path)
+      const ok = await call("GET", path, { cookie: aCookie })
+      eq([ok.status, ok.cache], [200, "no-store"], path)
+    }
+    eq((await call("GET", "/admin/message-threads?q=x", { cookie: aCookie })).status, 400)
+    eq((await call("GET", "/admin/message-people?limit=1", { cookie: aCookie })).status, 400)
+    eq((await call("POST", "/admin/message-threads", { cookie: aCookie, body: { subject: "x", participantIds: [b], extra: 1 } })).status, 400)
+    const made = await call("POST", "/admin/message-threads", { cookie: aCookie, body: { subject: "api-probe", participantIds: [b], body: "hello" } })
+    eq(made.status, 201)
+    const base = `/admin/message-threads/${made.json.id}`
+
+    const seen = await call("GET", `${base}?limit=1`, { cookie: bCookie })
+    eq([seen.status, seen.cache, seen.json.messages[0].body, seen.json.hasOlder], [200, "no-store", "hello", false])
+    eq((await call("GET", base, { cookie: rootCookie })).status, 404)
+    eq((await call("POST", `${base}/messages`, { cookie: rootCookie, body: { body: "no" } })).status, 404)
+
+    const list = async (query: string) => (await call("GET", `/admin/message-threads?${query}`, { cookie: bCookie })).json
+    eq((await list("unread=true&search=api-probe&limit=1")).matching, 1)
+    eq((await call("POST", `${base}/read`, { cookie: bCookie, body: { upTo: seen.json.messages[0].id, extra: 1 } })).status, 400)
+    eq((await call("POST", `${base}/read`, { cookie: bCookie, body: { upTo: seen.json.messages[0].id } })).status, 200)
+    eq((await list("unread=true")).matching, 0)
+    eq((await call("POST", `${base}/unread`, { cookie: bCookie })).status, 200)
+    eq((await list("unread=true")).matching, 1)
+    eq((await list("search=no-such-words")).matching, 0)
+    eq((await call("POST", `${base}/messages`, { cookie: bCookie, body: { body: "back", extra: 1 } })).status, 400)
+    eq((await call("POST", `${base}/messages`, { cookie: bCookie, body: { body: "back" } })).status, 201)
+    eq((await call("GET", `${base}?limit=1`, { cookie: aCookie })).json.hasOlder, true)
+    await q(`DELETE FROM message_thread WHERE id = $1`, [made.json.id])
+    for (const who of [a, b]) await acl.revokeRole({ userId: who, roleName: "root_admin", actor: root })
   })
 })
 
