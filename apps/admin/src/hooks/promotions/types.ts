@@ -16,6 +16,8 @@ export type RunRow = {
   items: number
   students: number
   counts: DecisionCounts
+  /** Counts the saved changes to the draft. Confirming names the one that was on screen. */
+  revision: number
 }
 
 export type ClassRef = { courseId: string; name: string; batchLabel: string | null; branch: string }
@@ -44,4 +46,4 @@ export type ReviewParams = { runId: string; search: string; decision: DecisionFi
 export type FlaggedItem = { itemId: string; studentId: string; reason: string; message: string }
 export type ConfirmResult =
   | { status: "confirmed"; runId: string; studentsAdvanced: number; moved: number; stayed: number; skipped: number }
-  | { status: "blocked"; runId: string; flagged: FlaggedItem[] }
+  | { status: "blocked"; runId: string; flagged: FlaggedItem[]; revision: number; changed: boolean }

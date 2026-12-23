@@ -31,5 +31,7 @@ export function useResultDetail(examId: string | null, studentId: string | null)
     queryKey: resultKeys.detail(examId ?? "", studentId ?? ""),
     queryFn: ({ signal }) => api<ResultDetail>(`/admin/exam-results/${examId}/students/${studentId}`, { signal }),
     enabled: examId !== null && studentId !== null,
+    // Read again every time the sheet opens: a kept copy may be older than the row it was opened from.
+    staleTime: 0,
   })
 }

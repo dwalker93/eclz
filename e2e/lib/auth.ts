@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hotp, totpStep } from "../../packages/auth/src/totp";
 import { ACCOUNTS, PASSWORD } from "./accounts";
+import { enrolAndSave } from "./enrol";
 
 export const BASE = process.env.E2E_BASE_URL ?? "http://localhost:3001";
 const DIR = join(__dirname, "..", ".auth");
@@ -37,12 +38,14 @@ export async function post(ctx: APIRequestContext, path: string, data: unknown) 
 
 type Session = { restriction: "set_password" | "mfa_setup" | null; portals: Record<string, boolean> };
 
-/** Begins and confirms the authenticator for the session this context holds. The key is written only once the server has accepted it. */
+/** Begins and confirms the authenticator for the session this context holds. */
 async function enrolOn(ctx: APIRequestContext, key: Key): Promise<Session> {
-  const begin = await post(ctx, "/auth/mfa/begin", { password: PASSWORD });
-  const confirmed = await post(ctx, "/auth/mfa/confirm", { code: await freshCode(begin.secret, key) });
-  writeFileSync(join(DIR, `${key}.json`), JSON.stringify({ secret: begin.secret }));
-  return confirmed;
+  return enrolAndSave<Session>({
+    post: (path, data) => post(ctx, path, data),
+    password: PASSWORD,
+    save: (secret) => writeFileSync(secretFile(key), JSON.stringify({ secret })),
+    code: (secret) => freshCode(secret, key),
+  });
 }
 
 /** First sign-in of an account: password, then enrol the authenticator and confirm it. Saves the key and the browser session. */

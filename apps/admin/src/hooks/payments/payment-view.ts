@@ -108,6 +108,18 @@ export function formatInstant(iso: string | null | undefined, timeZone: string |
   }
 }
 
+/** How far along its life a payment is. A status only moves forward, so of two copies of one payment the further one is the newer. */
+const PAYMENT_STAGE: Record<PaymentRow["status"], number> = { pending_verification: 0, verified: 1, rejected: 1, voided: 2 }
+
+/**
+ * Which copy of a payment to show: the row the sheet was opened with, or the one read for the detail (possibly a kept copy from an earlier read, when a
+ * refresh failed). The one further along wins, the detail on a tie; a detail of another payment is ignored.
+ */
+export function newerPayment(row: PaymentRow, detail: PaymentRow | undefined): PaymentRow {
+  if (!detail || detail.id !== row.id) return row
+  return PAYMENT_STAGE[detail.status] >= PAYMENT_STAGE[row.status] ? detail : row
+}
+
 /** "BOC ····7890", the bank alone, or "—" for a payment with no bank account (cash). */
 export function bankText(r: Pick<PaymentRow, "bankName" | "bankAccountEnd">): string {
   if (!r.bankName) return "—"

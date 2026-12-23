@@ -30,6 +30,7 @@ import {
   formatInstant,
   formatMoney,
   itemText,
+  newerPayment,
 } from "@/hooks/payments/payment-view"
 import type { PaymentRow } from "@/hooks/payments/types"
 import { usePaymentDetail } from "@/hooks/payments/use-payments"
@@ -59,9 +60,10 @@ export function PaymentDetailSheet({
   const timeZone = useOrganization().data?.timezone ?? null
   const detail = usePaymentDetail(open && payment ? payment.id : null)
   const d = detail.data
-  // Once the server's own copy of the payment has loaded it is the source of the standing (badge, sections, actions): the register row may be older than an
-  // action just taken. Until then, or if it never loads or a later read fails (the copy it kept may be older than the action), the row is shown.
-  const shown: PaymentRow | null = payment && d && !detail.isError && d.payment.id === payment.id ? d.payment : payment
+  // The register row may be older than an action just taken, and a kept copy of the detail may be older than the row (a refresh failed): the one further
+  // along is shown. The allocations and receipts are only shown from a copy that is not behind it.
+  const shown: PaymentRow | null = payment ? newerPayment(payment, d?.payment) : null
+  const current = d && shown === d.payment ? d : undefined
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -109,7 +111,7 @@ export function PaymentDetailSheet({
                   />
                   <Item
                     label="Submitted by"
-                    value={actorName(detail, d?.submittedByName)}
+                    value={actorName({ isError: detail.isError, data: current }, current?.submittedByName)}
                   />
                   <Item
                     label="Payment slip"
@@ -131,7 +133,7 @@ export function PaymentDetailSheet({
                     />
                     <Item
                       label="Verified by"
-                      value={actorName(detail, d?.verifiedByName)}
+                      value={actorName({ isError: detail.isError, data: current }, current?.verifiedByName)}
                     />
                     <Item label="Receipt" value={shown.receiptNo ?? "—"} />
                   </dl>
@@ -152,7 +154,7 @@ export function PaymentDetailSheet({
                     <Item label="Voided" value={formatInstant(shown.voidedAt, timeZone)} />
                     <Item
                       label="Voided by"
-                      value={actorName(detail, d?.voidedByName)}
+                      value={actorName({ isError: detail.isError, data: current }, current?.voidedByName)}
                     />
                     <div className="sm:col-span-2">
                       <Item label="Reason" value={shown.voidReason ?? "No reason recorded."} />
@@ -180,7 +182,7 @@ export function PaymentDetailSheet({
                       Try again
                     </Button>
                   </div>
-                ) : !d ? (
+                ) : !current ? (
                   <div role="status" className="flex flex-col gap-2">
                     <span className="sr-only">Loading the allocations…</span>
                     <Skeleton className="h-4 w-full" />
@@ -188,7 +190,7 @@ export function PaymentDetailSheet({
                   </div>
                 ) : (
                   <div className="flex flex-col gap-3">
-                    {d.allocations.length === 0 ? (
+                    {current.allocations.length === 0 ? (
                       <p className="rounded-lg border p-4 text-sm text-muted-foreground">
                         {shown.status === "pending_verification"
                           ? "Nothing is allocated until the payment is verified."
@@ -196,7 +198,7 @@ export function PaymentDetailSheet({
                       </p>
                     ) : (
                       <ul className="flex flex-col divide-y rounded-lg border">
-                        {d.allocations.map((a) => (
+                        {current.allocations.map((a) => (
                           <li
                             key={a.id}
                             className="flex items-start justify-between gap-3 px-4 py-3 text-sm"
@@ -217,9 +219,9 @@ export function PaymentDetailSheet({
                         ))}
                       </ul>
                     )}
-                    {d.receipts.length > 0 ? (
+                    {current.receipts.length > 0 ? (
                       <ul className="flex flex-wrap gap-2" aria-label="Receipts">
-                        {d.receipts.map((r) => (
+                        {current.receipts.map((r) => (
                           <li key={r.id}>
                             <Badge
                               variant="outline"

@@ -267,7 +267,8 @@ describe("a role changed or replaced under a reviewer", () => {
     const wrongIndex = Object.assign(new Error("duplicate key value violates unique constraint \"some_other_uq\""), { code: "23505", constraint: "some_other_uq" });
     for (const error of [other, wrongIndex]) {
       const e = await createAccessAdminService(failing(error) as never).createRole(input).then(() => null, (x: unknown) => x);
-      eq(e, error);
+      // The very object that was injected, not one that merely serializes the same.
+      if (e !== error) throw new Error("the injected error was not the one propagated");
     }
     eq(Number((await q(`SELECT count(*)::int AS n FROM role WHERE name = 'never_made'`))[0]!.n), 0);
   });
@@ -307,6 +308,11 @@ describe("a role changed or replaced under a reviewer", () => {
     await fails("role_changed", () => acl.revokeRole({ userId: user, roleName: "replaced_role", roleId: oldId, actor: boss }));
     eq(await held(), 1);
     eq(await acl.revokeRole({ userId: user, roleName: "replaced_role", roleId: newId, actor: boss }), true);
+    eq(await held(), 0);
+    // The same id in another spelling is the same role.
+    await acl.assignRole({ userId: user, roleName: "replaced_role", roleId: newId.toUpperCase(), actor: boss });
+    eq(await held(), 1, "upper case assigns");
+    eq(await acl.revokeRole({ userId: user, roleName: "replaced_role", roleId: newId.replace(/-/g, ""), actor: boss }), true, "no hyphens revokes");
     eq(await held(), 0);
     // Without an id the name still decides.
     await acl.assignRole({ userId: user, roleName: "replaced_role", actor: boss });

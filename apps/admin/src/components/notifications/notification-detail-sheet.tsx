@@ -1,10 +1,8 @@
 "use client"
 
-import { useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 
-import { Avatar, AvatarFallback } from "@workspace/ui/components/avatar"
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   Sheet,
@@ -13,363 +11,154 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@workspace/ui/components/sheet"
-import {
-  BellIcon,
-  CircleAlertIcon,
-  ClipboardCopyIcon,
-  Clock3Icon,
-  FileTextIcon,
-  InfoIcon,
-  MailIcon,
-  PhoneIcon,
-  UserRoundIcon,
-} from "lucide-react"
 
 import {
   NotificationChannelBadge,
   NotificationStatusBadge,
 } from "@/components/notifications/notification-badges"
-import {
-  formatPayloadLabel,
-  getNotificationRecipient,
-  getNotificationTemplate,
-  notificationChannelLabels,
-  notificationEventDescriptions,
-  notificationEventLabels,
-  renderTemplateValues,
-  type NotificationRecord,
-  type NotificationTemplateRecord,
-} from "@/lib/notifications-data"
-import { formatDateTime, getInitials } from "@/lib/students-data"
+import { actionFor, channelLabels, eventLabel } from "@/hooks/notifications/notification-view"
+import type { DeliveryRow } from "@/hooks/notifications/types"
+import { useResolve, useRetry } from "@/hooks/notifications/use-notifications"
+import { formatInstant } from "@/hooks/payments/payment-view"
 
 type NotificationDetailSheetProps = {
-  notification: NotificationRecord | null
+  row: DeliveryRow | null
+  timeZone: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
-  templates: NotificationTemplateRecord[]
-  onNotify: (message: string) => void
+  onDone: (message: string) => void
 }
 
-export function NotificationDetailSheet({
-  notification,
-  open,
-  onOpenChange,
-  templates,
-  onNotify,
-}: NotificationDetailSheetProps) {
+export function NotificationDetailSheet({ row, timeZone, open, onOpenChange, onDone }: NotificationDetailSheetProps) {
   const headerRef = useRef<HTMLDivElement>(null)
+  /** The repair waiting for a second click. */
+  const [asking, setAsking] = useState<"retry" | "sent" | "not_delivered" | null>(null)
+  const retry = useRetry()
+  const resolve = useResolve()
+  const sending = useRef(false)
+  const pending = retry.isPending || resolve.isPending
+  const failure = retry.error ?? resolve.error
 
-  async function copyValue(value: string, label: string) {
+  useEffect(() => {
+    if (!open) return
+    setAsking(null)
+    retry.reset()
+    resolve.reset()
+    // Only opening a row starts afresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, row?.id])
+
+  async function confirm() {
+    if (!row || !asking || sending.current) return
+    sending.current = true
     try {
-      await navigator.clipboard.writeText(value)
-      onNotify(`${label} copied to the clipboard.`)
+      if (asking === "retry") await retry.mutateAsync(row.id)
+      else await resolve.mutateAsync({ id: row.id, outcome: asking })
+      onOpenChange(false)
+      onDone(asking === "retry" ? "Message queued to be sent again." : asking === "sent" ? "Message marked as delivered." : "Message marked as not delivered. It can now be sent again.")
     } catch {
-      onNotify(`${label}: ${value}`)
+      // The server's message is shown in the sheet.
+      setAsking(null)
+    } finally {
+      sending.current = false
     }
   }
 
-  const recipient = notification
-    ? getNotificationRecipient(notification.recipientId)
-    : undefined
-  const template = notification
-    ? getNotificationTemplate(
-        notification.event,
-        notification.channel,
-        templates
-      )
-    : undefined
+  const action = row ? actionFor(row) : null
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet open={open} onOpenChange={(next) => (pending ? undefined : onOpenChange(next))}>
       <SheetContent
         side="right"
         initialFocus={headerRef}
         className="w-full gap-0 overflow-y-auto p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-xl"
       >
-        {notification ? (
+        {row ? (
           <>
-            <SheetHeader
-              ref={headerRef}
-              tabIndex={-1}
-              className="border-b p-6 pr-14 outline-none"
-            >
-              <SheetTitle className="flex flex-wrap items-center gap-2 text-lg">
-                {notificationEventLabels[notification.event]}
-                <NotificationStatusBadge status={notification.status} />
-              </SheetTitle>
+            <SheetHeader ref={headerRef} tabIndex={-1} className="border-b p-6 pr-14 outline-none">
+              <SheetTitle className="text-lg">{eventLabel(row.event)}</SheetTitle>
               <SheetDescription>
-                {recipient?.fullName ?? "Unknown recipient"} ·{" "}
-                {notificationChannelLabels[notification.channel]} · created{" "}
-                {formatDateTime(notification.createdAt)}
+                {row.recipient || "Unknown recipient"}
+                {row.address ? ` · ${row.address}` : ""}
               </SheetDescription>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                <NotificationChannelBadge channel={row.channel} />
+                <NotificationStatusBadge status={row.status} />
+              </div>
             </SheetHeader>
 
-            <div className="flex flex-col gap-6 p-6">
-              {notification.status === "failed" && notification.error ? (
-                <div className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/5 px-3.5 py-3 text-sm">
-                  <CircleAlertIcon
-                    className="mt-0.5 size-4 shrink-0 text-destructive"
-                    aria-hidden="true"
-                  />
-                  <div className="flex flex-col gap-1">
-                    <span className="font-medium text-destructive">
-                      Delivery failed
-                    </span>
-                    <span className="text-muted-foreground">
-                      {notification.error}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      Failed deliveries are kept in the log for reference. This
-                      demo does not retry or resend anything.
-                    </span>
-                  </div>
-                </div>
-              ) : null}
-
-              {notification.status === "queued" ? (
-                <div className="flex items-start gap-2.5 rounded-lg border border-amber-600/25 bg-amber-500/5 px-3.5 py-3 text-sm">
-                  <Clock3Icon
-                    className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
-                    aria-hidden="true"
-                  />
-                  <div className="flex flex-col gap-1">
-                    <span className="font-medium">Waiting in the queue</span>
-                    <span className="text-muted-foreground">
-                      The notification has not been sent yet. This demo does not
-                      dispatch queued notifications.
-                    </span>
-                  </div>
-                </div>
+            <div className="flex flex-col gap-5 p-6">
+              {row.error ? (
+                <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{row.error}</div>
               ) : null}
 
               <section className="flex flex-col gap-2">
-                <h3 className="flex items-center gap-2 text-sm font-semibold">
-                  <UserRoundIcon
-                    className="size-4 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  Recipient
-                </h3>
-                <div className="flex items-start gap-3 rounded-lg border px-4 py-3">
-                  <Avatar className="size-10">
-                    <AvatarFallback className="text-xs">
-                      {recipient ? getInitials(recipient.fullName) : "?"}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-sm font-medium">
-                        {recipient?.fullName ?? "Unknown recipient"}
-                      </span>
-                      {recipient ? (
-                        <Badge
-                          variant="outline"
-                          className="rounded-full text-muted-foreground"
-                        >
-                          {recipient.role}
-                        </Badge>
-                      ) : null}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {recipient?.detail ?? "No profile match"}
-                    </span>
-                    {recipient?.email ? (
-                      <span className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <MailIcon
-                          className="size-3.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{recipient.email}</span>
-                      </span>
-                    ) : null}
-                    {recipient?.phone ? (
-                      <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <PhoneIcon
-                          className="size-3.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                        {recipient.phone}
-                      </span>
-                    ) : null}
-                  </div>
+                <h3 className="text-sm font-semibold">Message</h3>
+                <div className="flex flex-col gap-1 rounded-lg border bg-muted/20 p-4 text-sm">
+                  {row.channel === "sms" ? null : <span className="font-medium">{row.message.subject}</span>}
+                  <span className="whitespace-pre-line">{row.message.body}</span>
                 </div>
-              </section>
-
-              <section className="flex flex-col gap-2">
-                <h3 className="flex items-center gap-2 text-sm font-semibold">
-                  <BellIcon
-                    className="size-4 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  Delivery
-                </h3>
-                <dl className="rounded-lg border">
-                  <DetailRow label="Channel">
-                    <NotificationChannelBadge
-                      channel={notification.channel}
-                    />
-                  </DetailRow>
-                  <DetailRow label="Status">
-                    <NotificationStatusBadge status={notification.status} />
-                  </DetailRow>
-                  <DetailRow label="Event">
-                    <span className="text-right">
-                      {notificationEventLabels[notification.event]}
-                      <span className="block text-xs text-muted-foreground">
-                        {notificationEventDescriptions[notification.event]}
-                      </span>
-                    </span>
-                  </DetailRow>
-                  <DetailRow label="Created">
-                    {formatDateTime(notification.createdAt)}
-                  </DetailRow>
-                  <DetailRow label="Sent">
-                    {notification.sentAt
-                      ? formatDateTime(notification.sentAt)
-                      : "Not sent"}
-                  </DetailRow>
-                  <DetailRow label="Read">
-                    {notification.channel === "in_app"
-                      ? notification.readAt
-                        ? formatDateTime(notification.readAt)
-                        : "Unread"
-                      : "Not tracked for this channel"}
-                  </DetailRow>
-                  <DetailRow label="Event key">
-                    <code className="block max-w-[16rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
-                      {notification.eventKey}
-                    </code>
-                  </DetailRow>
-                  <DetailRow label="Reference">
-                    <code className="block max-w-[16rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
-                      {notification.id}
-                    </code>
-                  </DetailRow>
-                </dl>
-                <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
-                  <InfoIcon
-                    className="mt-0.5 size-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                  The event key prevents the same event from being delivered
-                  twice on one channel.
+                <p className="text-xs text-muted-foreground">
+                  Shown with the wording saved now. It may have been different when this message was sent.
                 </p>
               </section>
 
-              {Object.keys(notification.payload).length > 0 ? (
-                <section className="flex flex-col gap-2">
-                  <h3 className="flex items-center gap-2 text-sm font-semibold">
-                    <FileTextIcon
-                      className="size-4 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    Payload
-                  </h3>
-                  <dl className="rounded-lg border">
-                    {Object.entries(notification.payload).map(
-                      ([key, value]) => (
-                        <DetailRow key={key} label={formatPayloadLabel(key)}>
-                          <span className="text-right break-words">{value}</span>
-                        </DetailRow>
-                      )
-                    )}
-                  </dl>
-                  <p className="text-xs text-muted-foreground">
-                    Payload values are sample data used to fill the template
-                    placeholders. No personal data leaves this demo.
-                  </p>
-                </section>
-              ) : null}
+              <dl className="grid grid-cols-1 gap-3 rounded-lg border p-4 sm:grid-cols-2">
+                <Field label="Created">{formatInstant(row.createdAt, timeZone)}</Field>
+                <Field label="Sent">{formatInstant(row.sentAt, timeZone)}</Field>
+                {row.channel === "in_app" ? <Field label="Read">{row.readAt ? formatInstant(row.readAt, timeZone) : "Unread"}</Field> : null}
+                <Field label="Event key">
+                  <code className="text-xs break-all">{row.eventKey}</code>
+                </Field>
+              </dl>
 
-              <section className="flex flex-col gap-2">
-                <h3 className="flex items-center gap-2 text-sm font-semibold">
-                  <FileTextIcon
-                    className="size-4 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  Template
-                </h3>
-                {template ? (
-                  <div className="flex flex-col gap-2 rounded-lg border px-4 py-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs text-muted-foreground">
-                        {notificationEventLabels[template.event]} ·{" "}
-                        {notificationChannelLabels[template.channel]}
-                      </span>
-                      <Badge
-                        variant="outline"
-                        className="rounded-full text-muted-foreground"
-                      >
-                        Preview
-                      </Badge>
-                    </div>
-                    {template.subject ? (
-                      <p className="text-sm font-medium">
-                        {renderTemplateValues(
-                          template.subject,
-                          notification.payload
-                        )}
-                      </p>
-                    ) : (
-                      <p className="text-xs text-muted-foreground">
-                        This channel does not use a subject line.
-                      </p>
-                    )}
-                    <p className="text-sm whitespace-pre-line text-muted-foreground">
-                      {renderTemplateValues(
-                        template.body,
-                        notification.payload
-                      )}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      Rendered with this notification&apos;s payload. Template
-                      edits are local to the Templates tab.
-                    </p>
-                  </div>
+              {failure ? (
+                <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+                  {failure.message}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="sticky bottom-0 mt-auto flex flex-col gap-3 border-t bg-popover p-4">
+              {asking ? (
+                <p className="text-sm">
+                  {asking === "retry"
+                    ? `Send this ${channelLabels[row.channel]} message again? It may be charged again.`
+                    : asking === "sent"
+                      ? "Mark as delivered? Do this only after checking the provider's records."
+                      : "Mark as not delivered? Do this only after checking the provider's records."}
+                </p>
+              ) : action === "resolve" ? (
+                <p className="text-xs text-muted-foreground">
+                  The provider did not answer, so this message may or may not have arrived. Check its records, then record what happened.
+                </p>
+              ) : null}
+              <div className="flex flex-wrap justify-end gap-2">
+                {asking ? (
+                  <>
+                    <Button variant="outline" onClick={() => setAsking(null)} disabled={pending}>
+                      Back
+                    </Button>
+                    <Button onClick={confirm} disabled={pending}>
+                      {pending ? "Saving" : "Confirm"}
+                    </Button>
+                  </>
                 ) : (
-                  <div className="flex flex-col gap-1 rounded-lg border border-dashed px-4 py-3 text-sm">
-                    <span className="font-medium">No template configured</span>
-                    <span className="text-xs text-muted-foreground">
-                      There is no template for{" "}
-                      {notificationEventLabels[notification.event]} on{" "}
-                      {notificationChannelLabels[notification.channel]}. In-app
-                      notifications still appear in the app; external channels
-                      skip sending without a template.
-                    </span>
-                  </div>
+                  <>
+                    <Button variant="outline" onClick={() => onOpenChange(false)}>
+                      Close
+                    </Button>
+                    {action === "retry" ? <Button onClick={() => setAsking("retry")}>Send again</Button> : null}
+                    {action === "resolve" ? (
+                      <>
+                        <Button variant="outline" onClick={() => setAsking("not_delivered")}>
+                          Not delivered
+                        </Button>
+                        <Button onClick={() => setAsking("sent")}>Delivered</Button>
+                      </>
+                    ) : null}
+                  </>
                 )}
-              </section>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-4">
-                <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <InfoIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                  Read-only delivery log
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      copyValue(notification.id, "Notification reference")
-                    }
-                  >
-                    <ClipboardCopyIcon data-icon="inline-start" />
-                    Copy reference
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      copyValue(notification.eventKey, "Event key")
-                    }
-                  >
-                    <ClipboardCopyIcon data-icon="inline-start" />
-                    Copy event key
-                  </Button>
-                  <Button size="sm" onClick={() => onOpenChange(false)}>
-                    Close
-                  </Button>
-                </div>
               </div>
             </div>
           </>
@@ -379,17 +168,11 @@ export function NotificationDetailSheet({
   )
 }
 
-function DetailRow({
-  label,
-  children,
-}: {
-  label: string
-  children: ReactNode
-}) {
+function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex items-start justify-between gap-4 border-b px-4 py-2.5 text-sm last:border-b-0">
-      <dt className="shrink-0 text-muted-foreground">{label}</dt>
-      <dd className="flex min-w-0 justify-end text-right">{children}</dd>
+    <div className="flex min-w-0 flex-col gap-1">
+      <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{label}</dt>
+      <dd className="text-sm">{children}</dd>
     </div>
   )
 }

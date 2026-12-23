@@ -1,9 +1,8 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useState } from "react"
 import type { ReactNode } from "react"
 
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   Card,
@@ -15,8 +14,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuGroup,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
@@ -48,172 +45,124 @@ import {
   CalendarClockIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  CopyIcon,
-  DownloadIcon,
   EllipsisVerticalIcon,
   EyeIcon,
-  FilePenIcon,
   InfoIcon,
   MegaphoneIcon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
+  Trash2Icon,
+  TriangleAlertIcon,
   XIcon,
 } from "lucide-react"
 
+import { NoticeDeleteDialog } from "@/components/notices/notice-delete-dialog"
 import { NoticeDetailSheet } from "@/components/notices/notice-detail-sheet"
 import { NoticeFormDialog } from "@/components/notices/notice-form-dialog"
 import { NoticeStatusBadge } from "@/components/notices/notice-status-badge"
-import { usePagination } from "@/hooks/use-pagination"
+import { RefreshFailedNotice } from "@/components/refresh-failed-notice"
+import { clampPage, pageCount, shownRange } from "@/hooks/exams/exam-view"
 import {
-  describeRecipientCount,
-  estimateNoticeRecipients,
-  getNoticeAudienceLabels,
-  getNoticeAudienceSummary,
-  getNoticeAuthor,
-  getNoticeBranchLabel,
-  getNoticeState,
-  getNoticeTargetLabel,
-  noticeAudienceFilterOptions,
-  noticeBranchFilterOptions,
-  noticeStateFilterOptions,
-  notices,
-  type NoticeRecord,
-} from "@/lib/notices-data"
-import { formatDisplayDate } from "@/lib/students-data"
-
-const PAGE_SIZE = 8
+  ALL,
+  audienceOptions,
+  audienceSummary,
+  branchLabel,
+  emptyFilters,
+  GLOBAL,
+  hasFilters,
+  NOTICE_PAGE_SIZE,
+  stateOptions,
+} from "@/hooks/notices/notice-view"
+import type { NoticeRow } from "@/hooks/notices/types"
+import { useNoticeBoard, useNoticeChoices } from "@/hooks/notices/use-notices"
+import { formatInstant } from "@/hooks/payments/payment-view"
+import { usePagination } from "@/hooks/use-pagination"
 
 export function NoticeDirectory() {
-  const [search, setSearch] = useState("")
-  const [stateFilter, setStateFilter] = useState("all")
-  const [branchFilter, setBranchFilter] = useState("all")
-  const [audienceFilter, setAudienceFilter] = useState("any")
-  const [page, setPage] = useState(1)
-  const [selectedNotice, setSelectedNotice] = useState<NoticeRecord | null>(
-    null
-  )
+  const [filters, setFilters] = useState(emptyFilters)
+  /** 0-based. */
+  const [page, setPage] = useState(0)
+  const [selected, setSelected] = useState<NoticeRow | null>(null)
   const [detailOpen, setDetailOpen] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
-  const [editingNotice, setEditingNotice] = useState<NoticeRecord | null>(null)
+  const [editing, setEditing] = useState<NoticeRow | null>(null)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleting, setDeleting] = useState<NoticeRow | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
 
+  // The search asks the server once typing pauses.
+  const [search, setSearch] = useState("")
   useEffect(() => {
-    setPage(1)
-  }, [search, stateFilter, branchFilter, audienceFilter])
-
-  useEffect(() => {
-    if (!isRefreshing) return
-
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Directory refreshed from local mock data. No server request was made."
-      )
-    }, 500)
-
+    const timer = window.setTimeout(() => setSearch(filters.search), 300)
     return () => window.clearTimeout(timer)
-  }, [isRefreshing])
+  }, [filters.search])
 
-  const filteredNotices = useMemo(() => {
-    const query = search.trim().toLowerCase()
+  const choicesQuery = useNoticeChoices()
+  const choices = choicesQuery.data
+  const timeZone = choices?.timezone ?? null
+  const query = useNoticeBoard({ ...filters, search, page })
+  const settled = query.data !== undefined && !query.isPlaceholderData && search === filters.search
+  const rows = settled ? query.data!.notices : null
+  const total = settled ? query.data!.total : 0
+  const counts = query.data?.counts
+  const loadError = query.error?.message ?? null
+  const busy = query.isFetching && !query.isError
 
-    return notices.filter((item) => {
-      const author = getNoticeAuthor(item)
-      const matchesSearch =
-        query.length === 0 ||
-        [
-          item.title,
-          item.body,
-          author.fullName,
-          author.role,
-          getNoticeBranchLabel(item),
-          ...getNoticeAudienceLabels(item),
-        ].some((value) => value.toLowerCase().includes(query))
+  useEffect(() => {
+    if (settled && page > clampPage(page, total, NOTICE_PAGE_SIZE)) setPage(clampPage(page, total, NOTICE_PAGE_SIZE))
+  }, [settled, page, total])
 
-      const matchesState =
-        stateFilter === "all" || getNoticeState(item) === stateFilter
-
-      const matchesBranch =
-        branchFilter === "all" ||
-        (branchFilter === "global"
-          ? item.branchId === null
-          : item.branchId === branchFilter)
-
-      const matchesAudience =
-        audienceFilter === "any" ||
-        item.targets.some((target) => target.targetType === audienceFilter)
-
-      return (
-        matchesSearch && matchesState && matchesBranch && matchesAudience
-      )
-    })
-  }, [search, stateFilter, branchFilter, audienceFilter])
-
-  const totalPages = Math.max(1, Math.ceil(filteredNotices.length / PAGE_SIZE))
-  const currentPage = Math.min(page, totalPages)
-  const startIndex = (currentPage - 1) * PAGE_SIZE
-  const visibleNotices = filteredNotices.slice(
-    startIndex,
-    startIndex + PAGE_SIZE
-  )
-
+  const totalPages = pageCount(total, NOTICE_PAGE_SIZE)
+  const currentPage = Math.min(page, totalPages - 1) + 1
+  const range = rows ? shownRange(currentPage - 1, rows.length, total, NOTICE_PAGE_SIZE) : null
   const { pages, showLeftEllipsis, showRightEllipsis } = usePagination({
     currentPage,
     totalPages,
     paginationItemsToDisplay: 5,
   })
 
-  const hasActiveFilters =
-    search.length > 0 ||
-    stateFilter !== "all" ||
-    branchFilter !== "all" ||
-    audienceFilter !== "any"
+  const hasActiveFilters = hasFilters(filters)
+  const branchItems = [
+    { value: ALL, label: "Any branch" },
+    ...(choices?.allBranches ? [{ value: GLOBAL, label: "All-branch notices" }] : []),
+    ...(choices?.branches ?? []).map((b) => ({ value: b.id, label: b.name })),
+  ]
+  // The sheet shows the latest copy of the open notice while it is on the page.
+  const open = rows?.find((r) => r.id === selected?.id) ?? selected
 
-  const publishedCount = notices.filter(
-    (item) => getNoticeState(item) === "published"
-  ).length
-  const scheduledCount = notices.filter(
-    (item) => getNoticeState(item) === "scheduled"
-  ).length
-  const draftCount = notices.filter(
-    (item) => getNoticeState(item) === "draft"
-  ).length
-  const expiredCount = notices.filter(
-    (item) => getNoticeState(item) === "expired"
-  ).length
-
-  function clearFilters() {
-    setSearch("")
-    setStateFilter("all")
-    setBranchFilter("all")
-    setAudienceFilter("any")
+  function change(patch: Partial<typeof emptyFilters>) {
+    setFilters((current) => ({ ...current, ...patch }))
+    setPage(0)
   }
 
-  function openNotice(item: NoticeRecord) {
-    setSelectedNotice(item)
+  function clearFilters() {
+    setFilters(emptyFilters)
+    setPage(0)
+  }
+
+  function openNotice(item: NoticeRow) {
+    setSelected(item)
     setDetailOpen(true)
   }
 
-  function openCreate() {
-    setEditingNotice(null)
+  function openForm(item: NoticeRow | null) {
+    setNotice(null)
+    setEditing(item)
     setFormOpen(true)
   }
 
-  function openEdit(item: NoticeRecord) {
-    setEditingNotice(item)
-    setFormOpen(true)
+  function openDelete(item: NoticeRow) {
+    setNotice(null)
+    setDeleting(item)
+    setDeleteOpen(true)
   }
 
-  async function copyReference(item: NoticeRecord) {
-    try {
-      await navigator.clipboard.writeText(item.id)
-      setNotice(`${item.id} copied to the clipboard.`)
-    } catch {
-      setNotice(`Notice reference: ${item.id}`)
-    }
+  function refresh() {
+    setNotice(null)
+    void query.refetch()
+    void choicesQuery.refetch()
   }
 
   return (
@@ -224,55 +173,22 @@ export function NoticeDirectory() {
             <h1 className="text-2xl font-semibold tracking-tight">Notices</h1>
             <p className="max-w-2xl text-sm text-muted-foreground">
               Write notices, schedule when they appear, and target them by
-              branch, role, course, grade or student. Status is derived for
-              display. This page uses sample data — no notice is published or
-              sent.
+              branch, role, class, grade or student. Publishing sends no SMS,
+              email or in-app alert.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={() =>
-                setNotice(
-                  "Export is a placeholder in this UI demo. No file was generated."
-                )
-              }
-            >
-              <DownloadIcon data-icon="inline-start" />
-              Export
-            </Button>
-            <Button onClick={openCreate}>
+            <Button onClick={() => openForm(null)} disabled={!choices}>
               <PlusIcon data-icon="inline-start" />
               New notice
             </Button>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <SummaryCard
-            icon={<MegaphoneIcon aria-hidden="true" />}
-            value={publishedCount}
-            label="Published"
-            hint="Visible to their audience"
-          />
-          <SummaryCard
-            icon={<CalendarClockIcon aria-hidden="true" />}
-            value={scheduledCount}
-            label="Scheduled"
-            hint="Publishes at a future time"
-          />
-          <SummaryCard
-            icon={<FilePenIcon aria-hidden="true" />}
-            value={draftCount}
-            label="Drafts"
-            hint="Not published yet"
-          />
-          <SummaryCard
-            icon={<BanIcon aria-hidden="true" />}
-            value={expiredCount}
-            label="Expired"
-            hint="Past the expiry date"
-          />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <SummaryCard icon={<MegaphoneIcon aria-hidden="true" />} value={counts?.published} label="Published" hint="Visible to their audience" />
+          <SummaryCard icon={<CalendarClockIcon aria-hidden="true" />} value={counts?.scheduled} label="Scheduled" hint="Publishes at a future time" />
+          <SummaryCard icon={<BanIcon aria-hidden="true" />} value={counts?.expired} label="Expired" hint="Past the expiry date" />
         </div>
 
         {notice ? (
@@ -291,7 +207,7 @@ export function NoticeDirectory() {
               variant="ghost"
               size="icon-xs"
               onClick={() => setNotice(null)}
-              aria-label="Dismiss notice"
+              aria-label="Dismiss message"
             >
               <XIcon />
             </Button>
@@ -303,25 +219,25 @@ export function NoticeDirectory() {
             <div className="flex flex-col gap-0.5">
               <CardTitle>Notice board</CardTitle>
               <CardDescription>
-                Search by title, body, author or audience.{" "}
-                {filteredNotices.length}{" "}
-                {filteredNotices.length === 1 ? "notice matches" : "notices match"}{" "}
-                the current filters.
+                Search by title, text, author, branch or audience.{" "}
+                {rows ? `${total} ${total === 1 ? "notice matches" : "notices match"}.` : ""}
               </CardDescription>
             </div>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setIsRefreshing(true)}
-              disabled={isRefreshing}
-            >
-              <RefreshCwIcon
-                data-icon="inline-start"
-                className={isRefreshing ? "animate-spin" : undefined}
-              />
-              {isRefreshing ? "Refreshing" : "Refresh"}
+            <Button variant="ghost" size="sm" onClick={refresh} disabled={busy}>
+              <RefreshCwIcon data-icon="inline-start" className={busy ? "animate-spin" : undefined} />
+              {busy ? "Refreshing" : "Refresh"}
             </Button>
           </CardHeader>
+
+          {loadError && query.data ? (
+            <RefreshFailedNotice what="notices" message={loadError} retrying={query.isFetching} onRetry={refresh} />
+          ) : null}
+          {choicesQuery.error && !loadError ? (
+            <div role="alert" className="mx-4 my-3 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm sm:mx-6">
+              <TriangleAlertIcon className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+              <span>Writing and editing are unavailable. {choicesQuery.error.message} Use Refresh to try again.</span>
+            </div>
+          ) : null}
 
           <div className="border-b px-4 py-3 sm:px-6">
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
@@ -332,24 +248,21 @@ export function NoticeDirectory() {
                 />
                 <Input
                   type="search"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  value={filters.search}
+                  maxLength={200}
+                  onChange={(event) => change({ search: event.target.value })}
                   placeholder="Search notices"
                   aria-label="Search notices"
                   className="pl-8"
                 />
               </div>
 
-              <Select
-                items={noticeStateFilterOptions}
-                value={stateFilter}
-                onValueChange={(value) => setStateFilter(value ?? "all")}
-              >
+              <Select items={stateOptions} value={filters.state} onValueChange={(value) => change({ state: value ?? ALL })}>
                 <SelectTrigger className="w-full" aria-label="Filter by state">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {noticeStateFilterOptions.map((option) => (
+                  {stateOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -357,19 +270,12 @@ export function NoticeDirectory() {
                 </SelectContent>
               </Select>
 
-              <Select
-                items={noticeBranchFilterOptions}
-                value={branchFilter}
-                onValueChange={(value) => setBranchFilter(value ?? "all")}
-              >
-                <SelectTrigger
-                  className="w-full"
-                  aria-label="Filter by branch"
-                >
+              <Select items={branchItems} value={filters.branch} onValueChange={(value) => change({ branch: value ?? ALL })}>
+                <SelectTrigger className="w-full" aria-label="Filter by branch">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {noticeBranchFilterOptions.map((option) => (
+                  {branchItems.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -377,19 +283,12 @@ export function NoticeDirectory() {
                 </SelectContent>
               </Select>
 
-              <Select
-                items={noticeAudienceFilterOptions}
-                value={audienceFilter}
-                onValueChange={(value) => setAudienceFilter(value ?? "any")}
-              >
-                <SelectTrigger
-                  className="w-full"
-                  aria-label="Filter by audience type"
-                >
+              <Select items={audienceOptions} value={filters.audience} onValueChange={(value) => change({ audience: value ?? "any" })}>
+                <SelectTrigger className="w-full" aria-label="Filter by audience type">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {noticeAudienceFilterOptions.map((option) => (
+                  {audienceOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -429,197 +328,102 @@ export function NoticeDirectory() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {isRefreshing ? (
-                <NoticeTableSkeleton />
-              ) : visibleNotices.length > 0 ? (
-                visibleNotices.map((item) => {
-                  const state = getNoticeState(item)
-                  const author = getNoticeAuthor(item)
-                  const recipients = estimateNoticeRecipients(item)
-
-                  return (
-                    <TableRow key={item.id}>
-                      <TableCell className="py-3 pl-4 sm:pl-6">
-                        <div className="flex max-w-[340px] flex-col">
-                          <button
-                            type="button"
-                            onClick={() => openNotice(item)}
-                            className="w-fit text-left font-medium text-card-foreground hover:underline focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                          >
-                            {item.title}
-                          </button>
-                          <span
-                            className="truncate text-xs text-muted-foreground"
-                            title={item.body}
-                          >
-                            {item.body}
-                          </span>
-                          <span className="mt-1 flex flex-wrap items-center gap-1">
-                            {item.targets.slice(0, 2).map((target) => (
-                              <Badge
-                                key={target.id}
-                                variant="outline"
-                                className="rounded-full text-muted-foreground"
-                              >
-                                {getNoticeTargetLabel(target)}
-                              </Badge>
-                            ))}
-                            {item.targets.length > 2 ? (
-                              <Badge
-                                variant="outline"
-                                className="rounded-full text-muted-foreground"
-                              >
-                                +{item.targets.length - 2} more
-                              </Badge>
-                            ) : null}
-                          </span>
-                        </div>
-                      </TableCell>
-
-                      <TableCell>
-                        <div className="flex max-w-[160px] flex-col">
-                          <span className="truncate">{author.fullName}</span>
-                          <span className="text-xs text-muted-foreground">
-                            {author.role}
-                          </span>
-                        </div>
-                      </TableCell>
-
-                      <TableCell className="text-muted-foreground">
-                        {getNoticeBranchLabel(item)}
-                      </TableCell>
-
-                      <TableCell>
-                        <div className="flex flex-col text-xs">
-                          <span>
-                            {item.publishedAt ? (
-                              state === "scheduled" ? (
-                                <span className="text-sky-700 dark:text-sky-400">
-                                  Publishes{" "}
-                                  {formatDisplayDate(
-                                    item.publishedAt.slice(0, 10)
-                                  )}
-                                </span>
-                              ) : (
-                                <span className="text-muted-foreground">
-                                  Published{" "}
-                                  {formatDisplayDate(
-                                    item.publishedAt.slice(0, 10)
-                                  )}
-                                </span>
-                              )
-                            ) : (
-                              <span className="text-muted-foreground">
-                                Not published
-                              </span>
-                            )}
-                          </span>
-                          <span className="text-muted-foreground">
-                            {item.expiresAt
-                              ? `Expires ${formatDisplayDate(
-                                  item.expiresAt.slice(0, 10)
-                                )}`
-                              : "No expiry"}
-                          </span>
-                        </div>
-                      </TableCell>
-
-                      <TableCell>
-                        <div className="flex max-w-[220px] flex-col">
-                          <span
-                            className="truncate"
-                            title={getNoticeAudienceSummary(item)}
-                          >
-                            {getNoticeAudienceSummary(item)}
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            {describeRecipientCount(recipients)}
-                          </span>
-                        </div>
-                      </TableCell>
-
-                      <TableCell>
-                        <NoticeStatusBadge state={state} />
-                      </TableCell>
-
-                      <TableCell className="pr-4 text-right sm:pr-6">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger
-                            render={
-                              <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                aria-label={`Actions for ${item.title}`}
-                              />
-                            }
-                          >
-                            <EllipsisVerticalIcon
-                              className="size-4"
-                              aria-hidden="true"
-                            />
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-60">
-                            <DropdownMenuGroup>
-                              <DropdownMenuLabel>{item.id}</DropdownMenuLabel>
-                              <DropdownMenuItem
-                                onClick={() => openNotice(item)}
-                              >
-                                <EyeIcon aria-hidden="true" />
-                                Preview notice
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onClick={() => openEdit(item)}>
-                                <PencilIcon aria-hidden="true" />
-                                Edit notice (preview)
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onClick={() => copyReference(item)}
-                              >
-                                <CopyIcon aria-hidden="true" />
-                                Copy notice reference
-                              </DropdownMenuItem>
-                            </DropdownMenuGroup>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              onClick={() =>
-                                setNotice(
-                                  `Duplicating “${item.title}” is a placeholder in this demo. No notice was created.`
-                                )
-                              }
-                            >
-                              <MegaphoneIcon aria-hidden="true" />
-                              Duplicate (placeholder)
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </TableCell>
-                    </TableRow>
-                  )
-                })
+              {rows === null ? (
+                loadError && !query.data ? (
+                  <TableRow>
+                    <TableCell colSpan={7} className="h-48 text-center">
+                      <div role="alert" className="flex flex-col items-center gap-3">
+                        <p className="text-sm">{loadError}</p>
+                        <Button variant="outline" size="sm" onClick={refresh} disabled={query.isFetching}>
+                          Try again
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ) : loadError ? null : (
+                  <NoticeTableSkeleton />
+                )
+              ) : rows.length > 0 ? (
+                rows.map((item) => (
+                  <TableRow key={item.id}>
+                    <TableCell className="py-3 pl-4 sm:pl-6">
+                      <div className="flex max-w-[340px] flex-col">
+                        <button
+                          type="button"
+                          onClick={() => openNotice(item)}
+                          className="w-fit max-w-full truncate text-left font-medium text-card-foreground hover:underline focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        >
+                          {item.title}
+                        </button>
+                        <span className="truncate text-xs text-muted-foreground" title={item.body}>
+                          {item.body}
+                        </span>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <span className="block max-w-[160px] truncate">{item.authorName}</span>
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">{branchLabel(item)}</TableCell>
+                    <TableCell>
+                      <div className="flex flex-col text-xs">
+                        <span className={item.state === "scheduled" ? "text-sky-700 dark:text-sky-400" : "text-muted-foreground"}>
+                          {item.state === "scheduled" ? "Publishes" : "Published"} {formatInstant(item.publishedAt, timeZone)}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {item.expiresAt ? `Expires ${formatInstant(item.expiresAt, timeZone)}` : "No expiry"}
+                        </span>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <span className="block max-w-[220px] truncate" title={item.targets.map((t) => t.label).join(", ")}>
+                        {audienceSummary(item.targets)}
+                      </span>
+                    </TableCell>
+                    <TableCell>
+                      <NoticeStatusBadge state={item.state} />
+                    </TableCell>
+                    <TableCell className="pr-4 text-right sm:pr-6">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${item.title}`} />}>
+                          <EllipsisVerticalIcon className="size-4" aria-hidden="true" />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-48">
+                          <DropdownMenuItem onClick={() => openNotice(item)}>
+                            <EyeIcon aria-hidden="true" />
+                            View notice
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => openForm(item)} disabled={!choices}>
+                            <PencilIcon aria-hidden="true" />
+                            Edit notice
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem onClick={() => openDelete(item)}>
+                            <Trash2Icon aria-hidden="true" />
+                            Delete notice
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </TableCell>
+                  </TableRow>
+                ))
               ) : (
                 <TableRow>
                   <TableCell colSpan={7} className="h-64 text-center">
                     <div className="flex flex-col items-center gap-3">
                       <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                        <MegaphoneIcon
-                          className="size-5"
-                          aria-hidden="true"
-                        />
+                        <MegaphoneIcon className="size-5" aria-hidden="true" />
                       </div>
                       <div className="flex flex-col gap-1">
-                        <p className="text-sm font-medium">
-                          No notices match these filters
-                        </p>
+                        <p className="text-sm font-medium">{hasActiveFilters ? "No notices match these filters" : "No notices yet"}</p>
                         <p className="text-sm text-muted-foreground">
-                          Try a different search term, state or audience.
+                          {hasActiveFilters ? "Try a different search term, state or audience." : "Write the first one with New notice."}
                         </p>
                       </div>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={clearFilters}
-                      >
-                        Clear filters
-                      </Button>
+                      {hasActiveFilters ? (
+                        <Button variant="outline" size="sm" onClick={clearFilters}>
+                          Clear filters
+                        </Button>
+                      ) : null}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -629,18 +433,15 @@ export function NoticeDirectory() {
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:px-6">
             <p className="text-sm text-muted-foreground" aria-live="polite">
-              {filteredNotices.length > 0 ? (
+              {range && total > 0 ? (
                 <>
-                  Showing{" "}
-                  <span className="tabular-nums">
-                    {startIndex + 1}–
-                    {Math.min(startIndex + PAGE_SIZE, filteredNotices.length)}
-                  </span>{" "}
-                  of <span className="tabular-nums">{filteredNotices.length}</span>{" "}
-                  notices
+                  Showing <span className="tabular-nums">{range.from}–{range.to}</span> of{" "}
+                  <span className="tabular-nums">{total}</span> notices
                 </>
-              ) : (
+              ) : rows ? (
                 "No notices to show"
+              ) : (
+                ""
               )}
             </p>
 
@@ -650,7 +451,7 @@ export function NoticeDirectory() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => setPage(Math.max(1, currentPage - 1))}
+                    onClick={() => setPage(currentPage - 2)}
                     disabled={currentPage === 1}
                     aria-label="Go to previous page"
                   >
@@ -673,7 +474,7 @@ export function NoticeDirectory() {
                       <Button
                         variant={isActive ? "outline" : "ghost"}
                         size="icon-sm"
-                        onClick={() => setPage(pageNumber)}
+                        onClick={() => setPage(pageNumber - 1)}
                         aria-current={isActive ? "page" : undefined}
                         aria-label={`Go to page ${pageNumber}`}
                         className="tabular-nums"
@@ -694,9 +495,7 @@ export function NoticeDirectory() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() =>
-                      setPage(Math.min(totalPages, currentPage + 1))
-                    }
+                    onClick={() => setPage(currentPage)}
                     disabled={currentPage === totalPages}
                     aria-label="Go to next page"
                   >
@@ -709,30 +508,28 @@ export function NoticeDirectory() {
           </div>
         </Card>
 
-        <div className="flex items-start gap-2 rounded-lg border border-dashed px-4 py-3 text-xs text-muted-foreground">
-          <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            Draft, scheduled, published and expired are derived from the publish
-            and expiry timestamps. A global notice has no branch; specific
-            targets can combine roles, courses, grades and students. Publishing
-            and delivery are local UI only — this demo never sends a notice.
-          </span>
-        </div>
       </div>
 
       <NoticeDetailSheet
-        notice={selectedNotice}
+        notice={open}
+        timeZone={timeZone}
         open={detailOpen}
         onOpenChange={setDetailOpen}
-        onEdit={openEdit}
+        onEdit={openForm}
+        onDelete={openDelete}
       />
 
-      <NoticeFormDialog
-        open={formOpen}
-        onOpenChange={setFormOpen}
-        notice={editingNotice}
-        onSaved={(message) => setNotice(message)}
-      />
+      {choices ? (
+        <NoticeFormDialog
+          open={formOpen}
+          onOpenChange={setFormOpen}
+          notice={editing}
+          choices={choices}
+          onSaved={setNotice}
+        />
+      ) : null}
+
+      <NoticeDeleteDialog notice={deleting} open={deleteOpen} onOpenChange={setDeleteOpen} onDeleted={setNotice} />
     </main>
   )
 }
@@ -744,7 +541,7 @@ function SummaryCard({
   hint,
 }: {
   icon: ReactNode
-  value: number
+  value: number | undefined
   label: string
   hint: string
 }) {
@@ -754,7 +551,7 @@ function SummaryCard({
         <div className="flex size-8 shrink-0 items-center justify-center rounded-sm bg-primary/10 text-primary [&>svg]:size-4">
           {icon}
         </div>
-        <span className="text-2xl font-semibold tabular-nums">{value}</span>
+        <span className="text-2xl font-semibold tabular-nums">{value ?? "—"}</span>
       </CardHeader>
       <div className="flex flex-col gap-0.5 px-4">
         <span className="text-sm font-medium">{label}</span>

@@ -1,5 +1,5 @@
 import type { AuthService } from "@workspace/auth";
-import type { AccessAdminService, ExamAdminService, GuardianAdminService, InvoiceAdminService, AccessControlService, AttendanceService, BranchService, OrganizationService, CommissionRuleService, ContentService, Db, EnrollmentService, ExamService, FeeExceptionService, GradeLevelService, GuardianService, NoticeService, PaymentService, ReportService, PayoutService, PromotionService, StudentService, SubjectService, LecturerService, CourseService, TermService, IntakeService, FeeStructureService, ScheduleSlotService } from "@workspace/domain";
+import type { AccessAdminService, ExamAdminService, GuardianAdminService, InvoiceAdminService, AccessControlService, AttendanceService, BranchService, OrganizationService, CommissionRuleService, ContentService, Db, EnrollmentService, ExamService, FeeExceptionService, GradeLevelService, GuardianService, NoticeService, NoticeAdminService, NotificationAdminService, PaymentService, ReportService, PayoutService, PromotionService, StudentService, SubjectService, LecturerService, CourseService, TermService, IntakeService, FeeStructureService, ScheduleSlotService } from "@workspace/domain";
 import { Hono } from "hono";
 import { createAdminRoutes } from "./admin";
 import { createAuthRoutes } from "./auth-routes";
@@ -25,6 +25,8 @@ export interface ApiDeps {
   payments: PaymentService;
   content: ContentService;
   notices: NoticeService;
+  noticeReads: NoticeAdminService;
+  notificationAdmin: NotificationAdminService;
   reports: ReportService;
   guardians: GuardianService;
   commissionRules: CommissionRuleService;

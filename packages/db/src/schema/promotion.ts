@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, index, pgTable, text, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { check, index, integer, pgTable, text, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { user } from "./core";
 import { course, enrollment } from "./academics";
 import { day, oneOf, pk, tstz } from "./helpers";
@@ -23,6 +23,8 @@ export const promotionRun = pgTable(
     performedAt: tstz("performed_at").notNull().defaultNow(),
     confirmedAt: tstz("confirmed_at"),
     note: text("note"),
+    /** Counts every saved change to the draft (an item, the date, a flag written by a blocked confirm). Confirming names the revision the reviewer saw. */
+    revision: integer("revision").notNull().default(0),
   },
   (t) => [
     oneOf("promotion_run_status_check", t.status, PROMOTION_STATUSES),

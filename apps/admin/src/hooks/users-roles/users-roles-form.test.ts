@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { DESCRIPTION_MAX, PERMISSIONS_MAX, roleChanged, validateAssign, validateNewRole, validateRoleChange } from "./users-roles-form"
+import { DESCRIPTION_MAX, PERMISSIONS_MAX, pickedRole, roleChanged, validateAssign, validateNewRole, validateRoleChange } from "./users-roles-form"
 import { ALL_BRANCHES } from "./users-roles-view"
 
 const draft = { name: "fee_clerk", description: "  Checks fees ", codes: ["payments.verify", "invoices.read", "invoices.read"] }
@@ -74,5 +74,20 @@ describe("validateAssign", () => {
     expect(validateAssign({ roleName: "student_counselor", branch: "b2" }, "u1", held).errors).toBeNull()
     expect(validateAssign({ roleName: "student_counselor", branch: ALL_BRANCHES }, "u1", held).errors).toBeNull()
     expect(validateAssign({ roleName: "student_counselor", branch: ALL_BRANCHES }, "u1", [{ role: "student_counselor", branchId: null }]).errors?.roleName).toBeDefined()
+  })
+})
+
+describe("pickedRole", () => {
+  const chosen = { id: "r1", name: "fee_clerk" }
+
+  test("the role chosen stays chosen while it is on offer", () => {
+    expect(pickedRole(chosen, [{ id: "r0", name: "other" }, { ...chosen }])).toEqual({ current: chosen, replaced: false })
+    expect(pickedRole(null, [chosen])).toEqual({ current: null, replaced: false })
+  })
+
+  test("made again under the name, renamed or gone: it has to be chosen again", () => {
+    for (const offered of [[{ id: "r2", name: "fee_clerk" }], [{ id: "r1", name: "cashier" }], []]) {
+      expect(pickedRole(chosen, offered)).toEqual({ current: null, replaced: true })
+    }
   })
 })

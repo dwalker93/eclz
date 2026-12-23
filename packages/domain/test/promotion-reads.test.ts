@@ -22,6 +22,10 @@ await q(`UPDATE organization SET timezone = 'UTC'`);
 const now = () => new Date("2027-03-10T10:00:00Z");
 const enrol = createEnrollmentService(db, { now });
 const promo = createPromotionService(db, { now });
+
+/** Confirms at the revision the run has now, as a reviewer who has just looked at the draft would. */
+const confirmNow = async (svc: Pick<ReturnType<typeof createPromotionService>, "confirm">, runId: string) =>
+  svc.confirm({ runId, confirmedBy: staff, expectedRevision: Number((await q(`SELECT revision FROM promotion_run WHERE id = $1`, [runId]))[0]!.revision) });
 const reads = createPromotionAdminService(db);
 
 const b1 = String((await q(`SELECT id FROM branch LIMIT 1`))[0]!.id);
@@ -210,7 +214,7 @@ describe("Promotion reads", () => {
 
   test("a confirmed run shows the grades the students' own history recorded", async () => {
     await q(`UPDATE promotion_item SET decision = 'skip', to_course_id = NULL WHERE promotion_run_id = $1 AND student_id <> ALL($2::uuid[])`, [d1.runId, [amaya, twice]]);
-    const r = await promo.confirm({ runId: d1.runId, confirmedBy: staff });
+    const r = await confirmNow(promo, d1.runId);
     eq(r.status, "confirmed");
     const v = await reads.review({ runId: d1.runId });
     eq([v.run.status, v.run.confirmedAt !== null], ["confirmed", true]);

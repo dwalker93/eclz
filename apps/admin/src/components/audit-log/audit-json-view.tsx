@@ -5,21 +5,21 @@ import { useState } from "react"
 import { Button } from "@workspace/ui/components/button"
 import { LockIcon } from "lucide-react"
 
-import { isSensitiveKey, truncateAuditValue } from "@/lib/audit-log-data"
+import { MASK, fieldCount, truncateValue } from "@/hooks/audit-log/audit-view"
 
 type AuditJsonViewProps = {
-  value: Record<string, unknown> | null
+  value: unknown
   label: string
 }
 
 /**
  * Readable, syntax-styled JSON preview. Long strings are truncated unless the
- * viewer is expanded, and sensitive field names are marked as always masked.
+ * viewer is expanded. Secret values arrive already masked, and are marked.
  */
 export function AuditJsonView({ value, label }: AuditJsonViewProps) {
   const [expanded, setExpanded] = useState(false)
 
-  if (!value) {
+  if (value === null || value === undefined) {
     return (
       <div className="rounded-md border border-dashed px-3 py-3 text-xs text-muted-foreground">
         No {label.toLowerCase()} data was recorded.
@@ -27,13 +27,13 @@ export function AuditJsonView({ value, label }: AuditJsonViewProps) {
     )
   }
 
-  const fieldCount = Object.keys(value).length
+  const fields = fieldCount(value)
 
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-muted-foreground tabular-nums">
-          {fieldCount} {fieldCount === 1 ? "field" : "fields"}
+          {fields} {fields === 1 ? "field" : "fields"}
         </span>
         <Button
           variant="ghost"
@@ -70,7 +70,7 @@ function JsonNode({
   if (typeof value === "string") {
     return (
       <span className="text-emerald-700 dark:text-emerald-400">
-        &quot;{expanded ? value : truncateAuditValue(value, 64)}&quot;
+        &quot;{expanded ? value : truncateValue(value)}&quot;
       </span>
     )
   }
@@ -125,10 +125,10 @@ function JsonNode({
         {entries.map(([key, entry], index) => (
           <span key={key}>
             {indent(depth + 1)}
-            {isSensitiveKey(key) ? (
+            {entry === MASK ? (
               <LockIcon
                 className="mr-0.5 inline size-3 align-[-1px] text-muted-foreground"
-                aria-label="Sensitive field, values are always masked"
+                aria-label="Secret value, masked"
               />
             ) : null}
             <span className="text-violet-700 dark:text-violet-400">

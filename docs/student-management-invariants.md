@@ -1411,7 +1411,7 @@ A CodeRabbit round of 19 findings, each checked against the code. Six were alrea
 - Users and roles: giving and taking away a role send the role id; the role editor sends the permissions it loaded. A 409 `role_changed` shows its message.
 
 **Not changed, on purpose.**
-- Migration `0006` stays as it is. Splitting the index into a later migration only helps databases that have not run it. On a populated payment table, build the index by hand first with `CREATE UNIQUE INDEX CONCURRENTLY payment_operation_uq ON payment (submitted_by, operation_id) WHERE operation_id IS NOT NULL;` and confirm it is valid before running 0006's statement (`IF NOT EXISTS` is not used, so drop the index statement from the file in that case).
+- Migration `0006` stays as it is. Splitting the index into a later migration only helps databases that have not run it. On a populated payment table, do it by hand in this order, each step committed before the next: (1) `ALTER TABLE payment ADD COLUMN operation_id uuid;` (the index needs the column, and `CONCURRENTLY` cannot run inside a transaction); (2) `CREATE UNIQUE INDEX CONCURRENTLY payment_operation_uq ON payment (submitted_by, operation_id) WHERE operation_id IS NOT NULL;` and confirm it is valid (`SELECT indisvalid FROM pg_index WHERE indexrelid = 'payment_operation_uq'::regclass;`; drop and rebuild it if not); (3) run the migrator with both of 0006's statements replaced by `SELECT 1;` for that database, so it is recorded without adding either twice. If only step 1 was done, keep the index statement and replace only the `ADD COLUMN`.
 - A new admin client reaching an old API (a mixed rollout) would drop `operationId` and could record twice on a retry. Deploy the API before the admin app.
 
 **Tests.** Domain: role create race (a service whose name check misses, and one whose insert fails for another reason or on another index), stale edits (changed set, same size with one different, a longer list with the same start, a shorter prefix, order and repeats ignored, no base still works), assign and revoke by a replaced role's old id, the user detail carrying `roleId`; the concurrent same-id cash test now requires both calls to succeed with the same payment, receipt and allocations. API: `role_changed` for edits, assign and revoke, and `status` on the cash answer. Admin: `acceptedEntries`, counts key and visible counts, the remaining-reduction limit, grouping cases, the cash retry helpers and the voided-replay message. Browser: a lost-answer cash collection (the server records it, the answer is aborted) is sent again with an identical body and makes one payment and one receipt; the file name sorts last because it adds a student.
@@ -1442,3 +1442,69 @@ A CodeRabbit round of 22 inline findings and 4 architecture notes, each checked 
 **Tests.** Domain 917, API 105, db 286, admin 650, e2e helpers 4, all on real PostgreSQL; the browser run passes 58 of 58. New: formatted and partial phone searches, capitalised branch ids, hidden-branch roster, remarks clearing, per-transaction snapshot identity (every select runs in the transaction that set the snapshot), picker limit, `currentRow`, touched-field guardian edits, partial-save retry.
 
 **Mutation checks.** 39 mutants of the new lines, all killed after two redundant clauses were removed.
+
+
+## Review fixes 12: confirming the reviewed draft, newer-copy rules, harness
+
+**Deploy.** Run migration `0007_promotion_run_revision` (one additive column). Deploy the API before or together with the admin app: confirm now requires `expectedRevision`, so an older admin app cannot confirm a promotion (it gets a 400).
+
+**Promotion.**
+- `promotion_run.revision` counts saved changes to a draft: an item edit, a date change, and the flags a blocked confirm writes, each in the same transaction.
+- `confirm` takes the revision the reviewer saw and checks it under the run lock; a mismatch is `409 promotion_changed` and applies nothing. The run list and review return `revision`. The review sheet enables Confirm only once it has read the run itself.
+- A blocked confirm writes flags only if the draft is still at the revision it evaluated; otherwise it flags nothing and answers `changed: true`, so no accepted edit is overwritten.
+- Limit: the revision bound is the one on screen when Confirm is chosen. A change another reviewer saved earlier, which a refetch already brought on screen, is part of it.
+
+**Admin screens.**
+- Payment sheet: of the row and the (possibly kept) detail, the one further along the status lifecycle is shown; allocations are shown only from a copy that is not behind.
+- Question and result sheets: a cached detail is not used until read again for this opening; until then, or if that read fails, the row stands and nothing is edited. The three detail queries refetch on every opening.
+- Assign role: the role id is taken when the role is chosen; if it is replaced, renamed or removed, it has to be chosen again.
+- Discard dialog: Keep draft clears the previous error.
+
+**Domain.** Role id guards in assign and revoke compare canonical UUIDs.
+
+**Docs and harness.** The 0006 by-hand order now adds the column before the concurrent index. The database guard refuses URL options that name a database (`?database=` did connect elsewhere). The pid file records the process start time and only that process is stopped. The readiness wait has a real deadline. The authenticator key is saved before the confirm call. `run.sh` links the seed's packages before seeding (a fresh checkout failed there). A pid file from the previous format is not acted on: stop an app left running by hand once. `KEEP_DB=1` after a full run fails at sign-in, because a flow disables one of the accounts.
+
+**Tests.** Domain 920, API 105, db 286, admin 659, e2e helpers 12, on real PostgreSQL; the browser run passes 58 of 58, and a one-off browser check confirmed that a draft changed under an open confirm dialog is not applied. `tsc` shows only the old `payment-table` error.
+
+**Mutation checks.** Mutants of the new server, helper and harness lines are all killed, after one gap in the API test was closed and one redundant clause in `app.sh` removed. The sheet and dialog wiring has no component tests; only the browser runs cover it.
+
+
+## Audit Log screen
+
+No migration. Needs review fixes 12.
+
+- **Gate.** `audit.read`, as an all-branches assignment (entries carry no branch). Only `root_admin` has it in the seed; it can be given to a custom role. The nav entry is unchanged: a user without it sees the refusal on the page.
+- **API.** `GET /admin/audit-log` (filters `actor`, `action`, `entityType`, `from`, `to`, `q`, `limit`, `offset`), `GET /admin/audit-log/facets`, `GET /admin/audit-log/:id`. Read-only, `no-store`. The list carries no before or after data.
+- **Masking** is on the server, by the words of a field name (password, secret, token, key, signature, hash, credential, recovery, otp, pin, cvv, card, nic), at any depth; booleans and nulls are kept. Phone numbers, addresses, emails and payment references are shown. Free text (`reason`) is not masked.
+- Dates are whole days in the organization's timezone. Search covers actor name, action, record type, reason, and an exact record or entry id; not the data.
+- The table stores a record type and id only, so no record names are shown.
+- **Scale.** Facets and search read the whole table; only the date range, actor and record lookups have indexes. Watch this as the log grows.
+- Viewing the log is not itself logged. No export.
+
+**Tests.** Domain 928, API 106, db 286, admin 665, e2e helpers 12; browser 60 of 60; `tsc` shows only the old `payment-table` error. Mutants of the service, routes and view helpers are killed, after two tests were strengthened. Component wiring is covered only by the browser spec.
+
+## Notices screen
+
+- `/notices` reads real data through new routes: `GET /admin/notices/board` (filters, search, paging, state counts), `/notices/choices` and `/notices/students`. Writes use the existing `POST`, `PATCH` and `DELETE`. No migration and no rule change. `GET /admin/notices` is unchanged.
+- Choices, approved with the owner: no drafts (a notice is published now or scheduled); editing covers title, text and expiry; deleting is permanent and audited; publishing sends no SMS, email or in-app notification.
+- Access is `notices.manage` in the notice's branch, for rows, counts, form choices and student search alike. A branch manager does not see all-branch notices here, as with `GET /admin/notices`.
+- State: publishing is inclusive and expiry exclusive, matching the student and staff feeds. Times are typed and shown in the organization's timezone.
+- The edit dialog sends only the fields that changed from what it opened with.
+- The mock's recipient estimates, author roles, export and duplicate actions are gone.
+- `lib/notices-data.ts` stays until the Messages and Notifications screens stop importing it.
+- Tests: `notices-admin-reads.test.ts`, one route test in `api.test.ts`, `hooks/notices/notice-form.test.ts`, `e2e/tests/flows-notices.spec.ts`.
+
+## Notifications screen
+
+No migration. Needs the Notices screen.
+
+- **Gate.** `notifications.manage`, as an all-branches assignment, for every route on the screen.
+- **API.** `GET /admin/notifications` (search, channel, status, event, paging, counts), `POST /admin/notifications/:id/retry` and `/resolve`, `GET /admin/notification-channels`, `PUT /admin/notification-channels/:channel`, `GET /admin/notification-templates`, `PUT /admin/notification-templates/:event/:channel`.
+- **Retry** takes one failed SMS, email or push row, and only while that channel has a provider and is switched on. It can cost another SMS. **Resolve** settles an `unconfirmed` row as delivered or not delivered. Both are audited.
+- **Channels.** Only SMS can be switched on: email and push have no provider. Switching off is always allowed.
+- **SMS settings.** The admin app now reads `TEXT_LK_API_TOKEN` and `TEXT_LK_SENDER_ID`, the same variables as the jobs. Without them the SMS switch and SMS retry are refused.
+- **Templates** cover the four events that are queued (absence, new exam, payment due, payment overdue) for SMS, email and push. In-app messages keep the built-in wording. The log and detail show a message with the wording saved now, not a stored copy of what was sent.
+- The mock's push subscriptions table and provider credential cards are gone. The Integrations screen is still mock.
+- **Known, not changed.** The built-in new exam message prints `opensAt` and `closesAt` as UTC ISO text, and is blank there for an exam without them. The query devtools button from `query-provider.tsx` shows in production and can cover bottom-right buttons; the browser spec hides it.
+
+**Tests.** Domain 943, API 108, db 286, admin 677, e2e helpers 12; browser 64 of 64; `tsc` shows only the old `payment-table` error. Mutants of the service, routes and view helpers are killed, after two tests were strengthened and one redundant filter was removed. Component wiring is covered only by the browser spec.

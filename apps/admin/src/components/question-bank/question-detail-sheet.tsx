@@ -12,6 +12,7 @@ import { ExamModeBadge, ExamStatusBadge } from "@/components/exams/exam-status-b
 import { usedText } from "@/hooks/question-bank/bank-view"
 import type { BankDetail, BankRow } from "@/hooks/question-bank/types"
 import { useQuestionDetail } from "@/hooks/question-bank/use-bank"
+import { readSinceOpened } from "@/hooks/detail-read"
 import { useOrganization } from "@/hooks/organization/use-organization"
 import { formatInstant } from "@/hooks/payments/payment-view"
 import { ApiError } from "@/lib/api-client"
@@ -35,8 +36,10 @@ export function QuestionDetailSheet({
   const headerRef = useRef<HTMLDivElement>(null)
   const timeZone = useOrganization().data?.timezone ?? null
   const detail = useQuestionDetail(open && question ? question.id : null)
-  const d = detail.data && question && detail.data.question.id === question.id ? detail.data : undefined
-  // The fresh detail when it is here, so an edit shows at once; the row it was opened with while it loads.
+  const read = readSinceOpened(detail)
+  const d = read && question && read.question.id === question.id ? read : undefined
+  // The detail once it has been read for this opening, so an edit shows at once; until then, or if that read fails, the row it was opened with (a copy
+  // kept from earlier may be older than the row, and is not edited from).
   const marks = d ? d.question.defaultMarks : question?.defaultMarks
   const used = d ? d.exams.length : question?.usedInExams ?? 0
 

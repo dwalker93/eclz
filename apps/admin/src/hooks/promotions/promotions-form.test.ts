@@ -40,18 +40,31 @@ describe("parseItemDecision", () => {
 
 const reply = (status: number, body: unknown) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch
 
+const ask = { runId: "r", expectedRevision: 4 }
+
 describe("confirmRun", () => {
+  test("sends the revision that was reviewed, to the run's confirm route", async () => {
+    let seen: [string, RequestInit] | null = null
+    await confirmRun(ask, (async (url: string, init: RequestInit) => {
+      seen = [url, init]
+      return new Response(JSON.stringify({ status: "confirmed" }), { status: 200 })
+    }) as unknown as typeof fetch)
+    const [url, init] = seen!
+    expect([url, init.method, init.body]).toEqual(["/api/v1/admin/promotion/runs/r/confirm", "POST", '{"expectedRevision":4}'])
+    expect(init.headers).toMatchObject({ "content-type": "application/json" })
+  })
+
   test("a confirmed run and a blocked one (409) are both results; other failures throw", async () => {
     const done = { status: "confirmed", runId: "r", studentsAdvanced: 2, moved: 1, stayed: 1, skipped: 0 }
-    expect(await confirmRun("r", reply(200, done))).toEqual(done as never)
+    expect(await confirmRun(ask, reply(200, done))).toEqual(done as never)
     const blocked = { status: "blocked", runId: "r", flagged: [{ itemId: "i", studentId: "s", reason: "capacity_full", message: "Full" }] }
-    expect(await confirmRun("r", reply(409, blocked))).toEqual(blocked as never)
-    await expect(confirmRun("r", reply(409, { error: { code: "promotion_unresolved", message: "Decide each item." } }))).rejects.toMatchObject({ status: 409, code: "promotion_unresolved", message: "Decide each item." })
-    await expect(confirmRun("r", reply(403, { error: { code: "forbidden", message: "No." } }))).rejects.toMatchObject({ status: 403, code: "forbidden" })
-    await expect(confirmRun("r", reply(500, blocked))).rejects.toMatchObject({ status: 500 })
-    await expect(confirmRun("r", reply(409, { status: "blocked", runId: "r" }))).rejects.toMatchObject({ status: 409 })
-    await expect(confirmRun("r", reply(200, {}))).rejects.toMatchObject({ status: 200, code: "error" })
-    await expect(confirmRun("r", reply(500, null))).rejects.toMatchObject({ status: 500, code: "error" })
-    await expect(confirmRun("r", (async () => { throw new TypeError("offline") }) as unknown as typeof fetch)).rejects.toMatchObject({ status: 0, code: "network" })
+    expect(await confirmRun(ask, reply(409, blocked))).toEqual(blocked as never)
+    await expect(confirmRun(ask, reply(409, { error: { code: "promotion_unresolved", message: "Decide each item." } }))).rejects.toMatchObject({ status: 409, code: "promotion_unresolved", message: "Decide each item." })
+    await expect(confirmRun(ask, reply(403, { error: { code: "forbidden", message: "No." } }))).rejects.toMatchObject({ status: 403, code: "forbidden" })
+    await expect(confirmRun(ask, reply(500, blocked))).rejects.toMatchObject({ status: 500 })
+    await expect(confirmRun(ask, reply(409, { status: "blocked", runId: "r" }))).rejects.toMatchObject({ status: 409 })
+    await expect(confirmRun(ask, reply(200, {}))).rejects.toMatchObject({ status: 200, code: "error" })
+    await expect(confirmRun(ask, reply(500, null))).rejects.toMatchObject({ status: 500, code: "error" })
+    await expect(confirmRun(ask, (async () => { throw new TypeError("offline") }) as unknown as typeof fetch)).rejects.toMatchObject({ status: 0, code: "network" })
   })
 })

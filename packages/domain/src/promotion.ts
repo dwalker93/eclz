@@ -37,11 +37,15 @@ export interface FlaggedItem {
 
 export type ConfirmResult =
   | { status: "confirmed"; runId: string; studentsAdvanced: number; moved: number; stayed: number; skipped: number }
-  | { status: "blocked"; runId: string; flagged: FlaggedItem[] };
+  /** `revision` is the draft's revision after the flags were written (or the one found, when `changed` says the draft moved on and nothing was flagged). */
+  | { status: "blocked"; runId: string; flagged: FlaggedItem[]; revision: number; changed: boolean };
 
 class Blocked extends Error {
-  /** `moves` records the target each flagged item had when the attempt ran, so the flag is only written if the item is still that move. */
-  constructor(public flagged: FlaggedItem[], public moves: Map<string, string | null>) {
+  /**
+   * `moves` records the target each flagged item had when the attempt ran, and `revision` the draft revision it was evaluated at: a flag is written
+   * only if the draft is still at that revision, so no later edit (a note, the date, a decision) is overwritten by an older attempt.
+   */
+  constructor(public flagged: FlaggedItem[], public moves: Map<string, string | null>, public revision: number) {
     super("promotion blocked");
   }
 }
@@ -209,6 +213,7 @@ export function createPromotionService(db: Db, opts: { now?: () => Date } = {}) 
           })
           .where(eq(promotionItem.id, item.id))
           .returning();
+        await tx.update(promotionRun).set({ revision: sql`${promotionRun.revision} + 1` }).where(eq(promotionRun.id, input.runId));
         return row!;
       });
     },
@@ -217,7 +222,7 @@ export function createPromotionService(db: Db, opts: { now?: () => Date } = {}) 
       if (!isCalendarDay(input.effectiveDate)) throw new ServiceError("invalid_input", "The date must be a real calendar day like 2027-04-01.");
       return db.transaction(async (tx) => {
         await loadDraft(tx, input.runId, true);
-        const [row] = await tx.update(promotionRun).set({ effectiveDate: input.effectiveDate }).where(eq(promotionRun.id, input.runId)).returning();
+        const [row] = await tx.update(promotionRun).set({ effectiveDate: input.effectiveDate, revision: sql`${promotionRun.revision} + 1` }).where(eq(promotionRun.id, input.runId)).returning();
         return row!;
       });
     },
@@ -238,10 +243,12 @@ export function createPromotionService(db: Db, opts: { now?: () => Date } = {}) 
      * a stay pins the billing grade to the grade before promotion. A move into a full class, a class the student is already in, or a class
      * with no fee option is not applied: nothing changes, those items are flagged `needs_review`, and the result lists them.
      */
-    async confirm(input: { runId: string; confirmedBy: string }): Promise<ConfirmResult> {
+    async confirm(input: { runId: string; confirmedBy: string; expectedRevision: number }): Promise<ConfirmResult> {
       try {
         return await db.transaction(async (tx): Promise<ConfirmResult> => {
           const run = await loadDraft(tx, input.runId, true);
+          // The reviewer approved one revision of the draft. If anyone saved a change since (an item, the date, a flag), nothing is applied: it must be reviewed again.
+          if (run.revision !== input.expectedRevision) throw new ServiceError("promotion_changed", "This draft was changed since you opened it. Review it again before confirming.");
           const eff = run.effectiveDate;
           const items = await tx.select().from(promotionItem).where(eq(promotionItem.promotionRunId, run.id)).orderBy(asc(promotionItem.id));
           if (items.some((i) => i.decision === "needs_review")) {
@@ -396,7 +403,7 @@ export function createPromotionService(db: Db, opts: { now?: () => Date } = {}) 
               } else throw err;
             }
           }
-          if (flagged.length > 0) throw new Blocked(flagged, new Map(items.map((x) => [x.id, x.toCourseId]))); // rolls everything back
+          if (flagged.length > 0) throw new Blocked(flagged, new Map(items.map((x) => [x.id, x.toCourseId])), run.revision); // rolls everything back
 
           await tx.update(promotionRun).set({ status: "confirmed", confirmedAt: now() }).where(eq(promotionRun.id, run.id));
           await writeAudit(tx, {
@@ -413,7 +420,9 @@ export function createPromotionService(db: Db, opts: { now?: () => Date } = {}) 
         // The failed attempt changed nothing. Flag the items so the admin can fix them, then confirm again. The run lock was released with the failed
         // transaction, so take it again and write a flag only if the run is still a draft and the item is still the move that failed: a newer decision stays.
         const written = await db.transaction(async (tx) => {
-          await loadDraft(tx, input.runId, true);
+          const current = await loadDraft(tx, input.runId, true);
+          // Another reviewer saved something between the failed attempt and now: what was evaluated is no longer the draft, so flag nothing.
+          if (current.revision !== err.revision) return { kept: [] as FlaggedItem[], revision: current.revision, changed: true };
           const kept: FlaggedItem[] = [];
           for (const f of err.flagged) {
             const target = err.moves.get(f.itemId);
@@ -431,9 +440,15 @@ export function createPromotionService(db: Db, opts: { now?: () => Date } = {}) 
               .returning({ id: promotionItem.id });
             if (done.length > 0) kept.push(f);
           }
-          return kept;
+          // Flags are a saved change to the draft, so the reviewer's next confirm must name the new revision.
+          let revision = current.revision;
+          if (kept.length > 0) {
+            const [bumped] = await tx.update(promotionRun).set({ revision: sql`${promotionRun.revision} + 1` }).where(eq(promotionRun.id, input.runId)).returning({ revision: promotionRun.revision });
+            revision = bumped!.revision;
+          }
+          return { kept, revision, changed: false };
         });
-        return { status: "blocked", runId: input.runId, flagged: written };
+        return { status: "blocked", runId: input.runId, flagged: written.kept, revision: written.revision, changed: written.changed };
       }
     },
 

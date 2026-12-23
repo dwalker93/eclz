@@ -166,7 +166,8 @@ export function addMoneyRoutes(app: Hono<Env>, { db, feeExceptions, promotion, p
 
   app.post("/promotion/runs/:id/confirm", async (c) => {
     await orgWide(c, "promotion.run");
-    const r = await promotion.confirm({ runId: uuid.parse(c.req.param("id")), confirmedBy: c.get("principal").userId });
+    const b = await jsonBody(c, z.object({ expectedRevision: z.number().int().min(0) }));
+    const r = await promotion.confirm({ runId: uuid.parse(c.req.param("id")), confirmedBy: c.get("principal").userId, ...b });
     return c.json(r, r.status === "blocked" ? 409 : 200);
   });
 

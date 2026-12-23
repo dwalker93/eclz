@@ -39,6 +39,18 @@ export function roleChanged(saved: { description: string | null; permissionCodes
   return a.length !== b.length || a.some((c, i) => c !== b[i])
 }
 
+/** The role as it was when the administrator chose it. */
+export type PickedRole = { id: string; name: string }
+
+/**
+ * Whether the chosen role is still the one on offer: the same id under the same name. A role deleted and made again under the name, renamed, or no
+ * longer offered has to be chosen again; the name is never looked up to fill in an id at submit.
+ */
+export function pickedRole(picked: PickedRole | null, offered: PickedRole[]): { current: PickedRole | null; replaced: boolean } {
+  const current = picked && offered.some((r) => r.id === picked.id && r.name === picked.name) ? picked : null
+  return { current, replaced: picked !== null && current === null }
+}
+
 export type AssignDraft = { roleName: string; branch: string }
 export type AssignErrors = Partial<Record<"roleName" | "branch", string>>
 
