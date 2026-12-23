@@ -12,6 +12,7 @@ import {
   type Db,
   type NoticeAdminService,
   type NotificationAdminService,
+  type MessageService,
   type AttendanceService,
   type ContentService,
   type EnrollmentService,
@@ -62,6 +63,7 @@ import { addAuditRoutes } from "./admin-audit";
 import { addMoneyRoutes } from "./admin-money";
 import { addNoticeRoutes } from "./admin-notices";
 import { addNotificationRoutes } from "./admin-notifications";
+import { addMessageRoutes } from "./admin-messages";
 import { addReportRoutes } from "./admin-reports";
 import { addStudentRoutes } from "./admin-students";
 import { createExamRoutes } from "./exam-routes";
@@ -77,6 +79,7 @@ export interface AdminDeps {
   notices: NoticeService;
   noticeReads: NoticeAdminService;
   notificationAdmin: NotificationAdminService;
+  messages: MessageService;
   reports: ReportService;
   guardians: GuardianService;
   commissionRules: CommissionRuleService;
@@ -112,7 +115,7 @@ const allocation = z.object({ invoiceIds: z.array(uuid).optional(), allocations:
  * Admin portal routes, mounted at /admin. Every route needs a fully signed-in staff session, then checks the permission in the branch of the
  * thing it touches (I2): the branch is read from the record, never from the request.
  */
-export function createAdminRoutes({ db, auth, acl, accessAdmin, payments, content, notices, noticeReads, notificationAdmin, reports, guardians, commissionRules, branches, organization, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, invoices, examReads, guardianAdmin, session }: AdminDeps) {
+export function createAdminRoutes({ db, auth, acl, accessAdmin, payments, content, notices, noticeReads, notificationAdmin, messages, reports, guardians, commissionRules, branches, organization, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, invoices, examReads, guardianAdmin, session }: AdminDeps) {
   const app = new Hono<Env>();
   app.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "admin"));
   // A write drafted in a tab under one account must not be committed as another. The tab sends the account it showed the draft to; when the session
@@ -217,6 +220,7 @@ export function createAdminRoutes({ db, auth, acl, accessAdmin, payments, conten
   addAuditRoutes(app, { db });
   addNoticeRoutes(app, { notices, noticeReads });
   addNotificationRoutes(app, { notificationAdmin });
+  addMessageRoutes(app, { messages });
   addReportRoutes(app, { reports });
   addGuardianRoutes(app, { guardians, guardianAdmin });
   addCommissionRuleRoutes(app, { commissionRules });

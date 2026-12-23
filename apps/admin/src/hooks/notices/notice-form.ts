@@ -31,11 +31,15 @@ export function fromLocalInput(value: string, timeZone: string): string | null {
   return instantInZone(day, time.slice(0, 5), timeZone)
 }
 
+/** The server's limit on the audiences of one notice. */
+export const MAX_TARGETS = 50
+
 /** Everyone replaces the other targets and any other replaces Everyone; the same target is added once. */
 export function addTarget(targets: NoticeTarget[], next: NoticeTarget): NoticeTarget[] {
   if (next.type === "all") return [next]
   if (targets.some((t) => t.type === next.type && t.id === next.id)) return targets
-  return [...targets.filter((t) => t.type !== "all"), next]
+  const kept = targets.filter((t) => t.type !== "all")
+  return kept.length >= MAX_TARGETS ? targets : [...kept, next]
 }
 
 /** Classes and students belong to a branch, so they are dropped when the notice moves to another. */
@@ -54,6 +58,7 @@ export function validateNew(d: NoticeDraft, timeZone: string, now: Date): { body
   const errors: DraftErrors = {}
   textErrors(d, errors)
   if (d.targets.length === 0) errors.targets = "Add who should see the notice."
+  else if (d.targets.length > MAX_TARGETS) errors.targets = `Choose at most ${MAX_TARGETS} audiences.`
   let publishAt: string | undefined
   if (d.publish === "schedule") {
     const at = fromLocalInput(d.publishAt, timeZone)

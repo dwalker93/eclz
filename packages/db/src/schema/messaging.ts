@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import {
+import { integer,
   boolean,
   check,
   foreignKey,
@@ -101,6 +101,16 @@ export const notification = pgTable(
     status: text("status").notNull().default("queued"),
     /** Lease on a row being sent (status `sending`): the dispatcher that claimed it owns it until this time. An expired lease means the provider outcome is unknown. */
     claimedUntil: tstz("claimed_until"),
+    /** How many times a dispatcher has claimed this row. An operator's answer for an unknown outcome names the attempt it was checked against. */
+    attempts: integer("attempts").notNull().default(0),
+    /**
+     * What the latest attempt handed to the provider: when, where to (not for push) and the wording. All empty when that attempt never reached the call,
+     * and on rows from before these were recorded.
+     */
+    attemptedAt: tstz("attempted_at"),
+    attemptedTo: text("attempted_to"),
+    attemptedSubject: text("attempted_subject"),
+    attemptedBody: text("attempted_body"),
     sentAt: tstz("sent_at"),
     readAt: tstz("read_at"),
     error: text("error"),

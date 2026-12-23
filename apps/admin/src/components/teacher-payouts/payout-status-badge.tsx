@@ -2,10 +2,8 @@ import { Badge } from "@workspace/ui/components/badge"
 import { cn } from "@workspace/ui/lib/utils"
 import { BanknoteIcon, BadgeCheckIcon, FilePenIcon } from "lucide-react"
 
-import {
-  payoutStatusLabels,
-  type PayoutStatus,
-} from "@/lib/teacher-payouts-data"
+import { tabLabels } from "@/hooks/payouts/payout-view"
+import type { PayoutStatus } from "@/hooks/payouts/types"
 
 const statusConfig: Record<
   PayoutStatus,
@@ -44,7 +42,7 @@ export function PayoutStatusBadge({
       className={cn("gap-1.5 rounded-full", config.className, className)}
     >
       <Icon aria-hidden="true" />
-      {payoutStatusLabels[status]}
+      {tabLabels[status]}
     </Badge>
   )
 }

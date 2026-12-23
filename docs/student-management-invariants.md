@@ -1485,7 +1485,7 @@ No migration. Needs review fixes 12.
 
 ## Notices screen
 
-- `/notices` reads real data through new routes: `GET /admin/notices/board` (filters, search, paging, state counts), `/notices/choices` and `/notices/students`. Writes use the existing `POST`, `PATCH` and `DELETE`. No migration and no rule change. `GET /admin/notices` is unchanged.
+- `/notices` reads real data through new routes: `GET /admin/notices/board` (filters, search, paging, state counts), `/admin/notices/choices` and `/admin/notices/students`. Writes use the existing `POST`, `PATCH` and `DELETE`. No migration and no rule change. `GET /admin/notices` is unchanged.
 - Choices, approved with the owner: no drafts (a notice is published now or scheduled); editing covers title, text and expiry; deleting is permanent and audited; publishing sends no SMS, email or in-app notification.
 - Access is `notices.manage` in the notice's branch, for rows, counts, form choices and student search alike. A branch manager does not see all-branch notices here, as with `GET /admin/notices`.
 - State: publishing is inclusive and expiry exclusive, matching the student and staff feeds. Times are typed and shown in the organization's timezone.
@@ -1508,3 +1508,51 @@ No migration. Needs the Notices screen.
 - **Known, not changed.** The built-in new exam message prints `opensAt` and `closesAt` as UTC ISO text, and is blank there for an exam without them. The query devtools button from `query-provider.tsx` shows in production and can cover bottom-right buttons; the browser spec hides it.
 
 **Tests.** Domain 943, API 108, db 286, admin 677, e2e helpers 12; browser 64 of 64; `tsc` shows only the old `payment-table` error. Mutants of the service, routes and view helpers are killed, after two tests were strengthened and one redundant filter was removed. Component wiring is covered only by the browser spec.
+
+## Messages screen
+
+No migration. Needs the Notifications screen.
+
+- **Who.** Any signed-in staff member. There is no permission. A lecturer appears only if they also hold a staff role; students and parents have no message routes.
+- **Privacy.** Only the people in a thread can see it or write to it, root admin included. Anyone else gets "not found". Messages are not written to the audit log.
+- **API.** `GET /admin/message-people`, `GET /admin/message-threads` (search, unread, limit), `GET /admin/message-threads/:id` (limit), `POST /admin/message-threads`, `POST /admin/message-threads/:id/messages`, `/read`, `/unread`.
+- **Fixed after creation.** The people, subject and course of a thread cannot be changed. A course can be linked only if it is in a branch the creator holds a role in; everyone in the thread sees its name.
+- **Unread** counts other people's messages after the last one read. It only moves forward, except through "Mark as unread".
+- **Updates.** The screen polls (list every 30s, open thread every 10s). No attachments, deleting, email, SMS or in-app alerts.
+
+**Tests.** Domain 951, API 109, db 286, admin 681, e2e helpers 12; browser 65 of 65; `tsc` shows only the old `payment-table` error. Mutants of the service, routes and view helpers are killed, after two tests were strengthened and one redundant line was removed. Component wiring is covered only by the browser spec.
+
+## Exam message wording and developer tools
+
+No migration. Needs the Messages screen.
+
+- **Exam times** are stored in the payload as before and worded when the message is composed, in the organization's time zone, so rows already queued read properly too.
+- **No opening window** (a paper exam): the built-in message says the exam day, or only that the exam is published. A saved custom template replaces both wordings, so one that uses `{{opensAt}}` is still blank there.
+- **Developer tools** are shown in development builds only. The browser spec checks that a production build has none.
+
+**Tests.** Domain 953, API 109, db 286, admin 681, e2e helpers 12; browser 65 of 65; `tsc` shows only the old `payment-table` error.
+
+## Review fixes 13
+
+Migration `0008_notification_attempt` adds `attempts`, `attempted_at`, `attempted_to`, `attempted_subject` and `attempted_body` to `notification`. Run it before deploying, then deploy the API, the admin app and the jobs together.
+
+- **Attempts.** Every dispatcher claim counts one and clears the previous evidence. Just before the provider call the destination (not for push), time and wording are saved; if the claim is no longer held, nothing is sent. Only the latest attempt is kept.
+- **Resolve** now takes `attempt` and is refused when the row has been sent again since.
+- **Delivery detail** shows the latest attempt, the current address marked as current, and a reference (the row id). Older rows say "Not recorded".
+- **Templates** accept `{{student_name}}` and `{{studentName}}` alike. Saving one refreshes the delivery log. The help text says when waiting messages change too.
+- **Notice form** stops at 50 audiences. It and the template dialog are locked while saving.
+- **Audit Log** shows loading and error states for its filter data, with Retry, and no time until the timezone is known.
+
+**Tests.** Domain 957, API 109, db 286, admin 685, e2e helpers 12; browser 66 of 66; `tsc` shows only the old `payment-table` error. Mutants of the new lines are killed, after adding a test for the email and push evidence. The dialog locking has no test.
+
+### 2026-12-23 — Teacher payouts screen (built again), and approval of a stated amount
+
+The 2026-12-17 UI slice above was not in this repository: `/teacher-payouts` was still the mock. It is built here to the same design, with these differences.
+
+- **Days.** The screen speaks in last days: "Include earnings up to" (at most today) is sent as `periodEnd` = the day after, a period reads first day to last day, and the list's date range is moved on one day to match.
+- **Approval names its amount.** `POST /admin/payouts/:id/approve` now requires `{ expectedNet }`. When the rebuilt net differs (a payment was voided), nothing is approved, the new totals are saved, and the answer is 409 `payout_changed`. The screen then shows the new amount.
+- **Unchanged.** No schema change or migration. `payouts.manage` across all branches; one person may create, approve and pay.
+- **Not here.** Export, proof of payment, payment method, payout numbers, a module switch.
+- **Deploy.** The API and admin app together.
+- **Mock files.** `lib/teacher-payouts-data.ts` and `lib/commissions-data.ts` have no other importers and can be deleted.
+- **Known gap, not changed here.** `createDefaultApi` gives the payment service only the content hooks. The commission hooks (and the access hooks) are used by tests alone, so verifying a payment in the running app records no commission, and "Ready to pay" stays empty on real data.

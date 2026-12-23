@@ -29,6 +29,7 @@ import {
   addTarget,
   draftOf,
   emptyDraft,
+  MAX_TARGETS,
   targetsForNewBranch,
   validateEdit,
   validateNew,
@@ -119,6 +120,9 @@ export function NoticeFormDialog({ open, onOpenChange, notice, choices, onSaved 
           : []
   ).map((x) => ({ value: x.id, label: x.name }))
 
+  // "Everyone" replaces the others, so it can always be added.
+  const full = form.targets.length >= MAX_TARGETS
+
   function add(id: string | null, label: string) {
     change({ targets: addTarget(form.targets, { type: targetType, id, label }) })
     setTargetRef("")
@@ -170,6 +174,8 @@ export function NoticeFormDialog({ open, onOpenChange, notice, choices, onSaved 
         </DialogHeader>
 
         <form id="notice-form" className="flex flex-col gap-4" onSubmit={submit} noValidate>
+          {/* Locked while saving: an edit would clear the save's state, and its failure with it. */}
+          <fieldset disabled={pending} className="contents">
           {failure ? (
             <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
               {failure.message}
@@ -296,7 +302,7 @@ export function NoticeFormDialog({ open, onOpenChange, notice, choices, onSaved 
                     <Button
                       type="button"
                       variant="outline"
-                      disabled={!targetRef}
+                      disabled={!targetRef || full}
                       onClick={() => add(targetRef, refItems.find((o) => o.value === targetRef)?.label ?? "")}
                     >
                       <PlusIcon data-icon="inline-start" />
@@ -306,6 +312,7 @@ export function NoticeFormDialog({ open, onOpenChange, notice, choices, onSaved 
                 )}
               </div>
               <p className="text-xs text-muted-foreground">{audienceHints[targetType]}</p>
+              {full ? <p className="text-xs text-muted-foreground">A notice can have at most {MAX_TARGETS} audiences. Remove one to add another.</p> : null}
 
               {targetType === "student" && search === studentSearch && search.trim().length >= 2 ? (
                 students.error ? (
@@ -320,6 +327,7 @@ export function NoticeFormDialog({ open, onOpenChange, notice, choices, onSaved 
                           <button
                             type="button"
                             className="w-full px-3 py-1.5 text-left text-sm hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+                            disabled={full}
                             onClick={() => add(s.id, `${s.name} · ${s.studentNo}`)}
                           >
                             {s.name} · {s.studentNo}
@@ -359,6 +367,7 @@ export function NoticeFormDialog({ open, onOpenChange, notice, choices, onSaved 
               {errors.targets ? <p className="text-xs text-destructive">{errors.targets}</p> : null}
             </section>
           )}
+          </fieldset>
         </form>
 
         <DialogFooter className="gap-2">

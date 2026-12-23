@@ -82,6 +82,8 @@ export function TemplateEditDialog({ template, open, onOpenChange, onSaved }: Te
         </DialogHeader>
 
         <form id="template-form" className="flex flex-col gap-4" onSubmit={submit} noValidate>
+          {/* Locked while saving: an edit would clear the save's state, and its failure with it. */}
+          <fieldset disabled={save.isPending} className="contents">
           {shown ? (
             <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
               {shown}
@@ -121,6 +123,7 @@ export function TemplateEditDialog({ template, open, onOpenChange, onSaved }: Te
               <p className="whitespace-pre-line">{preview(body)}</p>
             </div>
           </div>
+          </fieldset>
         </form>
 
         <DialogFooter className="gap-2">

@@ -16,7 +16,7 @@ import {
   NotificationChannelBadge,
   NotificationStatusBadge,
 } from "@/components/notifications/notification-badges"
-import { actionFor, channelLabels, eventLabel } from "@/hooks/notifications/notification-view"
+import { actionFor, attemptNote, channelLabels, eventLabel } from "@/hooks/notifications/notification-view"
 import type { DeliveryRow } from "@/hooks/notifications/types"
 import { useResolve, useRetry } from "@/hooks/notifications/use-notifications"
 import { formatInstant } from "@/hooks/payments/payment-view"
@@ -53,7 +53,7 @@ export function NotificationDetailSheet({ row, timeZone, open, onOpenChange, onD
     sending.current = true
     try {
       if (asking === "retry") await retry.mutateAsync(row.id)
-      else await resolve.mutateAsync({ id: row.id, outcome: asking })
+      else await resolve.mutateAsync({ id: row.id, outcome: asking, attempt: row.attempts })
       onOpenChange(false)
       onDone(asking === "retry" ? "Message queued to be sent again." : asking === "sent" ? "Message marked as delivered." : "Message marked as not delivered. It can now be sent again.")
     } catch {
@@ -79,7 +79,7 @@ export function NotificationDetailSheet({ row, timeZone, open, onOpenChange, onD
               <SheetTitle className="text-lg">{eventLabel(row.event)}</SheetTitle>
               <SheetDescription>
                 {row.recipient || "Unknown recipient"}
-                {row.address ? ` · ${row.address}` : ""}
+                {row.address ? ` · now ${row.address}` : ""}
               </SheetDescription>
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 <NotificationChannelBadge channel={row.channel} />
@@ -92,8 +92,28 @@ export function NotificationDetailSheet({ row, timeZone, open, onOpenChange, onD
                 <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{row.error}</div>
               ) : null}
 
+              {row.channel === "in_app" ? null : (
+                <section className="flex flex-col gap-2">
+                  <h3 className="text-sm font-semibold">Latest attempt</h3>
+                  {attemptNote(row) ? (
+                    <p className="text-sm text-muted-foreground">{attemptNote(row)}</p>
+                  ) : (
+                    <>
+                      <dl className="grid grid-cols-1 gap-3 rounded-lg border p-4 sm:grid-cols-2">
+                        <Field label="Handed to provider">{formatInstant(row.attemptedAt, timeZone)}</Field>
+                        {row.attemptedTo ? <Field label="Sent to">{row.attemptedTo}</Field> : null}
+                      </dl>
+                      <div className="flex flex-col gap-1 rounded-lg border bg-muted/20 p-4 text-sm">
+                        {row.attemptedSubject ? <span className="font-medium">{row.attemptedSubject}</span> : null}
+                        <span className="break-words whitespace-pre-line">{row.attemptedBody}</span>
+                      </div>
+                    </>
+                  )}
+                </section>
+              )}
+
               <section className="flex flex-col gap-2">
-                <h3 className="text-sm font-semibold">Message</h3>
+                <h3 className="text-sm font-semibold">{row.attemptedAt ? "Message as it would read now" : "Message"}</h3>
                 <div className="flex flex-col gap-1 rounded-lg border bg-muted/20 p-4 text-sm">
                   {row.channel === "sms" ? null : <span className="font-medium">{row.message.subject}</span>}
                   <span className="whitespace-pre-line">{row.message.body}</span>
@@ -107,6 +127,9 @@ export function NotificationDetailSheet({ row, timeZone, open, onOpenChange, onD
                 <Field label="Created">{formatInstant(row.createdAt, timeZone)}</Field>
                 <Field label="Sent">{formatInstant(row.sentAt, timeZone)}</Field>
                 {row.channel === "in_app" ? <Field label="Read">{row.readAt ? formatInstant(row.readAt, timeZone) : "Unread"}</Field> : null}
+                <Field label="Reference">
+                  <code className="text-xs break-all">{row.id}</code>
+                </Field>
                 <Field label="Event key">
                   <code className="text-xs break-all">{row.eventKey}</code>
                 </Field>

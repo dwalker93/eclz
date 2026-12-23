@@ -36,15 +36,18 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
   return (
     <QueryClientProvider client={client}>
       {children}
-      <TanStackDevtools
-        plugins={[
-          tableDevtoolsPlugin(),
-          {
-            name: "TanStack Query",
-            render: <ReactQueryDevtoolsPanel />,
-          },
-        ]}
-      />
+      {/* A developer tool: it must not reach the people using the app, where its button also covers controls in the bottom corner. */}
+      {process.env.NODE_ENV === "development" ? (
+        <TanStackDevtools
+          plugins={[
+            tableDevtoolsPlugin(),
+            {
+              name: "TanStack Query",
+              render: <ReactQueryDevtoolsPanel />,
+            },
+          ]}
+        />
+      ) : null}
     </QueryClientProvider>
   )
 }

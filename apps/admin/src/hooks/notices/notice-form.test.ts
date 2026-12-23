@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { addTarget, draftOf, emptyDraft, fromLocalInput, targetsForNewBranch, toLocalInput, validateEdit, validateNew } from "./notice-form"
+import { addTarget, draftOf, emptyDraft, fromLocalInput, targetsForNewBranch, toLocalInput, validateEdit, validateNew, MAX_TARGETS } from "./notice-form"
 import { audienceSummary, emptyFilters, hasFilters, listQuery } from "./notice-view"
 import type { NoticeRow, NoticeTarget } from "./types"
 
@@ -81,5 +81,19 @@ describe("targets, times and queries", () => {
     expect(hasFilters(emptyFilters)).toBe(false)
     expect(hasFilters({ ...emptyFilters, audience: "all" })).toBe(true)
     expect([audienceSummary([]), audienceSummary([grade]), audienceSummary([grade, course])]).toEqual(["No audience", "Grade 1", "Grade 1 +1 more"])
+  })
+})
+
+describe("audience limit", () => {
+  const targets = Array.from({ length: MAX_TARGETS }, (_, i) => ({ type: "student" as const, id: String(i), label: String(i) }))
+  const next = { type: "student" as const, id: "extra", label: "extra" }
+
+  test("the 51st is not added, everyone still replaces them all, and too many are reported", () => {
+    expect(addTarget(targets.slice(1), next)).toHaveLength(MAX_TARGETS)
+    expect(addTarget(targets, next)).toBe(targets)
+    expect(addTarget(targets, { type: "all", id: null, label: "Everyone" })).toHaveLength(1)
+    const draft = { ...emptyDraft, title: "t", body: "b" }
+    expect(validateNew({ ...draft, targets }, "Asia/Colombo", new Date()).errors).toBeNull()
+    expect(validateNew({ ...draft, targets: [...targets, next] }, "Asia/Colombo", new Date()).errors?.targets).toBe("Choose at most 50 audiences.")
   })
 })

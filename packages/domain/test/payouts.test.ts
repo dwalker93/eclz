@@ -208,6 +208,24 @@ describe("Approving payouts", () => {
     eq((await q(`SELECT count(*)::int AS n FROM commission_entry WHERE payout_id = $1`, [r.payout.id]))[0]!.n, 3);
     eq((await q(`SELECT action FROM audit_log WHERE entity_id = $1 ORDER BY created_at, id`, [r.payout.id])).map((x) => x.action).sort(), ["payout.approve", "payout.create"]);
   });
+  test("approve: an amount other than the one agreed to is not approved, but the new totals are kept", async () => {
+    const lec = await lecturerWithRule();
+    const course = await scenario([{ lec, share: 100 }]);
+    const p1 = await payIt(course, "10000");
+    await payIt(await scenario([{ lec, share: 100 }]), "10000");
+    const r = await payouts.createPayout({ lecturerId: lec, periodEnd, createdBy: staff });
+    if (r.status !== "created") throw new Error("expected created");
+    eq(r.payout.netPayable, "18000.00");
+    await pay.voidPayment({ paymentId: p1, voidedBy: staff, reason: "bounced" });
+    const stale = await payouts.approvePayout({ payoutId: r.payout.id, approvedBy: staff, expectedNet: "18000.00" });
+    eq([stale.status, stale.pulledReversals, stale.payout.status, stale.payout.netPayable], ["changed", 1, "draft", "9000.00"]);
+    const [row] = await q(`SELECT status, net_payable, approved_by FROM teacher_payout WHERE id = $1`, [r.payout.id]);
+    eq([row!.status, row!.net_payable, row!.approved_by], ["draft", "9000.00", null]);
+    eq((await q(`SELECT action FROM audit_log WHERE entity_id = $1`, [r.payout.id])).map((x) => x.action), ["payout.create"]);
+    // "9000" and "9000.00" are the same amount.
+    const ok = await payouts.approvePayout({ payoutId: r.payout.id, approvedBy: staff, expectedNet: "9000" });
+    eq([ok.status, ok.payout.status, ok.payout.netPayable], ["approved", "approved", "9000.00"]);
+  });
   test("approve: a draft left with nothing to pay is refused and left unchanged", async () => {
     const lec = await lecturerWithRule();
     const p1 = await payIt(await scenario([{ lec, share: 100 }]), "10000");

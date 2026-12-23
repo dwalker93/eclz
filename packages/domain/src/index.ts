@@ -25,6 +25,7 @@ export * from "./notices";
 export * from "./notices-admin";
 export * from "./notifications";
 export * from "./notifications-admin";
+export * from "./messages-admin";
 export * from "./payments";
 export * from "./payouts";
 export * from "./promotion";

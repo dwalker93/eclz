@@ -34,6 +34,24 @@ test.describe.serial("audit log", () => {
   });
 });
 
+test.describe("audit log when the filter data cannot be read", () => {
+  test.use({ storageState: stateFile("root") });
+
+  test("says so, shows no time it cannot place, and loads on retry", async ({ page }) => {
+    let fail = true;
+    await page.route("**/admin/audit-log/facets", (route) => (fail ? route.fulfill({ status: 500, contentType: "application/json", body: '{"error":{"code":"internal","message":"boom"}}' }) : route.continue()));
+    await page.goto("/audit-log");
+    const alert = page.getByRole("alert").filter({ hasText: "could not be loaded" });
+    await expect(alert).toBeVisible();
+    await expect(page.getByRole("row").nth(1)).toContainText("…");
+    await expect(page.getByRole("combobox", { name: "Filter by date range" })).toBeDisabled();
+    fail = false;
+    await alert.getByRole("button", { name: "Retry" }).click();
+    await expect(alert).toHaveCount(0);
+    await expect(page.getByRole("combobox", { name: "Filter by date range" })).toBeEnabled();
+  });
+});
+
 test.describe("audit log without audit.read", () => {
   test.use({ storageState: stateFile("cashier") });
 

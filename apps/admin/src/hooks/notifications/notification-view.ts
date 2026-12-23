@@ -57,18 +57,21 @@ const samples: Record<string, string> = {
   courseName: "Grade 10 Mathematics",
   sessionDate: "2026-11-16",
   examTitle: "Term test 2",
-  opensAt: "2026-11-20T03:30:00.000Z",
-  closesAt: "2026-11-20T05:30:00.000Z",
-  examDate: "2026-11-20",
+  opensAt: "20 Nov 2026, 9:00 am",
+  closesAt: "20 Nov 2026, 11:00 am",
+  examDate: "20 Nov 2026",
   amountDue: "4,500.00",
   dueDate: "2026-11-30",
 }
 
+/** The server reads `{{student_name}}` and `{{studentName}}` alike. */
+const camel = (name: string) => name.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())
+
 /** The message with example values, filled the way the server fills it. */
-export const preview = (text: string) => text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_, key: string) => samples[key] ?? "")
+export const preview = (text: string) => text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_, key: string) => samples[key] ?? samples[camel(key)] ?? "")
 
 export function unknownPlaceholder(text: string, known: string[]): string | null {
-  return [...text.matchAll(/\{\{\s*([^{}]*?)\s*\}\}/g)].map((m) => m[1]!).find((name) => !known.includes(name)) ?? null
+  return [...text.matchAll(/\{\{\s*([^{}]*?)\s*\}\}/g)].map((m) => m[1]!).find((name) => !known.includes(camel(name))) ?? null
 }
 
 /** The request body, or what is wrong. SMS has no subject. */
@@ -82,4 +85,12 @@ export function validateTemplate(t: Template, subject: string, body: string): { 
   const unknown = unknownPlaceholder(`${hasSubject ? subject : ""} ${body}`, t.placeholders)
   if (unknown !== null) return fail(`{{${unknown}}} is not a placeholder of this message.`)
   return { error: null, body: { ...(hasSubject ? { subject: subject.trim() } : {}), body: body.trim() } }
+}
+
+/** What the detail sheet says about the latest attempt when nothing was kept of it, or null when there is something to show. */
+export function attemptNote(row: Pick<DeliveryRow, "attempts" | "attemptedAt" | "status">): string | null {
+  if (row.attemptedAt) return null
+  if (row.status === "queued" && row.attempts === 0) return "Not attempted yet."
+  if (row.attempts === 0) return "Not recorded for this message."
+  return row.status === "sending" ? "Not handed to the provider yet." : "Nothing was recorded as handed to the provider on the latest attempt."
 }

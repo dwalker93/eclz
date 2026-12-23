@@ -4,7 +4,7 @@ import { writeAudit } from "./audit";
 import { moduleEnabled, requireModule, requirePermission } from "./authorization";
 import { ServiceError } from "./errors";
 import { loadOrganization, sqlCount } from "./lookups";
-import { activeChannels, composeMessage, type NotificationEvent } from "./notifications";
+import { activeChannels, camelPlaceholder, composeMessage, type NotificationEvent } from "./notifications";
 import { type Db, type Tx } from "./types";
 
 const SNAPSHOT = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
@@ -111,8 +111,14 @@ export function createNotificationAdminService(db: Db, opts: { now?: () => Date;
             recipient: name,
             /** Where an external message goes. */
             address: row.channel === "sms" ? phone : row.channel === "email" ? email : null,
+            /** The latest attempt: its number, and what it handed to the provider. */
+            attempts: row.attempts,
+            attemptedAt: row.attemptedAt,
+            attemptedTo: row.attemptedTo,
+            attemptedSubject: row.attemptedSubject,
+            attemptedBody: row.attemptedBody,
             // As the dispatcher writes it from the template as it is now; in-app messages use the built-in wording.
-            message: composeMessage(row.event, row.payload as Record<string, unknown> | null, row.channel !== "in_app" && body !== null ? { subject, body } : null),
+            message: composeMessage(row.event, row.payload as Record<string, unknown> | null, row.channel !== "in_app" && body !== null ? { subject, body } : null, timezone),
           })),
           total: n,
           summary,
@@ -134,14 +140,16 @@ export function createNotificationAdminService(db: Db, opts: { now?: () => Date;
     },
 
     /** An operator's answer for a message whose outcome is unknown, after checking the provider's records. */
-    async resolve(input: { actor: string; id: string; outcome: "sent" | "not_delivered" }): Promise<void> {
+    async resolve(input: { actor: string; id: string; outcome: "sent" | "not_delivered"; attempt: number }): Promise<void> {
       await allow(input.actor);
       await db.transaction(async (tx) => {
         const row = await lockRow(tx, input.id);
         if (row.status !== "unconfirmed") throw new ServiceError("operation_conflict", "This message no longer has an unknown outcome.");
+        // The answer is about one attempt. Since then the message may have been sent again and lost its answer again.
+        if (row.attempts !== input.attempt) throw new ServiceError("operation_conflict", "This message has been sent again since you opened it. Open it again and check the latest attempt.");
         const set = input.outcome === "sent" ? { status: "sent", sentAt: now(), error: null } : { status: "failed", error: "confirmed not delivered by an operator" };
         await tx.update(notification).set(set).where(eq(notification.id, row.id));
-        await writeAudit(tx, { actor: input.actor, action: "notification.resolve", entityType: "notification", entityId: row.id, before: { status: row.status, error: row.error }, after: { status: set.status, outcome: input.outcome } });
+        await writeAudit(tx, { actor: input.actor, action: "notification.resolve", entityType: "notification", entityId: row.id, before: { status: row.status, error: row.error }, after: { status: set.status, outcome: input.outcome, attempt: input.attempt } });
       });
     },
 
@@ -213,7 +221,7 @@ export function createNotificationAdminService(db: Db, opts: { now?: () => Date;
       if (!body || body.length > 1000) throw new ServiceError("invalid_input", "The message needs 1 to 1000 characters.");
       if (subject !== null && (!subject || subject.length > 200)) throw new ServiceError("invalid_input", "The subject needs 1 to 200 characters.");
       const known: readonly string[] = SENT_EVENTS[input.event];
-      const unknown = [...`${subject ?? ""} ${body}`.matchAll(/\{\{\s*([^{}]*?)\s*\}\}/g)].map((m) => m[1]!).find((name) => !known.includes(name));
+      const unknown = [...`${subject ?? ""} ${body}`.matchAll(/\{\{\s*([^{}]*?)\s*\}\}/g)].map((m) => m[1]!).find((name) => !known.includes(camelPlaceholder(name)));
       // An unknown placeholder would be sent as nothing.
       if (unknown !== undefined) throw new ServiceError("invalid_input", `{{${unknown}}} is not a placeholder of this message.`);
       await db.transaction(async (tx) => {

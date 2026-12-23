@@ -1,6 +1,6 @@
 /** The admin Notifications screen: who may use it, the delivery log, retry and resolve, the SMS switch and templates. */
 import { afterAll, describe, test } from "bun:test";
-import { createAccessControlService, createNotificationAdminService, createNotificationService, queueNotifications } from "../src";
+import { createAccessControlService, createNotificationAdminService, createNotificationService, ProviderOutcomeUnknown, queueNotifications } from "../src";
 import { loadOrganization } from "../src/lookups";
 import { eq, fails } from "./helpers";
 import { createScenarioDb } from "./setup";
@@ -45,7 +45,7 @@ describe("access", () => {
       await fails("forbidden", () => admin.channels({ actor }));
       await fails("forbidden", () => admin.templates({ actor }));
       await fails("forbidden", () => admin.retry({ actor, id: target }));
-      await fails("forbidden", () => admin.resolve({ actor, id: target, outcome: "sent" }));
+      await fails("forbidden", () => admin.resolve({ actor, id: target, outcome: "sent", attempt: 0 }));
       await fails("forbidden", () => admin.setChannel({ actor, channel: "sms", enabled: true }));
       await fails("forbidden", () => admin.saveTemplate({ actor, event: "installment_due", channel: "sms", body: "x" }));
     }
@@ -151,14 +151,14 @@ describe("repairs", () => {
   test("resolve settles an unknown outcome once", async () => {
     const x = await row({ status: "unconfirmed" });
     const y = await row({ status: "unconfirmed" });
-    await admin.resolve({ actor: root, id: x, outcome: "sent" });
-    await admin.resolve({ actor: root, id: y, outcome: "not_delivered" });
+    await admin.resolve({ actor: root, id: x, outcome: "sent", attempt: 0 });
+    await admin.resolve({ actor: root, id: y, outcome: "not_delivered", attempt: 0 });
     eq((await q(`SELECT count(*)::int AS n FROM audit_log WHERE action = 'notification.resolve' AND entity_id = $1`, [x]))[0]!.n, 1);
     eq([(await statusOf(x)).status, (await statusOf(x)).error], ["sent", null]);
     eq([(await statusOf(y)).status, (await statusOf(y)).error], ["failed", "confirmed not delivered by an operator"]);
-    await fails("operation_conflict", () => admin.resolve({ actor: root, id: x, outcome: "not_delivered" }));
+    await fails("operation_conflict", () => admin.resolve({ actor: root, id: x, outcome: "not_delivered", attempt: 0 }));
     eq((await statusOf(x)).status, "sent");
-    await fails("operation_conflict", async () => admin.resolve({ actor: root, id: await row({ status: "queued" }), outcome: "sent" }));
+    await fails("operation_conflict", async () => admin.resolve({ actor: root, id: await row({ status: "queued" }), outcome: "sent", attempt: 0 }));
     await q(`DELETE FROM notification`);
   });
 });
@@ -192,5 +192,98 @@ describe("templates", () => {
     await admin.saveTemplate({ actor: root, event: "installment_due", channel: "sms", body: sms(before).defaultBody });
     eq(sms(await admin.templates({ actor: root })).custom, false);
     eq((await q(`SELECT count(*)::int AS n FROM notification_template`))[0]!.n, 2);
+  });
+});
+
+describe("exam times", () => {
+  test("are worded in the organization's time zone in the log, the inbox and the message sent", async () => {
+    await q(`DELETE FROM notification`);
+    await q(`DELETE FROM notification_template`);
+    await q(`UPDATE organization SET timezone = 'Asia/Tokyo'`);
+    await setModules({ sms: true });
+    await q(`INSERT INTO notification_channel (organization_id, channel, is_enabled) VALUES ((SELECT id FROM organization), 'sms', true) ON CONFLICT (organization_id, channel) DO UPDATE SET is_enabled = true`);
+    const payload = { examTitle: "Term test", opensAt: "2026-11-20T03:30:00.000Z", closesAt: "2026-11-20T05:30:00.000Z", examDate: null };
+    const worded = "Term test is open from 20 Nov 2026, 12:30 pm to 20 Nov 2026, 2:30 pm.";
+    const inApp = await row({ status: "sent", channel: "in_app", event: "exam_published", payload });
+    await row({ status: "queued", channel: "sms", event: "exam_published", payload });
+
+    eq((await admin.list({ actor: root, channel: "in_app" })).notifications.map((r) => [r.id, r.message.body]), [[inApp, worded]]);
+    const texts: string[] = [];
+    const service = createNotificationService(db, { now: () => at, providers: { sms: async (m) => void texts.push(m.body) } });
+    eq((await service.listInApp({ userId: nimal })).map((r) => r.message.body), [worded]);
+    await service.dispatchQueued();
+    eq(texts, [worded]);
+  });
+});
+
+describe("attempts", () => {
+  test("a claim counts an attempt and keeps what was handed to the provider; an answer about an earlier attempt is refused", async () => {
+    await q(`DELETE FROM notification`);
+    await q(`DELETE FROM notification_template`);
+    await setModules({ sms: true });
+    const target = await row({ status: "queued" });
+    const lost: string[] = [];
+    let clock = at.getTime();
+    const service = createNotificationService(db, { now: () => new Date((clock += 1000)), providers: { sms: async (m) => { lost.push(m.body); throw new ProviderOutcomeUnknown("no answer"); } } });
+    await service.dispatchQueued();
+    const first = (await admin.list({ actor: root })).notifications[0]!;
+    eq([first.status, first.attempts, first.attemptedTo, first.attemptedSubject, first.attemptedBody], ["unconfirmed", 1, "94771234567", null, lost[0]]);
+    eq(first.attemptedAt instanceof Date, true);
+
+    // Another operator settles it and sends it again, and the answer is lost again.
+    await admin.resolve({ actor: root, id: target, outcome: "not_delivered", attempt: 1 });
+    await admin.retry({ actor: root, id: target });
+    await q(`UPDATE "user" SET phone = '0779999999' WHERE id = $1`, [nimal]);
+    await service.dispatchQueued();
+    for (const outcome of ["sent", "not_delivered"] as const) await fails("operation_conflict", () => admin.resolve({ actor: root, id: target, outcome, attempt: 1 }));
+    eq((await statusOf(target)).status, "unconfirmed");
+    const second = (await admin.list({ actor: root })).notifications[0]!;
+    eq([second.attempts, second.attemptedTo], [2, "94779999999"]);
+    await admin.resolve({ actor: root, id: target, outcome: "sent", attempt: 2 });
+    eq((await statusOf(target)).status, "sent");
+
+    // A later attempt that never reaches the provider must not show the earlier one's details.
+    await q(`UPDATE notification SET status = 'queued', sent_at = NULL WHERE id = $1`, [target]);
+    await q(`UPDATE "user" SET phone = NULL WHERE id = $1`, [nimal]);
+    await service.dispatchQueued();
+    const third = (await admin.list({ actor: root })).notifications[0]!;
+    eq([third.status, third.attempts, third.attemptedAt, third.attemptedTo, third.attemptedBody], ["failed", 3, null, null, null]);
+    await q(`UPDATE "user" SET phone = '+94771234567' WHERE id = $1`, [nimal]);
+  });
+
+  test("a saved template accepts the snake_case spelling", async () => {
+    await admin.saveTemplate({ actor: root, event: "installment_due", channel: "sms", body: "Pay {{amount_due}} for {{ student_name }}" });
+    await fails("invalid_input", () => admin.saveTemplate({ actor: root, event: "installment_due", channel: "sms", body: "{{student_nam}}" }));
+  });
+
+  test("a claim that is gone before the send sends nothing", async () => {
+    await q(`DELETE FROM notification`);
+    const target = await row({ status: "queued" });
+    let sent = 0;
+    // The trigger refuses the write made just before the provider call, as when the row is no longer this dispatcher's.
+    const service = createNotificationService(db, { now: () => at, providers: { sms: async () => void sent++ } });
+    await q(`CREATE FUNCTION lose_claim() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status = 'sending' AND NEW.attempted_at IS NOT NULL THEN RETURN NULL; END IF; RETURN NEW; END $$`);
+    await q(`CREATE TRIGGER lose_claim BEFORE UPDATE ON notification FOR EACH ROW EXECUTE FUNCTION lose_claim()`);
+    await service.dispatchQueued();
+    await q(`DROP TRIGGER lose_claim ON notification`);
+    await q(`DROP FUNCTION lose_claim()`);
+    eq([sent, (await statusOf(target)).status], [0, "failed"]);
+  });
+
+  test("email keeps its address, subject and wording; push keeps the wording and no address", async () => {
+    await q(`DELETE FROM notification`);
+    await setModules({ sms: true, email: true, web_push: true });
+    for (const channel of ["email", "push"]) await q(`INSERT INTO notification_channel (organization_id, channel, is_enabled) VALUES ((SELECT id FROM organization), $1, true) ON CONFLICT (organization_id, channel) DO UPDATE SET is_enabled = true`, [channel]);
+    await q(`INSERT INTO push_subscription (user_id, endpoint, p256dh_key, auth_key) VALUES ($1, 'https://push.example/1', 'k', 'a')`, [nimal]);
+    const mail = await row({ status: "queued", channel: "email" });
+    const push = await row({ status: "queued", channel: "push" });
+    const service = createNotificationService(db, { now: () => at, providers: { email: async () => {}, push: async () => {} } });
+    await service.dispatchQueued();
+    const rows = (await admin.list({ actor: root })).notifications;
+    const of = (x: string) => rows.find((r) => r.id === x)!;
+    const address = (await q(`SELECT email FROM "user" WHERE id = $1`, [nimal]))[0]!.email;
+    const body = "Payment of 500.00 for Sahan is due on 2026-11-20.";
+    eq([of(mail).attemptedTo, of(mail).attemptedSubject, of(mail).attemptedBody], [address, "Payment due soon", body]);
+    eq([of(push).attemptedTo, of(push).attemptedSubject, of(push).attemptedBody, of(push).attemptedAt instanceof Date], [null, "Payment due soon", body, true]);
   });
 });

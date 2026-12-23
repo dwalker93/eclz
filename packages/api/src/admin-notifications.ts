@@ -30,7 +30,7 @@ export function addNotificationRoutes(app: Hono<Env>, { notificationAdmin }: { n
     return c.json({ ok: true });
   });
   app.post("/notifications/:id/resolve", async (c) => {
-    const b = await jsonBody(c, z.object({ outcome: z.enum(["sent", "not_delivered"]) }).strict());
+    const b = await jsonBody(c, z.object({ outcome: z.enum(["sent", "not_delivered"]), attempt: z.number().int().min(0) }).strict());
     await notificationAdmin.resolve({ actor: c.get("principal").userId, id: uuid.parse(c.req.param("id")), ...b });
     return c.json({ ok: true });
   });
