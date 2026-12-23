@@ -12,6 +12,7 @@ import { ResultSourceBadge, ResultStateBadge } from "@/components/results/result
 import { canOverride, currentRow, marksText } from "@/hooks/results/results-view"
 import type { ResultDetail, RosterExam, RosterRow } from "@/hooks/results/types"
 import { useResultDetail } from "@/hooks/results/use-results"
+import { readSinceOpened } from "@/hooks/detail-read"
 import { useOrganization } from "@/hooks/organization/use-organization"
 import { formatInstant } from "@/hooks/payments/payment-view"
 import { ApiError } from "@/lib/api-client"
@@ -38,8 +39,10 @@ export function ResultDetailSheet({
   const headerRef = useRef<HTMLDivElement>(null)
   const timeZone = useOrganization().data?.timezone ?? null
   const detail = useResultDetail(open && exam && row ? exam.id : null, open && row ? row.studentId : null)
-  const d = detail.data && row && detail.data.student.id === row.studentId ? detail.data : undefined
-  // The header, the gates and the marks form follow the result as read now, not the register row the sheet was opened from.
+  const read = readSinceOpened(detail)
+  const d = read && row && read.student.id === row.studentId ? read : undefined
+  // The header, the gates and the marks form follow the result as read for this opening, not the register row the sheet was opened from. Until that
+  // read succeeds the row stands and nothing can be edited: a copy kept from earlier may be older than the row.
   const now = row ? currentRow(row, d) : null
 
   return (

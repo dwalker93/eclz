@@ -478,7 +478,7 @@ export function createAccessControlService(db: Db) {
         const [r] = await tx.select().from(role).where(eq(role.name, input.roleName)).for("share");
         if (!r) throw new ServiceError("not_found", "Role not found.");
         // A caller that reviewed a particular role says which; a role deleted and recreated under the same name is a different role.
-        if (input.roleId && r.id !== input.roleId) throw new ServiceError("role_changed", "This role was replaced since you loaded it. Reload and try again.");
+        if (input.roleId && r.id !== canonicalUuid(input.roleId)) throw new ServiceError("role_changed", "This role was replaced since you loaded it. Reload and try again.");
         const branchId = input.branchId ?? null;
         if (r.name === "root_admin" && branchId) throw new ServiceError("invalid_input", "root_admin applies to all branches.");
         if (r.name === LECTURER_ROLE) {
@@ -502,7 +502,7 @@ export function createAccessControlService(db: Db) {
       return db.transaction(async (tx) => {
         const [r] = await tx.select().from(role).where(eq(role.name, input.roleName));
         if (!r) throw new ServiceError("not_found", "Role not found.");
-        if (input.roleId && r.id !== input.roleId) throw new ServiceError("role_changed", "This role was replaced since you loaded it. Reload and try again.");
+        if (input.roleId && r.id !== canonicalUuid(input.roleId)) throw new ServiceError("role_changed", "This role was replaced since you loaded it. Reload and try again.");
         const branchId = input.branchId ?? null;
         if (r.name === "root_admin") {
           await tx.select({ id: staffRoleAssignment.id }).from(staffRoleAssignment).where(eq(staffRoleAssignment.roleId, r.id)).orderBy(asc(staffRoleAssignment.id)).for("update");

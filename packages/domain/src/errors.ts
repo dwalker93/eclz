@@ -33,6 +33,7 @@ export type ServiceErrorCode =
   | "promotion_unresolved"
   | "promotion_date_invalid"
   | "promotion_stale"
+  | "promotion_changed"
   | "payout_not_draft"
   | "payout_not_approved"
   | "payout_period_invalid"

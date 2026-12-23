@@ -22,6 +22,8 @@ export function usePaymentDetail(id: string | null) {
     queryKey: paymentKeys.detail(id ?? ""),
     queryFn: ({ signal }) => api<PaymentDetail>(`/admin/payments/${id}`, { signal }),
     enabled: id !== null,
+    // Read again every time the sheet opens: a kept copy may be older than the row it was opened from.
+    staleTime: 0,
   })
 }
 

@@ -1,26 +1,14 @@
 import { Badge } from "@workspace/ui/components/badge"
 import { cn } from "@workspace/ui/lib/utils"
-import {
-  BanIcon,
-  CalendarClockIcon,
-  FilePenIcon,
-  MegaphoneIcon,
-} from "lucide-react"
+import { BanIcon, CalendarClockIcon, MegaphoneIcon } from "lucide-react"
 
-import {
-  noticeStateLabels,
-  type NoticeState,
-} from "@/lib/notices-data"
+import { stateLabels } from "@/hooks/notices/notice-view"
+import type { NoticeState } from "@/hooks/notices/types"
 
 const stateConfig: Record<
   NoticeState,
-  { icon: typeof FilePenIcon; className: string }
+  { icon: typeof BanIcon; className: string }
 > = {
-  draft: {
-    icon: FilePenIcon,
-    className:
-      "border-amber-600/20 bg-amber-500/10 text-amber-700 dark:border-amber-400/20 dark:text-amber-400",
-  },
   scheduled: {
     icon: CalendarClockIcon,
     className:
@@ -53,7 +41,7 @@ export function NoticeStatusBadge({
       className={cn("gap-1.5 rounded-full", config.className, className)}
     >
       <Icon aria-hidden="true" />
-      {noticeStateLabels[state]}
+      {stateLabels[state]}
     </Badge>
   )
 }

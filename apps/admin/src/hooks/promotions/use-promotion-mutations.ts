@@ -45,11 +45,12 @@ export function useDiscardPromotionRun() {
  * `POST /admin/promotion/runs/:id/confirm`. A blocked run answers 409 with the flagged items in the body, which `api()` would reduce to a message, so this
  * call reads the response itself: a blocked run is a normal result here (the screen lists the items); any other failure is an `ApiError`.
  */
-export async function confirmRun(runId: string, fetcher: typeof fetch = fetch): Promise<ConfirmResult> {
+export async function confirmRun({ runId, expectedRevision }: { runId: string; expectedRevision: number }, fetcher: typeof fetch = fetch): Promise<ConfirmResult> {
   const path = `/admin/promotion/runs/${runId}/confirm`
   let res: Response
   try {
-    res = await fetcher(`/api/v1${path}`, { method: "POST", credentials: "same-origin", headers: requestHeaders(path, { method: "POST" }) })
+    const init = { method: "POST", body: { expectedRevision } }
+    res = await fetcher(`/api/v1${path}`, { method: "POST", credentials: "same-origin", headers: requestHeaders(path, init), body: JSON.stringify(init.body) })
   } catch {
     throw new ApiError(0, "network", "Could not reach the server. Check your connection and try again.")
   }
@@ -62,5 +63,5 @@ export async function confirmRun(runId: string, fetcher: typeof fetch = fetch): 
 
 export function useConfirmPromotionRun() {
   const refresh = useRefresh(true)
-  return useMutation({ mutationFn: (runId: string) => confirmRun(runId), onSettled: refresh })
+  return useMutation({ mutationFn: (input: { runId: string; expectedRevision: number }) => confirmRun(input), onSettled: refresh })
 }

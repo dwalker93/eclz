@@ -247,7 +247,7 @@ export function PromotionDirectory() {
         onCreated={(runId, message) => {
           setNotice(message)
           // Open the new draft for review as soon as the list has it.
-          setSelected({ id: runId, status: "draft", effectiveDate: "", performedAt: new Date().toISOString(), confirmedAt: null, note: null, performedBy: "", items: 0, students: 0, counts: { move: 0, stay: 0, skip: 0, needs_review: 0 } })
+          setSelected({ id: runId, status: "draft", effectiveDate: "", performedAt: new Date().toISOString(), confirmedAt: null, note: null, performedBy: "", items: 0, students: 0, counts: { move: 0, stay: 0, skip: 0, needs_review: 0 }, revision: 0 })
         }}
       />
       <PromotionItemDialog runId={dialog?.kind === "item" ? dialog.run.id : ""} item={dialog?.kind === "item" ? dialog.item : null} open={dialog?.kind === "item"} onOpenChange={closeDialog} onDone={setNotice} />

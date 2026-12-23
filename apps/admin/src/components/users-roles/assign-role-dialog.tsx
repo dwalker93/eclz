@@ -11,8 +11,8 @@ import { Field, SelectField, ServerError } from "@/components/fee-structures/fee
 import { useBranches } from "@/hooks/branches/use-branches"
 import type { RoleRow, UserAssignment } from "@/hooks/users-roles/types"
 import { useAssignRole } from "@/hooks/users-roles/use-users-roles-mutations"
-import { validateAssign } from "@/hooks/users-roles/users-roles-form"
-import type { AssignErrors } from "@/hooks/users-roles/users-roles-form"
+import { pickedRole, validateAssign } from "@/hooks/users-roles/users-roles-form"
+import type { AssignErrors, PickedRole } from "@/hooks/users-roles/users-roles-form"
 import { ALL_BRANCHES, assignableRoles } from "@/hooks/users-roles/users-roles-view"
 import { ApiError } from "@/lib/api-client"
 
@@ -90,11 +90,14 @@ function AssignForm({
 }) {
   const assign = useAssignRole()
   const branches = useBranches()
-  const [roleName, setRoleName] = useState("")
+  const [picked, setPicked] = useState<PickedRole | null>(null)
   const [branch, setBranch] = useState(ALL_BRANCHES)
   const [errors, setErrors] = useState<AssignErrors>({})
   const [serverError, setServerError] = useState<string | null>(null)
   const saving = assign.isPending
+  const { current, replaced } = pickedRole(picked, roles)
+  const roleName = current?.name ?? ""
+  const roleError = replaced ? "That role was changed or removed since you chose it. Choose it again." : errors.roleName
   const root = roleName === "root_admin"
   const branchOptions = [{ value: ALL_BRANCHES, label: "All branches" }, ...(branches.data ?? []).map((b) => ({ value: b.id, label: b.name }))]
 
@@ -102,14 +105,14 @@ function AssignForm({
     event.preventDefault()
     if (saving) return
     const checked = validateAssign({ roleName, branch: root ? ALL_BRANCHES : branch }, user.id, assignments.map((a) => ({ role: a.role, branchId: a.branchId })))
-    if (checked.errors) {
-      setErrors(checked.errors)
+    if (checked.errors || !current) {
+      setErrors(checked.errors ?? {})
       return
     }
     setErrors({})
     setServerError(null)
     onSaving(true)
-    assign.mutate({ ...checked.body, roleId: roles.find((r) => r.name === roleName)?.id }, {
+    assign.mutate({ ...checked.body, roleId: current.id }, {
       onSuccess: (r) => onDone(r.created ? `${roleName} was given to ${user.name || "the user"}.` : `${user.name || "The user"} already had ${roleName} there.`),
       onError: (e) => setServerError(e instanceof ApiError ? e.message : "Could not give the role."),
       onSettled: () => onSaving(false),
@@ -118,16 +121,17 @@ function AssignForm({
 
   return (
     <form onSubmit={submit} noValidate className="flex flex-col gap-4">
-      <Field id="assign-role" label="Role" required error={errors.roleName}>
+      <Field id="assign-role" label="Role" required error={roleError}>
         <SelectField
           id="assign-role"
           value={roleName}
           placeholder="Choose a role"
-          invalid={Boolean(errors.roleName)}
+          invalid={Boolean(roleError)}
           disabled={saving}
           options={roles.map((r) => ({ value: r.name, label: r.name }))}
           onChange={(v) => {
-            setRoleName(v)
+            const chosen = roles.find((r) => r.name === v)
+            setPicked(chosen ? { id: chosen.id, name: chosen.name } : null)
             setErrors({})
           }}
         />

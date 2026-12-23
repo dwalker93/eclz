@@ -15,32 +15,31 @@ export E2E_BASE_URL="http://localhost:$PORT"
 export AUTH_SECRET="e2e-auth-secret-0123456789abcdef0123456789"
 export RECEIPT_SECRET="e2e-receipt-secret-0123456789abcdef012345"
 export APP_ORIGIN="$E2E_BASE_URL" NEXT_TELEMETRY_DISABLED=1 TZ=Asia/Colombo
+# Placeholder SMS settings so the Notifications screen offers the SMS switch; the dispatch job is never called in this run, so nothing is sent.
+export TEXT_LK_API_TOKEN="e2e-token" TEXT_LK_SENDER_ID="E2E"
 export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-/opt/pw-browsers}"
 PIDFILE="$ROOT/e2e/.auth/app.pid"
 
-# Stop the app an earlier run of this script started (by its recorded pid), then insist that nothing else is listening on the port.
+. "$ROOT/e2e/lib/app.sh"
+
+# Stop the app an earlier run of this script started (only if the recorded pid is still that process), then insist that nothing else is listening on the port.
 mkdir -p "$ROOT/e2e/.auth"
-if [ -f "$PIDFILE" ]; then pkill -P "$(cat "$PIDFILE")" 2>/dev/null || true; kill "$(cat "$PIDFILE")" 2>/dev/null || true; rm -f "$PIDFILE"; sleep 1; fi
+stop_recorded_app "$PIDFILE"
 if curl -s -o /dev/null --max-time 2 "$E2E_BASE_URL/"; then
   echo "Refusing: something is already listening on port $PORT, so the browser could reach an app this run did not start." >&2; exit 1
 fi
 
+# Linked before anything that imports them: the seed does, so a fresh checkout needs the links first.
+for pkg in drizzle-orm postgres; do ln -sfn "$(readlink -f "$ROOT/packages/db/node_modules/$pkg")" "$ROOT/e2e/node_modules/$pkg"; done
 if [ "${KEEP_DB:-0}" != "1" ]; then
   psql "$ADMIN_URL" -qc "DROP DATABASE IF EXISTS \"$DB_NAME\" WITH (FORCE)" -c "CREATE DATABASE \"$DB_NAME\""
   (cd "$ROOT/packages/db" && bun run scripts/migrate.ts && ORG_NAME="E2E Tuition" ORG_TYPE=institution bun run scripts/seed.ts)
   bun run "$ROOT/e2e/seed/seed.ts"
   rm -rf "$ROOT/e2e/.auth"; mkdir -p "$ROOT/e2e/.auth"   # the authenticator keys belong to the old database
 fi
-for pkg in drizzle-orm postgres; do ln -sfn "$(readlink -f "$ROOT/packages/db/node_modules/$pkg")" "$ROOT/e2e/node_modules/$pkg"; done
 [ "${SKIP_BUILD:-0}" = "1" ] || "$ROOT/e2e/build.sh"
 
-(cd "$ROOT/apps/admin" && nohup bunx next start -p "$PORT" > "$ROOT/e2e/.auth/app.log" 2>&1 & echo $! > "$PIDFILE")
-UP=0
-for _ in $(seq 1 60); do
-  kill -0 "$(cat "$PIDFILE")" 2>/dev/null || { echo "The app exited before it was ready:" >&2; tail -n 20 "$ROOT/e2e/.auth/app.log" >&2; exit 1; }
-  if curl -sf -o /dev/null "$E2E_BASE_URL/login"; then UP=1; break; fi
-  sleep 1
-done
-[ "$UP" = "1" ] || { echo "The app did not answer on $E2E_BASE_URL within 60 seconds:" >&2; tail -n 20 "$ROOT/e2e/.auth/app.log" >&2; exit 1; }
+(cd "$ROOT/apps/admin" && { nohup bunx next start -p "$PORT" > "$ROOT/e2e/.auth/app.log" 2>&1 & record_app "$!" "$PIDFILE"; })
+wait_until_ready "$E2E_BASE_URL/login" "$(head -n 1 "$PIDFILE")" 60 "$ROOT/e2e/.auth/app.log"
 rm -rf "$ROOT/e2e/report"
 cd "$ROOT/e2e" && bunx playwright test "$@"

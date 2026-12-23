@@ -132,7 +132,7 @@ export function PromotionReviewSheet({
                       <Trash2Icon data-icon="inline-start" />
                       Discard run
                     </Button>
-                    <Button size="sm" disabled={!canConfirm(run)} onClick={() => onConfirm(run)}>
+                    <Button size="sm" disabled={!settled || !canConfirm(run)} onClick={() => onConfirm(run)}>
                       <BadgeCheckIcon data-icon="inline-start" />
                       Confirm promotion
                     </Button>

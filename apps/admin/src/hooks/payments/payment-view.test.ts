@@ -10,6 +10,7 @@ import {
   formatInstant,
   formatMoney,
   hasActiveFilters,
+  newerPayment,
   itemText,
   methodFilterOptions,
   nextTab,
@@ -134,5 +135,32 @@ describe("wording", () => {
     expect(itemText({ description: " Books ", kind: "package_fee" })).toBe("Books")
     expect(itemText({ description: null, kind: "package_fee" })).toBe("package fee")
     expect(itemText({ description: "  ", kind: "content_purchase" })).toBe("content purchase")
+  })
+})
+
+describe("newerPayment", () => {
+  const at = (status: string, id = "p1") => ({ id, status }) as never
+  const pick = (row: unknown, detail: unknown) => newerPayment(row as never, detail as never)
+
+  test("a kept detail that is behind the row gives way to the row", () => {
+    const row = at("verified")
+    expect(pick(row, at("pending_verification"))).toBe(row)
+    const voided = at("voided")
+    expect(pick(voided, at("verified"))).toBe(voided)
+  })
+
+  test("a detail further along than the row wins, so a failed refresh does not bring back the old standing", () => {
+    const detail = at("voided")
+    expect(pick(at("verified"), detail)).toBe(detail)
+    const rejected = at("rejected")
+    expect(pick(at("pending_verification"), rejected)).toBe(rejected)
+  })
+
+  test("on a tie the detail is used; with none, or one of another payment, the row", () => {
+    const detail = at("verified")
+    expect(pick(at("verified"), detail)).toBe(detail)
+    const row = at("pending_verification")
+    expect(pick(row, undefined)).toBe(row)
+    expect(pick(row, at("voided", "p2"))).toBe(row)
   })
 })

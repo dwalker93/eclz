@@ -5,7 +5,6 @@ import type { ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
-import { Separator } from "@workspace/ui/components/separator"
 import {
   Sheet,
   SheetContent,
@@ -19,39 +18,30 @@ import {
   MegaphoneIcon,
   PencilIcon,
   TargetIcon,
-  UserRoundIcon,
-  UsersRoundIcon,
+  Trash2Icon,
 } from "lucide-react"
 
 import { NoticeStatusBadge } from "@/components/notices/notice-status-badge"
-import {
-  countNoticeTargetRecipients,
-  describeRecipientCount,
-  estimateNoticeRecipients,
-  formatNoticeTimestamp,
-  getNoticeAudienceLabels,
-  getNoticeAuthor,
-  getNoticeBranchLabel,
-  getNoticeState,
-  getNoticeTargetValueLabel,
-  noticeStateLabels,
-  noticeTargetTypeLabels,
-  type NoticeRecord,
-} from "@/lib/notices-data"
-import { formatDisplayDate } from "@/lib/students-data"
+import { audienceHints, audienceTypeLabels, branchLabel } from "@/hooks/notices/notice-view"
+import type { NoticeRow } from "@/hooks/notices/types"
+import { formatInstant } from "@/hooks/payments/payment-view"
 
 type NoticeDetailSheetProps = {
-  notice: NoticeRecord | null
+  notice: NoticeRow | null
+  timeZone: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
-  onEdit: (notice: NoticeRecord) => void
+  onEdit: (notice: NoticeRow) => void
+  onDelete: (notice: NoticeRow) => void
 }
 
 export function NoticeDetailSheet({
   notice,
+  timeZone,
   open,
   onOpenChange,
   onEdit,
+  onDelete,
 }: NoticeDetailSheetProps) {
   const headerRef = useRef<HTMLDivElement>(null)
 
@@ -71,191 +61,80 @@ export function NoticeDetailSheet({
             >
               <SheetTitle className="flex flex-wrap items-center gap-2 text-lg">
                 {notice.title}
-                <NoticeStatusBadge state={getNoticeState(notice)} />
+                <NoticeStatusBadge state={notice.state} />
               </SheetTitle>
               <SheetDescription>
-                {getNoticeAuthor(notice).fullName} ·{" "}
-                {getNoticeBranchLabel(notice)} · created{" "}
-                {formatDisplayDate(notice.createdAt.slice(0, 10))}
+                {notice.authorName} · {branchLabel(notice)}
               </SheetDescription>
-              <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                {getNoticeAudienceLabels(notice).map((label, index) => (
-                  <Badge
-                    key={`${label}-${index}`}
-                    variant="outline"
-                    className="rounded-full"
-                  >
-                    {label}
-                  </Badge>
-                ))}
-              </div>
             </SheetHeader>
 
             <div className="flex flex-col gap-6 p-6">
-              <StateBanner notice={notice} />
+              <StateBanner notice={notice} timeZone={timeZone} />
 
               <section className="flex flex-col gap-3">
-                <SectionHeading
-                  icon={<MegaphoneIcon />}
-                  title="Recipient preview"
-                  aside={
-                    <span className="text-xs text-muted-foreground">
-                      Body shown to the audience
-                    </span>
-                  }
-                />
-                <article className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-5">
-                  <div className="flex items-start gap-3">
-                    <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                      <MegaphoneIcon
-                        className="size-4"
-                        aria-hidden="true"
-                      />
-                    </div>
-                    <div className="flex min-w-0 flex-col">
-                      <h2 className="text-base font-semibold">{notice.title}</h2>
-                      <span className="text-xs text-muted-foreground">
-                        {getNoticeAuthor(notice).fullName} ·{" "}
-                        {getNoticeBranchLabel(notice)}
-                      </span>
-                    </div>
-                  </div>
-                  <Separator />
-                  <div className="text-sm whitespace-pre-line text-foreground">
-                    {notice.body}
-                  </div>
+                <SectionHeading icon={<MegaphoneIcon />} title="Notice" />
+                <article className="rounded-lg border bg-muted/20 p-5 text-sm whitespace-pre-line">
+                  {notice.body}
                 </article>
               </section>
 
               <section className="flex flex-col gap-3">
-                <SectionHeading
-                  icon={<CalendarClockIcon />}
-                  title="Publishing window"
-                />
-                <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-3">
-                  <ProfileField
-                    label="Publish"
-                    value={
-                      notice.publishedAt
-                        ? formatNoticeTimestamp(notice.publishedAt)
-                        : "Not published (draft)"
-                    }
-                  />
-                  <ProfileField
-                    label="Expires"
-                    value={
-                      notice.expiresAt
-                        ? formatNoticeTimestamp(notice.expiresAt)
-                        : "No expiry"
-                    }
-                  />
-                  <ProfileField
-                    label="Branch"
-                    value={getNoticeBranchLabel(notice)}
-                  />
-                  <ProfileField
-                    label="Author"
-                    value={`${getNoticeAuthor(notice).fullName} · ${getNoticeAuthor(notice).role}`}
-                  />
-                  <ProfileField
-                    label="Created"
-                    value={formatNoticeTimestamp(notice.createdAt)}
-                  />
-                  <ProfileField
-                    label="Display state"
-                    value={noticeStateLabels[getNoticeState(notice)]}
-                  />
+                <SectionHeading icon={<CalendarClockIcon />} title="Publishing window" />
+                <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
+                  <ProfileField label="Publish" value={formatInstant(notice.publishedAt, timeZone)} />
+                  <ProfileField label="Expires" value={notice.expiresAt ? formatInstant(notice.expiresAt, timeZone) : "No expiry"} />
+                  <ProfileField label="Branch" value={branchLabel(notice)} />
+                  <ProfileField label="Author" value={notice.authorName} />
                 </dl>
-                <p className="text-xs text-muted-foreground">
-                  Draft, scheduled, published and expired are derived for
-                  display from the publish and expiry timestamps.
-                </p>
               </section>
 
               <section className="flex flex-col gap-3">
-                <SectionHeading
-                  icon={<TargetIcon />}
-                  title="Recipient targeting"
-                  aside={
-                    <span className="text-xs text-muted-foreground">
-                      {describeRecipientCount(
-                        estimateNoticeRecipients(notice)
-                      )}
-                    </span>
-                  }
-                />
-                {notice.targets.length > 0 ? (
-                  <div className="flex flex-col divide-y rounded-lg border">
-                    {notice.targets.map((target) => (
-                      <div
-                        key={target.id}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <Badge
-                            variant="outline"
-                            className="shrink-0 rounded-full text-muted-foreground"
-                          >
-                            {noticeTargetTypeLabels[target.targetType]}
-                          </Badge>
-                          <span className="truncate text-sm">
-                            {getNoticeTargetValueLabel(target)}
-                          </span>
-                        </div>
-                        <span className="text-xs text-muted-foreground">
-                          {describeRecipientCount(
-                            countNoticeTargetRecipients(target)
-                          )}
-                        </span>
+                <SectionHeading icon={<TargetIcon />} title="Who sees it" />
+                <div className="flex flex-col divide-y rounded-lg border">
+                  {notice.targets.map((target) => (
+                    <div key={`${target.type}:${target.id}`} className="flex flex-col gap-0.5 px-3 py-2.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Badge variant="outline" className="shrink-0 rounded-full text-muted-foreground">
+                          {audienceTypeLabels[target.type]}
+                        </Badge>
+                        <span className="truncate text-sm">{target.label}</span>
                       </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center">
-                    <UsersRoundIcon
-                      className="size-4 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <span className="text-sm font-medium">
-                      No audience targets
-                    </span>
-                    <p className="max-w-sm text-sm text-muted-foreground">
-                      Add at least one target before this notice can be
-                      published.
-                    </p>
-                  </div>
-                )}
+                      <span className="text-xs text-muted-foreground">{audienceHints[target.type]}</span>
+                    </div>
+                  ))}
+                </div>
                 <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-                  <InfoIcon
-                    className="mt-0.5 size-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    Recipient counts are estimated from local sample data and
-                    are not de-duplicated across targets. This demo does not
-                    publish or send the notice.
-                  </span>
+                  <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Publishing sends no SMS, email or in-app alert. People see the notice when they open their notices.</span>
                 </div>
               </section>
             </div>
 
             <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 border-t bg-popover p-4">
-              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <UserRoundIcon className="size-3.5" aria-hidden="true" />
-                Sample notice · no send action
-              </span>
+              <Button
+                variant="outline"
+                className="text-destructive"
+                onClick={() => {
+                  onOpenChange(false)
+                  onDelete(notice)
+                }}
+              >
+                <Trash2Icon data-icon="inline-start" />
+                Delete
+              </Button>
               <div className="flex items-center gap-2">
                 <Button variant="outline" onClick={() => onOpenChange(false)}>
                   Close
                 </Button>
                 <Button
+                  disabled={!timeZone}
                   onClick={() => {
                     onOpenChange(false)
                     onEdit(notice)
                   }}
                 >
                   <PencilIcon data-icon="inline-start" />
-                  Edit notice (preview)
+                  Edit notice
                 </Button>
               </div>
             </div>
@@ -266,70 +145,17 @@ export function NoticeDetailSheet({
   )
 }
 
-function StateBanner({ notice }: { notice: NoticeRecord }) {
-  const state = getNoticeState(notice)
-
-  if (state === "draft") {
-    return (
-      <div className="flex items-start gap-2 rounded-lg border border-amber-600/20 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
-        <InfoIcon
-          className="mt-0.5 size-4 shrink-0"
-          aria-hidden="true"
-        />
-        <span>
-          Draft — only visible in this admin preview. Setting a publish time
-          schedules it; it is never sent from this demo.
-        </span>
-      </div>
-    )
-  }
-
-  if (state === "scheduled") {
-    return (
-      <div className="flex items-start gap-2 rounded-lg border border-sky-600/20 bg-sky-500/10 px-3 py-2.5 text-sm text-sky-800 dark:text-sky-300">
-        <CalendarClockIcon
-          className="mt-0.5 size-4 shrink-0"
-          aria-hidden="true"
-        />
-        <span>
-          Scheduled for{" "}
-          {notice.publishedAt
-            ? formatNoticeTimestamp(notice.publishedAt)
-            : "a future date"}
-          . It is not visible to recipients yet.
-        </span>
-      </div>
-    )
-  }
-
-  if (state === "expired") {
-    return (
-      <div className="flex items-start gap-2 rounded-lg border bg-muted/40 px-3 py-2.5 text-sm text-muted-foreground">
-        <InfoIcon
-          className="mt-0.5 size-4 shrink-0"
-          aria-hidden="true"
-        />
-        <span>
-          Expired
-          {notice.expiresAt
-            ? ` on ${formatNoticeTimestamp(notice.expiresAt)}`
-            : ""}
-          . Recipients no longer see this notice.
-        </span>
-      </div>
-    )
-  }
-
+function StateBanner({ notice, timeZone }: { notice: NoticeRow; timeZone: string | null }) {
+  const [tone, text] =
+    notice.state === "scheduled"
+      ? ["border-sky-600/20 bg-sky-500/10 text-sky-800 dark:text-sky-300", `Scheduled for ${formatInstant(notice.publishedAt, timeZone)}. Nobody sees it yet.`]
+      : notice.state === "expired"
+        ? ["bg-muted/40 text-muted-foreground", `Expired on ${formatInstant(notice.expiresAt, timeZone)}. Nobody sees it any more.`]
+        : ["border-emerald-600/20 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300", `Published on ${formatInstant(notice.publishedAt, timeZone)}.`]
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-emerald-600/20 bg-emerald-500/10 px-3 py-2.5 text-sm text-emerald-800 dark:text-emerald-300">
-      <MegaphoneIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <span>
-        Published
-        {notice.publishedAt
-          ? ` on ${formatNoticeTimestamp(notice.publishedAt)}`
-          : ""}
-        . Visible to the audience below until its expiry date.
-      </span>
+    <div className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-sm ${tone}`}>
+      <InfoIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <span>{text}</span>
     </div>
   )
 }

@@ -26,6 +26,8 @@ import {
   createScheduleSlotService,
   createGuardianService,
   createNoticeService,
+  createNoticeAdminService,
+  createNotificationAdminService,
   createInvoiceAdminService,
   createExamAdminService,
   createGuardianAdminService,
@@ -61,6 +63,8 @@ const authCtx = await betterAuth.$context
 const acl = createAccessControlService(db)
 const content = createContentService(db, { now })
 const notices = createNoticeService(db, { now })
+const noticeReads = createNoticeAdminService(db, { now })
+const notificationAdmin = createNotificationAdminService(db, { now, smsConfigured: true })
 const reports = createReportService(db, { now })
 const guardians = createGuardianService(db, { now })
 const commissionRules = createCommissionRuleService(db, { now })
@@ -98,6 +102,8 @@ const app = createApi({
   payments,
   content,
   notices,
+  noticeReads,
+  notificationAdmin,
   reports,
   guardians,
   commissionRules,
@@ -271,6 +277,8 @@ describe("guards and errors", () => {
         payments,
         content,
         notices,
+        noticeReads,
+        notificationAdmin,
         reports,
         guardians,
         commissionRules,
@@ -2642,6 +2650,20 @@ describe("fee exceptions, promotion and payouts", () => {
       ).status,
       400
     )
+    // Confirm names the revision that was reviewed: without one it is refused, and one that is not the draft's is a conflict that applies nothing.
+    const unnamed = await post(`/admin/promotion/runs/${runId}/confirm`, {}, promoAll)
+    eq(unnamed.status, 400)
+    const old = await post(`/admin/promotion/runs/${runId}/confirm`, { expectedRevision: 0 }, promoAll)
+    eq([old.status, old.json.error.code], [409, "promotion_changed"])
+    // The revision sent is the one judged: naming the draft's current one gets past the check, to the next rule.
+    const item = (await call("GET", `/admin/promotion/runs/${runId}/review`, { cookie: promoAll })).json.items[0]
+    eq((await call("PUT", `/admin/promotion/runs/${runId}/items/${item.id}`, { body: { decision: "needs_review" }, cookie: promoAll })).status, 200)
+    const at = Number((await q(`SELECT revision FROM promotion_run WHERE id = $1`, [runId]))[0]!.revision)
+    const current = await post(`/admin/promotion/runs/${runId}/confirm`, { expectedRevision: at }, promoAll)
+    eq(current.json.error.code, "promotion_unresolved")
+    const listed = await call("GET", `/admin/promotion/runs`, { cookie: promoAll })
+    eq(listed.json.runs.find((r: { id: string }) => r.id === runId).revision, at)
+    eq((await call("GET", `/admin/promotion/runs/${runId}/review`, { cookie: promoAll })).json.run.revision, at)
     eq(
       (await post(`/admin/promotion/runs/${runId}/discard`, {}, promoAll))
         .status,
@@ -2649,7 +2671,7 @@ describe("fee exceptions, promotion and payouts", () => {
     )
     const again = await post(
       `/admin/promotion/runs/${runId}/confirm`,
-      {},
+      { expectedRevision: 0 },
       promoAll
     )
     eq([again.status, again.json.error.code], [422, "promotion_not_draft"])
@@ -2972,6 +2994,34 @@ describe("fee exceptions, promotion and payouts", () => {
     const t = await get(`/admin/promotion/runs/${runId}/items/${first.id}/targets`, all)
     eq([t.status, t.cache, Array.isArray(t.json.targets)], [200, "no-store", true])
     await post(`/admin/promotion/runs/${runId}/discard`, {}, all)
+  })
+
+  test("audit log over HTTP: all-branches audit.read only, read-only, strict queries, no-store, data only in the detail and masked", async () => {
+    const all = await withRole("audit_all", ["audit.read"], null)
+    const branchOnly = await withRole("audit_b1", ["audit.read"], b1)
+    const none = await withRole("audit_none", ["roles.manage"], null)
+    const marker = await id(
+      `INSERT INTO audit_log (action, entity_type, reason, after_data) VALUES ('audit.http_probe', 'user', 'probe', '{"password":"s3cret","status":"ok"}'::jsonb)`
+    )
+    const paths = ["/admin/audit-log", "/admin/audit-log/facets", `/admin/audit-log/${marker}`]
+    for (const path of paths) {
+      eq((await get(path, branchOnly)).status, 403, `${path} for a branch grant`)
+      eq((await get(path, none)).status, 403, `${path} without the permission`)
+      eq((await get(path)).status, 401, `${path} signed out`)
+      const ok = await get(path, all)
+      eq([ok.status, ok.cache], [200, "no-store"], path)
+    }
+    const list = await get("/admin/audit-log?action=audit.http_probe&actor=system&entityType=user&q=prob&limit=1&offset=0", all)
+    eq([list.json.total, list.json.entries[0].id, "after" in list.json.entries[0]], [1, marker, false])
+    eq((await get("/admin/audit-log?action=audit.http_probe&q=nothing-like-it", all)).json.total, 0, "the search reaches the service")
+    const one = await get(`/admin/audit-log/${marker}`, all)
+    eq([one.json.entry.after.status, one.json.entry.after.password], ["ok", "••••"])
+    eq((await get("/admin/audit-log/facets", all)).json.actions.includes("audit.http_probe"), true)
+    for (const bad of ["from=2027-02-30", "to=x", "actor=nobody", "limit=101", "offset=-1", "extra=1", "action="])
+      eq((await get(`/admin/audit-log?${bad}`, all)).status, 400, bad)
+    eq((await get("/admin/audit-log/not-an-id", all)).status, 400)
+    eq((await get("/admin/audit-log/00000000-0000-4000-8000-000000000000", all)).status, 404)
+    eq((await post("/admin/audit-log", {}, all)).status, 404, "there is no way to write it")
   })
 
   test("guardian reads over HTTP: they need guardians.manage, show only the viewer's branches, strict queries, no-store, NIC and email only in the detail", async () => {
@@ -7044,6 +7094,8 @@ const deps = {
   payments,
   content,
   notices,
+  noticeReads,
+  notificationAdmin,
   reports,
   guardians,
   commissionRules,
@@ -8101,6 +8153,83 @@ describe("exam routes: shared exams and timestamps", () => {
       rootCookie
     )
     eq([missing.status, missing.json.error.code], [422, "exam_invalid"])
+  })
+})
+
+describe("notices screen reads", () => {
+  test("board, choices and student search need notices.manage, stay in the caller's branches and are not cached", async () => {
+    const b1 = String((await q(`SELECT id FROM branch ORDER BY created_at LIMIT 1`))[0]!.id)
+    const b2 = await id(`INSERT INTO branch (organization_id, name) VALUES ((SELECT id FROM organization), 'Board far')`)
+    await q(`INSERT INTO role (name, description) VALUES ('board_writer', 'custom')`)
+    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'board_writer' AND p.code = 'notices.manage'`)
+    const writer = await newUser()
+    await acl.assignRole({ userId: writer, roleName: "board_writer", branchId: b1, actor: root })
+    const w = await staffCookie(writer)
+    const made = await post("/admin/notices", { branchId: b1, title: "Board probe", body: "x" }, w)
+    eq(made.status, 201)
+
+    const board = await call("GET", "/admin/notices/board?search=Board%20probe&state=published&audience=all&branch=" + b1 + "&limit=1&offset=0", { cookie: w })
+    eq([board.status, board.json.total, board.json.notices[0].id, board.json.notices[0].targets[0].label], [200, 1, made.json.notice.id, "Everyone"])
+    eq((await call("GET", "/admin/notices/board?search=no-such-words", { cookie: w })).json.total, 0)
+    eq((await call("GET", "/admin/notices/board?branch=" + b2, { cookie: w })).json.total, 0)
+    eq((await call("GET", "/admin/notices/board?state=draft", { cookie: w })).status, 400)
+    eq((await call("GET", "/admin/notices/board?audeince=all", { cookie: w })).status, 400)
+    const choices = await call("GET", "/admin/notices/choices", { cookie: w })
+    eq([choices.status, choices.json.branches.map((b: { id: string }) => b.id)], [200, [b1]])
+    eq((await call("GET", `/admin/notices/students?branchId=${b1}&search=zz`, { cookie: w })).status, 200)
+    eq((await call("GET", `/admin/notices/students?branchId=${b2}&search=zz`, { cookie: w })).status, 403)
+    for (const path of ["/admin/notices/board", "/admin/notices/choices", `/admin/notices/students?branchId=${b1}&search=zz`]) {
+      eq((await call("GET", path, { cookie: w })).cache, "no-store", path)
+    }
+    const nobody = await staffCookie(await newUser())
+    for (const path of ["/admin/notices/board", "/admin/notices/choices", `/admin/notices/students?branchId=${b1}&search=zz`]) {
+      eq((await call("GET", path, { cookie: nobody })).status, 403, path)
+      eq((await call("GET", path, {})).status, 401, path)
+    }
+    await call("DELETE", `/admin/notices/${made.json.notice.id}`, { cookie: w })
+  })
+})
+
+describe("notifications screen", () => {
+  test("every route needs notifications.manage; reads are not cached and writes are strict and audited", async () => {
+    await q(`UPDATE organization SET enabled_modules = coalesce(enabled_modules, '{}'::jsonb) || '{"sms": true}'`)
+    const who = await newUser()
+    const rowId = await id(
+      `INSERT INTO notification (user_id, channel, event, event_key, payload, status, error) VALUES ($1,'sms','installment_due','api-probe','{"amountDue":"1.00"}','failed','refused')`,
+      [who]
+    )
+    const rootCookie = await staffCookie(root)
+    const nobody = await staffCookie(await newUser())
+    const reads = ["/admin/notifications", "/admin/notification-channels", "/admin/notification-templates"]
+    for (const path of reads) {
+      const ok = await call("GET", path, { cookie: rootCookie })
+      eq([ok.status, ok.cache], [200, "no-store"], path)
+      eq((await call("GET", path, { cookie: nobody })).status, 403, path)
+      eq((await call("GET", path, {})).status, 401, path)
+    }
+    const log = await call("GET", "/admin/notifications?search=api-probe&status=failed&channel=sms&event=installment_due&limit=1&offset=0", { cookie: rootCookie })
+    eq([log.json.total, log.json.notifications[0].id], [1, rowId])
+    eq((await call("GET", "/admin/notifications?search=no-such-words", { cookie: rootCookie })).json.total, 0)
+    eq((await call("GET", "/admin/notifications?stat=failed", { cookie: rootCookie })).status, 400)
+
+    const writes: [string, string, unknown][] = [
+      ["PUT", "/admin/notification-channels/sms", { enabled: true }],
+      ["POST", `/admin/notifications/${rowId}/retry`, undefined],
+      ["PUT", "/admin/notification-templates/installment_due/sms", { body: "Pay {{amountDue}}" }],
+    ]
+    for (const [method, path, body] of writes) eq((await call(method, path, { cookie: nobody, body })).status, 403, path)
+    for (const [method, path, body] of writes) eq((await call(method, path, { cookie: rootCookie, body })).status, 200, path)
+    await q(`UPDATE notification SET status = 'unconfirmed', error = 'timed out' WHERE id = $1`, [rowId])
+    eq((await call("POST", `/admin/notifications/${rowId}/resolve`, { cookie: rootCookie, body: { outcome: "sent", extra: 1 } })).status, 400)
+    eq((await call("POST", `/admin/notifications/${rowId}/resolve`, { cookie: nobody, body: { outcome: "sent" } })).status, 403)
+    eq((await call("POST", `/admin/notifications/${rowId}/resolve`, { cookie: rootCookie, body: { outcome: "sent" } })).status, 200)
+    eq((await call("PUT", "/admin/notification-templates/notice/sms", { cookie: rootCookie, body: { body: "x" } })).status, 400)
+    eq((await call("PUT", "/admin/notification-channels/in_app", { cookie: rootCookie, body: { enabled: false } })).status, 400)
+    const actions = await q(`SELECT DISTINCT action FROM audit_log WHERE action LIKE 'notification%' ORDER BY action`)
+    eq(actions.map((a) => a.action), ["notification.resolve", "notification.retry", "notification_channel.update", "notification_template.update"])
+    await call("PUT", "/admin/notification-channels/sms", { cookie: rootCookie, body: { enabled: false } })
+    await q(`DELETE FROM notification WHERE id = $1`, [rowId])
+    await q(`DELETE FROM notification_template`)
   })
 })
 

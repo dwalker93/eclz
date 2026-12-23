@@ -34,6 +34,8 @@ export function createAppApi(env: Record<string, string | undefined> = process.e
     trustedOrigins: origins,
     secureCookie: production,
     trustProxy: env.TRUST_PROXY === "1",
+    // The same two settings that give the dispatch job its SMS provider (`server/jobs.ts`).
+    smsConfigured: !!(env.TEXT_LK_API_TOKEN && env.TEXT_LK_SENDER_ID),
   })
 }
 

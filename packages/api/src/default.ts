@@ -1,7 +1,7 @@
 import { createBetterAuth, createAuthService } from "@workspace/auth";
 import {
   createAccessControlService, createAttendanceService, createBranchService, createOrganizationService, createCommissionRuleService, createContentService, createEnrollmentService, createExamService, createGradeLevelService,
-  createFeeExceptionService, createGuardianService, createNoticeService, createPaymentService, createInvoiceAdminService, createExamAdminService, createGuardianAdminService, createAccessAdminService, createPayoutService, createPromotionService,
+  createFeeExceptionService, createGuardianService, createNoticeService, createNoticeAdminService, createNotificationAdminService, createPaymentService, createInvoiceAdminService, createExamAdminService, createGuardianAdminService, createAccessAdminService, createPayoutService, createPromotionService,
   createReportService, createStudentService, createSubjectService, createLecturerService, createCourseService, createTermService, createIntakeService, createFeeStructureService, createScheduleSlotService, hmacSigner, type Db,
 } from "@workspace/domain";
 import { createApi, type ApiConfig } from "./app";
@@ -24,6 +24,8 @@ export interface DefaultApiOptions {
   cookieName?: string;
   /** The scheduled jobs, mounted at `/internal/jobs` when given with their bearer secret. */
   jobs?: { services: JobServices; secret: string };
+  /** Whether the jobs have an SMS provider; the Notifications screen offers the SMS switch only then. */
+  smsConfigured?: boolean;
   now?: () => Date;
 }
 
@@ -59,6 +61,8 @@ export function createDefaultApi(o: DefaultApiOptions) {
     payments: createPaymentService(db, { signer: hmacSigner(o.receiptSecret), hooks: content.hooks, ...opts }),
     content,
     notices: createNoticeService(db, opts),
+    noticeReads: createNoticeAdminService(db, opts),
+    notificationAdmin: createNotificationAdminService(db, { ...opts, smsConfigured: o.smsConfigured === true }),
     reports: createReportService(db, opts),
     guardians: createGuardianService(db, opts),
     commissionRules: createCommissionRuleService(db, opts),

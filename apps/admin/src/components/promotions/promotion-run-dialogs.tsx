@@ -99,7 +99,7 @@ export function DiscardRunDialog({ run, ...shared }: Shared & { run: RunRow | nu
         <div className="rounded-lg border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">No student, class or invoice changes. The run stays in the list as discarded and cannot be confirmed.</div>
         <ServerError message={error} />
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => shared.onOpenChange(false)} disabled={discard.isPending}>
+          <Button type="button" variant="outline" onClick={() => { setError(null); shared.onOpenChange(false) }} disabled={discard.isPending}>
             Keep draft
           </Button>
           <Button
@@ -135,9 +135,12 @@ export function ConfirmRunDialog({ run, ...shared }: Shared & { run: RunRow | nu
   const confirm = useConfirmPromotionRun()
   const [error, setError] = useState<string | null>(null)
   const [flagged, setFlagged] = useState<FlaggedItem[] | null>(null)
+  // The draft moved on from what this dialog shows: it has to be reviewed again, so there is nothing to confirm from here.
+  const [stale, setStale] = useState(false)
   const reset = () => {
     setError(null)
     setFlagged(null)
+    setStale(false)
   }
   return (
     <Dialog
@@ -156,7 +159,12 @@ export function ConfirmRunDialog({ run, ...shared }: Shared & { run: RunRow | nu
           </DialogTitle>
           <DialogDescription>{run ? `${run.items} ${run.items === 1 ? "item" : "items"} · ${countsText(run.counts)} · effective ${formatDay(run.effectiveDate)}` : ""}</DialogDescription>
         </DialogHeader>
-        {flagged ? (
+        {stale ? (
+          <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">
+            <p className="font-medium text-destructive">Nothing was changed. This draft was changed since you opened this.</p>
+            <p className="text-muted-foreground">Close this, check the review list again, then confirm.</p>
+          </div>
+        ) : flagged ? (
           <div role="alert" className="flex flex-col gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">
             <p className="font-medium text-destructive">Nothing was changed. {flagged.length === 1 ? "1 item was" : `${flagged.length} items were`} blocked and set to needs review:</p>
             <ul className="flex list-disc flex-col gap-1 pl-5">
@@ -174,23 +182,24 @@ export function ConfirmRunDialog({ run, ...shared }: Shared & { run: RunRow | nu
         <ServerError message={error} />
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => { reset(); shared.onOpenChange(false) }} disabled={confirm.isPending}>
-            {flagged ? "Close" : "Cancel"}
+            {flagged || stale ? "Close" : "Cancel"}
           </Button>
-          {flagged ? null : (
+          {flagged || stale ? null : (
             <Button
               type="button"
               disabled={confirm.isPending}
               onClick={() => {
                 if (!run) return
                 setError(null)
-                confirm.mutate(run.id, {
+                // `run` is the draft as it was on screen when Confirm was chosen, so this approves that revision and no later one.
+                confirm.mutate({ runId: run.id, expectedRevision: run.revision }, {
                   onSuccess: (r) => {
-                    if (r.status === "blocked") return setFlagged(r.flagged)
+                    if (r.status === "blocked") return r.changed ? setStale(true) : setFlagged(r.flagged)
                     reset()
                     shared.onOpenChange(false)
                     shared.onDone(`Promotion confirmed: ${r.studentsAdvanced} ${r.studentsAdvanced === 1 ? "student" : "students"} advanced, ${r.moved} moved, ${r.stayed} stayed, ${r.skipped} skipped.`)
                   },
-                  onError: (e) => setError(errorText(e, "Could not confirm the run.")),
+                  onError: (e) => (e instanceof ApiError && e.code === "promotion_changed" ? setStale(true) : setError(errorText(e, "Could not confirm the run."))),
                 })
               }}
             >

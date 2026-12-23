@@ -4,21 +4,18 @@ import {
   BellIcon,
   BellRingIcon,
   CheckCircle2Icon,
+  CircleHelpIcon,
   Clock3Icon,
   MailIcon,
   MessageSquareIcon,
   XCircleIcon,
 } from "lucide-react"
 
-import {
-  notificationChannelLabels,
-  notificationStatusLabels,
-  type NotificationChannel,
-  type NotificationStatus,
-} from "@/lib/notifications-data"
+import { channelLabels, statusLabels } from "@/hooks/notifications/notification-view"
+import type { Channel, Status } from "@/hooks/notifications/types"
 
 const channelConfig: Record<
-  NotificationChannel,
+  Channel,
   { icon: typeof MailIcon; className: string }
 > = {
   in_app: {
@@ -40,7 +37,7 @@ const channelConfig: Record<
 }
 
 const statusConfig: Record<
-  NotificationStatus,
+  Status,
   { icon: typeof CheckCircle2Icon; className: string }
 > = {
   queued: {
@@ -53,6 +50,14 @@ const statusConfig: Record<
     className:
       "border-emerald-600/20 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/20 dark:text-emerald-400",
   },
+  sending: {
+    icon: Clock3Icon,
+    className: "border-sky-600/20 bg-sky-500/10 text-sky-700 dark:border-sky-400/20 dark:text-sky-400",
+  },
+  unconfirmed: {
+    icon: CircleHelpIcon,
+    className: "border-amber-600/30 bg-amber-500/15 text-amber-800 dark:border-amber-400/30 dark:text-amber-300",
+  },
   failed: {
     icon: XCircleIcon,
     className:
@@ -64,7 +69,7 @@ export function NotificationChannelBadge({
   channel,
   className,
 }: {
-  channel: NotificationChannel
+  channel: Channel
   className?: string
 }) {
   const config = channelConfig[channel]
@@ -76,7 +81,7 @@ export function NotificationChannelBadge({
       className={cn("gap-1.5 rounded-full", config.className, className)}
     >
       <Icon aria-hidden="true" />
-      {notificationChannelLabels[channel]}
+      {channelLabels[channel]}
     </Badge>
   )
 }
@@ -85,7 +90,7 @@ export function NotificationStatusBadge({
   status,
   className,
 }: {
-  status: NotificationStatus
+  status: Status
   className?: string
 }) {
   const config = statusConfig[status]
@@ -97,7 +102,7 @@ export function NotificationStatusBadge({
       className={cn("gap-1.5 rounded-full", config.className, className)}
     >
       <Icon aria-hidden="true" />
-      {notificationStatusLabels[status]}
+      {statusLabels[status]}
     </Badge>
   )
 }

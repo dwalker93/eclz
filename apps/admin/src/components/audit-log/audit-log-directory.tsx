@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useState } from "react"
 import type { ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
@@ -44,181 +44,117 @@ import {
   RefreshCwIcon,
   ScrollTextIcon,
   SearchIcon,
+  TriangleAlertIcon,
   UserRoundIcon,
   UsersIcon,
   XIcon,
 } from "lucide-react"
 
 import { AuditDetailSheet } from "@/components/audit-log/audit-detail-sheet"
-import { usePagination } from "@/hooks/use-pagination"
 import {
-  AUDIT_ACTION_OPTIONS,
-  AUDIT_ACTOR_OPTIONS,
-  AUDIT_ENTITY_TYPE_OPTIONS,
-  auditRecords as auditSeeds,
-  getAuditSummary,
-  getEntityTypeLabel,
-  type AuditRecord,
-} from "@/lib/audit-log-data"
-import { MOCK_TODAY, formatDateTime } from "@/lib/students-data"
-
-const PAGE_SIZE = 10
-
-const rangeOptions = [
-  { value: "all", label: "All time" },
-  { value: "today", label: "Today" },
-  { value: "7d", label: "Last 7 days" },
-  { value: "30d", label: "Last 30 days" },
-]
-
-function shiftDate(date: string, days: number) {
-  const base = new Date(`${date}T12:00:00+05:30`)
-  base.setDate(base.getDate() + days)
-  return base.toISOString().slice(0, 10)
-}
+  ALL,
+  AUDIT_PAGE_SIZE,
+  actionOptions,
+  actorOptions,
+  emptyFilters,
+  entityTypeLabel,
+  entityTypeOptions,
+  hasFilters,
+  presetRange,
+  rangeOptions,
+  shortId,
+  summaryOf,
+} from "@/hooks/audit-log/audit-view"
+import type { AuditEntry } from "@/hooks/audit-log/types"
+import {
+  useAuditEntries,
+  useAuditFacets,
+} from "@/hooks/audit-log/use-audit-log"
+import { clampPage, pageCount, shownRange } from "@/hooks/exams/exam-view"
+import { formatInstant } from "@/hooks/payments/payment-view"
+import { usePagination } from "@/hooks/use-pagination"
+import { ApiError } from "@/lib/api-client"
 
 export function AuditLogDirectory() {
-  const [search, setSearch] = useState("")
-  const [actorFilter, setActorFilter] = useState("all")
-  const [actionFilter, setActionFilter] = useState("all")
-  const [entityTypeFilter, setEntityTypeFilter] = useState("all")
-  const [rangePreset, setRangePreset] = useState("all")
-  const [fromDate, setFromDate] = useState("")
-  const [toDate, setToDate] = useState("")
-  const [page, setPage] = useState(1)
-
+  const [filters, setFilters] = useState(emptyFilters)
+  const [rangePreset, setRangePreset] = useState(ALL)
+  /** 0-based. */
+  const [page, setPage] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
-
   const [detailOpen, setDetailOpen] = useState(false)
-  const [detailRecordId, setDetailRecordId] = useState<string | null>(null)
+  const [detailRecord, setDetailRecord] = useState<AuditEntry | null>(null)
+
+  // The search asks the server once typing pauses.
+  const [search, setSearch] = useState("")
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(filters.search), 300)
+    return () => window.clearTimeout(timer)
+  }, [filters.search])
+
+  const facetsQuery = useAuditFacets()
+  const facets = facetsQuery.data
+  const timeZone = facets?.timezone ?? null
+  const query = useAuditEntries({ ...filters, search, page })
+  const settled =
+    query.data !== undefined &&
+    !query.isPlaceholderData &&
+    search === filters.search
+  const rows = settled ? query.data!.entries : null
+  const total = settled ? query.data!.total : 0
+  const listError = query.error
+    ? query.error instanceof ApiError
+      ? query.error.message
+      : "Could not load the audit log."
+    : null
+  const busy = query.isFetching && !query.isError
 
   useEffect(() => {
-    if (!isRefreshing) return
+    if (settled && page > clampPage(page, total, AUDIT_PAGE_SIZE))
+      setPage(clampPage(page, total, AUDIT_PAGE_SIZE))
+  }, [settled, page, total])
 
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Audit records refreshed from local mock data. The register is append-only and nothing was changed."
-      )
-    }, 500)
-
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
-
-  const records = useMemo(
-    () =>
-      [...auditSeeds].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)),
-    []
-  )
-
-  const query = search.trim().toLowerCase()
-
-  const filtered = useMemo(() => {
-    return records.filter((record) => {
-      if (actorFilter === "system") {
-        if (!record.actor.isSystem) return false
-      } else if (actorFilter !== "all" && record.actor.userId !== actorFilter) {
-        return false
-      }
-
-      if (actionFilter !== "all" && record.action !== actionFilter) return false
-      if (
-        entityTypeFilter !== "all" &&
-        record.entityType !== entityTypeFilter
-      ) {
-        return false
-      }
-
-      const day = record.at.slice(0, 10)
-      if (fromDate && day < fromDate) return false
-      if (toDate && day > toDate) return false
-
-      if (query.length === 0) return true
-
-      return [
-        record.actor.name,
-        record.action,
-        record.entityType,
-        record.entityId,
-        record.entityLabel,
-        record.reason ?? "",
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(query)
-    })
-  }, [
-    records,
-    query,
-    actorFilter,
-    actionFilter,
-    entityTypeFilter,
-    fromDate,
-    toDate,
-  ])
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
-  const currentPage = Math.min(page, totalPages)
-  const startIndex = (currentPage - 1) * PAGE_SIZE
-  const pagedRecords = filtered.slice(startIndex, startIndex + PAGE_SIZE)
+  const totalPages = pageCount(total, AUDIT_PAGE_SIZE)
+  const currentPage = Math.min(page, totalPages - 1) + 1
+  const range = rows
+    ? shownRange(currentPage - 1, rows.length, total, AUDIT_PAGE_SIZE)
+    : null
   const { pages, showLeftEllipsis, showRightEllipsis } = usePagination({
     currentPage,
     totalPages,
     paginationItemsToDisplay: 5,
   })
 
-  const summary = getAuditSummary(records)
-  const detailRecord = detailRecordId
-    ? (records.find((record) => record.id === detailRecordId) ?? null)
-    : null
+  const summary = facets ? summaryOf(facets) : null
+  const actors = actorOptions(facets)
+  const actions = actionOptions(facets)
+  const entityTypes = entityTypeOptions(facets)
+  const hasActiveFilters = hasFilters(filters)
 
-  const hasActiveFilters =
-    search.length > 0 ||
-    actorFilter !== "all" ||
-    actionFilter !== "all" ||
-    entityTypeFilter !== "all" ||
-    rangePreset !== "all" ||
-    fromDate.length > 0 ||
-    toDate.length > 0
+  function change(patch: Partial<typeof emptyFilters>) {
+    setFilters((current) => ({ ...current, ...patch }))
+    setPage(0)
+  }
 
   function applyRange(preset: string) {
+    if (!facets) return
     setRangePreset(preset)
-    setPage(1)
+    change(presetRange(preset, facets.today))
+  }
 
-    if (preset === "today") {
-      setFromDate(MOCK_TODAY)
-      setToDate(MOCK_TODAY)
-      return
-    }
-    if (preset === "7d") {
-      setFromDate(shiftDate(MOCK_TODAY, -6))
-      setToDate(MOCK_TODAY)
-      return
-    }
-    if (preset === "30d") {
-      setFromDate(shiftDate(MOCK_TODAY, -29))
-      setToDate(MOCK_TODAY)
-      return
-    }
-
-    setFromDate("")
-    setToDate("")
+  function refresh() {
+    setNotice(null)
+    void query.refetch()
+    void facetsQuery.refetch()
   }
 
   function clearFilters() {
-    setSearch("")
-    setActorFilter("all")
-    setActionFilter("all")
-    setEntityTypeFilter("all")
-    setRangePreset("all")
-    setFromDate("")
-    setToDate("")
-    setPage(1)
+    setFilters(emptyFilters)
+    setRangePreset(ALL)
+    setPage(0)
   }
 
-  function openDetail(record: AuditRecord) {
-    setDetailRecordId(record.id)
+  function openDetail(record: AuditEntry) {
+    setDetailRecord(record)
     setDetailOpen(true)
   }
 
@@ -237,20 +173,15 @@ export function AuditLogDirectory() {
             <p className="max-w-3xl text-sm text-muted-foreground">
               Read-only register built from <code>audit_log</code>. Every change
               records its actor, action, entity, reason and before/after data.
-              Records cannot be edited or deleted, and nothing on this page is
-              saved.
+              Records cannot be edited or deleted.
             </p>
           </div>
-          <Button
-            variant="outline"
-            onClick={() => setIsRefreshing(true)}
-            disabled={isRefreshing}
-          >
+          <Button variant="outline" onClick={refresh} disabled={busy}>
             <RefreshCwIcon
               data-icon="inline-start"
-              className={isRefreshing ? "animate-spin" : undefined}
+              className={busy ? "animate-spin" : undefined}
             />
-            {isRefreshing ? "Refreshing" : "Refresh"}
+            {busy ? "Refreshing" : "Refresh"}
           </Button>
         </div>
 
@@ -277,32 +208,34 @@ export function AuditLogDirectory() {
           </div>
         ) : null}
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <SummaryCard
-            icon={<ScrollTextIcon aria-hidden="true" />}
-            value={summary.total}
-            label="Records"
-            hint="Newest first"
-          />
-          <SummaryCard
-            icon={<UsersIcon aria-hidden="true" />}
-            value={summary.actors}
-            label="Actors"
-            hint={`${summary.system} by System`}
-          />
-          <SummaryCard
-            icon={<UserRoundIcon aria-hidden="true" />}
-            value={summary.total - summary.system}
-            label="User actions"
-            hint="Signed-in staff"
-          />
-          <SummaryCard
-            icon={<LayersIcon aria-hidden="true" />}
-            value={summary.entityTypes}
-            label="Entity types"
-            hint="Students, finance, admin"
-          />
-        </div>
+        {summary ? (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <SummaryCard
+              icon={<ScrollTextIcon aria-hidden="true" />}
+              value={summary.total}
+              label="Records"
+              hint="Newest first"
+            />
+            <SummaryCard
+              icon={<UsersIcon aria-hidden="true" />}
+              value={summary.actors}
+              label="Actors"
+              hint={`${summary.system} by System`}
+            />
+            <SummaryCard
+              icon={<UserRoundIcon aria-hidden="true" />}
+              value={summary.byPeople}
+              label="User actions"
+              hint="Signed-in users"
+            />
+            <SummaryCard
+              icon={<LayersIcon aria-hidden="true" />}
+              value={summary.entityTypes}
+              label="Record types"
+              hint="Students, finance, admin"
+            />
+          </div>
+        ) : null}
 
         <Card className="gap-0 py-0">
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6">
@@ -315,8 +248,11 @@ export function AuditLogDirectory() {
                 Register
               </CardTitle>
               <CardDescription>
-                {filtered.length} of {records.length}{" "}
-                {records.length === 1 ? "record" : "records"}
+                {settled
+                  ? `${total} ${total === 1 ? "record" : "records"}${hasActiveFilters ? (total === 1 ? " matches" : " match") : ""}`
+                  : listError
+                    ? "The records could not be loaded."
+                    : "Loading records…"}
               </CardDescription>
             </div>
           </CardHeader>
@@ -330,12 +266,10 @@ export function AuditLogDirectory() {
                 />
                 <Input
                   type="search"
-                  value={search}
-                  onChange={(event) => {
-                    setSearch(event.target.value)
-                    setPage(1)
-                  }}
-                  placeholder="Search actor, action, entity or reason"
+                  value={filters.search}
+                  maxLength={100}
+                  onChange={(event) => change({ search: event.target.value })}
+                  placeholder="Search actor, action, reason or a full record ID"
                   aria-label="Search audit records"
                   className="pl-8"
                 />
@@ -344,7 +278,8 @@ export function AuditLogDirectory() {
               <Select
                 items={rangeOptions}
                 value={rangePreset}
-                onValueChange={(value) => applyRange(value ?? "all")}
+                onValueChange={(value) => applyRange(value ?? ALL)}
+                disabled={!facets}
               >
                 <SelectTrigger
                   className="w-full"
@@ -368,12 +303,11 @@ export function AuditLogDirectory() {
               <div className="flex flex-col gap-1">
                 <Input
                   type="date"
-                  value={fromDate}
-                  max={toDate || undefined}
+                  value={filters.from}
+                  max={filters.to || undefined}
                   onChange={(event) => {
-                    setFromDate(event.target.value)
-                    setRangePreset("all")
-                    setPage(1)
+                    setRangePreset(ALL)
+                    change({ from: event.target.value })
                   }}
                   aria-label="From date"
                 />
@@ -382,12 +316,11 @@ export function AuditLogDirectory() {
               <div className="flex flex-col gap-1">
                 <Input
                   type="date"
-                  value={toDate}
-                  min={fromDate || undefined}
+                  value={filters.to}
+                  min={filters.from || undefined}
                   onChange={(event) => {
-                    setToDate(event.target.value)
-                    setRangePreset("all")
-                    setPage(1)
+                    setRangePreset(ALL)
+                    change({ to: event.target.value })
                   }}
                   aria-label="To date"
                 />
@@ -406,18 +339,15 @@ export function AuditLogDirectory() {
               </div>
 
               <Select
-                items={AUDIT_ACTOR_OPTIONS}
-                value={actorFilter}
-                onValueChange={(value) => {
-                  setActorFilter(value ?? "all")
-                  setPage(1)
-                }}
+                items={actors}
+                value={filters.actor}
+                onValueChange={(value) => change({ actor: value ?? ALL })}
               >
                 <SelectTrigger className="w-full" aria-label="Filter by actor">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {AUDIT_ACTOR_OPTIONS.map((option) => (
+                  {actors.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -426,18 +356,15 @@ export function AuditLogDirectory() {
               </Select>
 
               <Select
-                items={AUDIT_ACTION_OPTIONS}
-                value={actionFilter}
-                onValueChange={(value) => {
-                  setActionFilter(value ?? "all")
-                  setPage(1)
-                }}
+                items={actions}
+                value={filters.action}
+                onValueChange={(value) => change({ action: value ?? ALL })}
               >
                 <SelectTrigger className="w-full" aria-label="Filter by action">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {AUDIT_ACTION_OPTIONS.map((option) => (
+                  {actions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -446,21 +373,18 @@ export function AuditLogDirectory() {
               </Select>
 
               <Select
-                items={AUDIT_ENTITY_TYPE_OPTIONS}
-                value={entityTypeFilter}
-                onValueChange={(value) => {
-                  setEntityTypeFilter(value ?? "all")
-                  setPage(1)
-                }}
+                items={entityTypes}
+                value={filters.entityType}
+                onValueChange={(value) => change({ entityType: value ?? ALL })}
               >
                 <SelectTrigger
                   className="w-full"
-                  aria-label="Filter by entity type"
+                  aria-label="Filter by record type"
                 >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {AUDIT_ENTITY_TYPE_OPTIONS.map((option) => (
+                  {entityTypes.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -470,18 +394,35 @@ export function AuditLogDirectory() {
             </div>
           </div>
 
-          {isRefreshing ? (
+          {listError ? (
+            <div
+              role="alert"
+              className="flex flex-col items-center gap-3 px-4 py-16 text-center"
+            >
+              <TriangleAlertIcon
+                className="size-5 text-destructive"
+                aria-hidden="true"
+              />
+              <p className="text-sm text-destructive">{listError}</p>
+              <Button variant="outline" size="sm" onClick={refresh}>
+                Try again
+              </Button>
+            </div>
+          ) : !rows ? (
             <AuditSkeleton />
-          ) : filtered.length === 0 ? (
+          ) : rows.length === 0 ? (
             <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
               <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
                 <ScrollTextIcon className="size-5" aria-hidden="true" />
               </div>
               <div className="flex flex-col gap-1">
-                <p className="text-sm font-medium">No records match</p>
+                <p className="text-sm font-medium">
+                  {hasActiveFilters ? "No records match" : "No records yet"}
+                </p>
                 <p className="max-w-md text-sm text-muted-foreground">
-                  Try a different search term, date range, actor, action or
-                  entity type.
+                  {hasActiveFilters
+                    ? "Try a different search term, date range, actor, action or record type."
+                    : "Changes made in the system appear here."}
                 </p>
               </div>
               <Button
@@ -508,7 +449,7 @@ export function AuditLogDirectory() {
                       Action
                     </TableHead>
                     <TableHead className="text-muted-foreground">
-                      Entity
+                      Record
                     </TableHead>
                     <TableHead className="text-muted-foreground">
                       Reason
@@ -519,23 +460,23 @@ export function AuditLogDirectory() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {pagedRecords.map((record) => (
+                  {rows.map((record) => (
                     <TableRow
                       key={record.id}
                       className="cursor-pointer"
                       onClick={() => openDetail(record)}
                     >
                       <TableCell className="py-3 pl-4 whitespace-nowrap text-muted-foreground sm:pl-6">
-                        {formatDateTime(record.at)}
+                        {formatInstant(record.at, timeZone)}
                       </TableCell>
                       <TableCell>
-                        {record.actor.isSystem ? (
+                        {record.actorUserId === null ? (
                           <Badge variant="secondary" className="rounded-full">
                             <CpuIcon data-icon="inline-start" />
                             System
                           </Badge>
                         ) : (
-                          <span className="text-sm">{record.actor.name}</span>
+                          <span className="text-sm">{record.actorName}</span>
                         )}
                       </TableCell>
                       <TableCell>
@@ -545,10 +486,11 @@ export function AuditLogDirectory() {
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-sm">{record.entityLabel}</span>
-                          <span className="text-xs text-muted-foreground">
-                            {getEntityTypeLabel(record.entityType)} ·{" "}
-                            {record.entityId}
+                          <span className="text-sm">
+                            {entityTypeLabel(record.entityType)}
+                          </span>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {shortId(record.entityId)}
                           </span>
                         </div>
                       </TableCell>
@@ -577,11 +519,10 @@ export function AuditLogDirectory() {
                 <p className="text-sm text-muted-foreground" aria-live="polite">
                   Showing{" "}
                   <span className="tabular-nums">
-                    {startIndex + 1}–
-                    {Math.min(startIndex + PAGE_SIZE, filtered.length)}
+                    {range?.from}–{range?.to}
                   </span>{" "}
-                  of <span className="tabular-nums">{filtered.length}</span>{" "}
-                  records
+                  of <span className="tabular-nums">{total}</span>{" "}
+                  {total === 1 ? "record" : "records"}
                 </p>
 
                 <Pagination className="mx-0 w-auto justify-start sm:justify-end">
@@ -590,7 +531,7 @@ export function AuditLogDirectory() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => setPage(Math.max(1, currentPage - 1))}
+                        onClick={() => setPage(Math.max(0, currentPage - 2))}
                         disabled={currentPage === 1}
                         aria-label="Go to previous page"
                       >
@@ -611,7 +552,7 @@ export function AuditLogDirectory() {
                           <Button
                             variant={isActive ? "outline" : "ghost"}
                             size="icon-sm"
-                            onClick={() => setPage(pageNumber)}
+                            onClick={() => setPage(pageNumber - 1)}
                             aria-current={isActive ? "page" : undefined}
                             aria-label={`Go to page ${pageNumber}`}
                             className="tabular-nums"
@@ -633,7 +574,7 @@ export function AuditLogDirectory() {
                         variant="ghost"
                         size="sm"
                         onClick={() =>
-                          setPage(Math.min(totalPages, currentPage + 1))
+                          setPage(Math.min(totalPages - 1, currentPage))
                         }
                         disabled={currentPage === totalPages}
                         aria-label="Go to next page"
@@ -651,7 +592,7 @@ export function AuditLogDirectory() {
             <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>
               Update, delete and truncate are blocked on this register. Select a
-              row to read the before and after data. Passwords, signing keys,
+              row to read the before and after data. Passwords, keys, tokens,
               card numbers and NIC values are never shown.
             </span>
           </div>
@@ -660,11 +601,9 @@ export function AuditLogDirectory() {
 
       <AuditDetailSheet
         record={detailRecord}
+        timeZone={timeZone}
         open={detailOpen}
-        onOpenChange={(open) => {
-          setDetailOpen(open)
-          if (!open) setDetailRecordId(null)
-        }}
+        onOpenChange={setDetailOpen}
         onNotice={setNotice}
       />
     </main>

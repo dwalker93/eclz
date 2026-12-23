@@ -63,6 +63,7 @@ export function createPromotionAdminService(db: Db) {
             performedAt: promotionRun.performedAt,
             confirmedAt: promotionRun.confirmedAt,
             note: promotionRun.note,
+            revision: promotionRun.revision,
             performedBy: sql<string>`COALESCE(NULLIF(${user.name}, ''), ${user.email}, ${user.username}, '')`,
           })
           .from(promotionRun)
@@ -93,6 +94,7 @@ export function createPromotionAdminService(db: Db) {
             performedAt: promotionRun.performedAt,
             confirmedAt: promotionRun.confirmedAt,
             note: promotionRun.note,
+            revision: promotionRun.revision,
             performedBy: sql<string>`COALESCE(NULLIF(${user.name}, ''), ${user.email}, ${user.username}, '')`,
           })
           .from(promotionRun)

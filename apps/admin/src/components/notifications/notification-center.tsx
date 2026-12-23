@@ -17,13 +17,6 @@ import {
 import { DeliveryLog } from "@/components/notifications/delivery-log"
 import { NotificationConfiguration } from "@/components/notifications/notification-configuration"
 import { NotificationTemplates } from "@/components/notifications/notification-templates"
-import { notificationChannelConnections } from "@/lib/integrations-data"
-import {
-  notificationTemplates,
-  notifications,
-  type NotificationChannel,
-  type NotificationTemplateRecord,
-} from "@/lib/notifications-data"
 
 type NotificationsTab = "delivery" | "configuration" | "templates"
 
@@ -41,32 +34,13 @@ const tabIcons: Record<NotificationsTab, ReactNode> = {
   templates: <FileTextIcon aria-hidden="true" />,
 }
 
-function initialEnabledChannels(): Record<NotificationChannel, boolean> {
-  return notificationChannelConnections.reduce(
-    (accumulator, connection) => {
-      accumulator[connection.channel as NotificationChannel] =
-        connection.channelEnabled
-      return accumulator
-    },
-    {} as Record<NotificationChannel, boolean>
-  )
-}
-
 export function NotificationCenter() {
   const [activeTab, setActiveTab] = useState<NotificationsTab>("delivery")
   const [notice, setNotice] = useState<string | null>(null)
-  const [enabledChannels, setEnabledChannels] = useState<
-    Record<NotificationChannel, boolean>
-  >(initialEnabledChannels)
-  const [templates, setTemplates] = useState<NotificationTemplateRecord[]>(() =>
-    notificationTemplates.map((template) => ({ ...template }))
-  )
 
-  function countFor(tab: NotificationsTab) {
-    if (tab === "delivery") return notifications.length
-    if (tab === "configuration")
-      return Object.values(enabledChannels).filter(Boolean).length
-    return templates.length
+  function selectTab(tab: NotificationsTab) {
+    setActiveTab(tab)
+    setNotice(null)
   }
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -92,20 +66,8 @@ export function NotificationCenter() {
     const nextTab = tabOrder[nextIndex]
     if (!nextTab) return
 
-    setActiveTab(nextTab)
+    selectTab(nextTab)
     document.getElementById(`ntf-tab-${nextTab}`)?.focus()
-  }
-
-  function handleToggleChannel(channel: NotificationChannel, enabled: boolean) {
-    if (channel === "in_app") return
-
-    setEnabledChannels((previous) => ({ ...previous, [channel]: enabled }))
-  }
-
-  function handleSaveTemplate(template: NotificationTemplateRecord) {
-    setTemplates((previous) =>
-      previous.map((item) => (item.id === template.id ? template : item))
-    )
   }
 
   return (
@@ -121,25 +83,10 @@ export function NotificationCenter() {
               </Badge>
             </h1>
             <p className="max-w-3xl text-sm text-muted-foreground">
-              A read-only delivery log plus the channel and template setup behind
-              it, built from <code>notification</code>,{" "}
-              <code>notification_channel</code>,{" "}
-              <code>notification_template</code> and{" "}
-              <code>push_subscription</code>. Sample data only — nothing is
-              queued, retried or sent, and settings stay in this browser session.
+              See what was sent and repair what was not, switch SMS on or off,
+              and change the wording of messages.
             </p>
           </div>
-          <Button
-            variant="outline"
-            onClick={() =>
-              setNotice(
-                "This screen never triggers a send. Delivery rows, channel switches and template edits are local demo data."
-              )
-            }
-          >
-            <InfoIcon data-icon="inline-start" />
-            How this demo works
-          </Button>
         </div>
 
         {notice ? (
@@ -158,7 +105,7 @@ export function NotificationCenter() {
               variant="ghost"
               size="icon-xs"
               onClick={() => setNotice(null)}
-              aria-label="Dismiss notice"
+              aria-label="Dismiss message"
             >
               <XIcon />
             </Button>
@@ -179,8 +126,7 @@ export function NotificationCenter() {
               isActive={activeTab === tab}
               icon={tabIcons[tab]}
               label={tabLabels[tab]}
-              count={countFor(tab)}
-              onClick={() => setActiveTab(tab)}
+              onClick={() => selectTab(tab)}
             />
           ))}
         </div>
@@ -193,20 +139,11 @@ export function NotificationCenter() {
           className="flex flex-col gap-4 focus-visible:outline-none"
         >
           {activeTab === "delivery" ? (
-            <DeliveryLog templates={templates} onNotify={setNotice} />
+            <DeliveryLog onNotify={setNotice} />
           ) : activeTab === "configuration" ? (
-            <NotificationConfiguration
-              enabledChannels={enabledChannels}
-              onToggleChannel={handleToggleChannel}
-              onNotify={setNotice}
-            />
+            <NotificationConfiguration onNotify={setNotice} />
           ) : (
-            <NotificationTemplates
-              templates={templates}
-              enabledChannels={enabledChannels}
-              onSave={handleSaveTemplate}
-              onNotify={setNotice}
-            />
+            <NotificationTemplates onNotify={setNotice} />
           )}
         </div>
       </div>
@@ -220,7 +157,6 @@ function TabButton({
   isActive,
   icon,
   label,
-  count,
   onClick,
 }: {
   id: string
@@ -228,7 +164,6 @@ function TabButton({
   isActive: boolean
   icon: ReactNode
   label: string
-  count: number
   onClick: () => void
 }) {
   return (
@@ -248,9 +183,6 @@ function TabButton({
     >
       {icon}
       {label}
-      <span className="rounded-full bg-muted px-1.5 text-xs text-muted-foreground tabular-nums">
-        {count}
-      </span>
     </button>
   )
 }

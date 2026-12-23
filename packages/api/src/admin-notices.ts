@@ -1,4 +1,4 @@
-import type { NoticeService } from "@workspace/domain";
+import { NOTICE_STATES, type NoticeAdminService, type NoticeService } from "@workspace/domain";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { jsonBody } from "./http";
@@ -15,7 +15,33 @@ const target = z.union([
  * Notices of the admin portal. Writing needs `notices.manage` in the notice's branch (an all-branches notice needs an all-branches role); the
  * branch of an existing notice comes from the record. `GET notices/mine` lists the notices aimed at the staff member's own roles.
  */
-export function addNoticeRoutes(app: Hono<Env>, { notices }: { notices: NoticeService }) {
+export function addNoticeRoutes(app: Hono<Env>, { notices, noticeReads }: { notices: NoticeService; noticeReads: NoticeAdminService }) {
+  // The screen's reads; registered before `notices/:id`, which would otherwise take these names for ids.
+  app.get("/notices/board", async (c) => {
+    const q = z
+      .object({
+        search: z.string().max(200).optional(),
+        state: z.enum(NOTICE_STATES).optional(),
+        branch: z.union([z.literal("global"), uuid]).optional(),
+        audience: z.enum(["all", "role", "course", "grade", "student"]).optional(),
+        limit: z.coerce.number().int().min(1).max(100).optional(),
+        offset: z.coerce.number().int().min(0).optional(),
+      })
+      .strict()
+      .parse(c.req.query());
+    c.header("Cache-Control", "no-store");
+    return c.json(await noticeReads.list({ actor: c.get("principal").userId, ...q }));
+  });
+  app.get("/notices/choices", async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(await noticeReads.choices({ actor: c.get("principal").userId }));
+  });
+  app.get("/notices/students", async (c) => {
+    const q = z.object({ branchId: uuid.optional(), search: z.string().max(200) }).strict().parse(c.req.query());
+    c.header("Cache-Control", "no-store");
+    return c.json({ students: await noticeReads.students({ actor: c.get("principal").userId, branchId: q.branchId ?? null, search: q.search }) });
+  });
+
   app.post("/notices", async (c) => {
     const b = await jsonBody(
       c,
