@@ -3028,6 +3028,26 @@ describe("fee exceptions, promotion and payouts", () => {
     eq((await post("/admin/audit-log", {}, all)).status, 404, "there is no way to write it")
   })
 
+  test("dashboard over HTTP: signed-in staff only, strict queries, no-store, and each panel by its own permission", async () => {
+    const all = await withRole("dash_all", ["payments.verify", "invoices.read", "students.read"], null)
+    const plain = await withRole("dash_plain", ["students.read"], b1)
+    for (const path of ["/admin/dashboard", "/admin/dashboard/menu"]) {
+      eq((await get(path)).status, 401, `${path} signed out`)
+      const ok = await get(path, all)
+      eq([ok.status, ok.cache], [200, "no-store"], path)
+    }
+    const full = (await get("/admin/dashboard?period=7d", all)).json
+    eq([full.pending !== null, full.recent !== null, full.overdue !== null, full.students !== null], [true, true, true, true])
+    const few = (await get("/admin/dashboard", plain)).json
+    eq([few.pending, few.recent, few.trend, few.overdue, few.students !== null], [null, null, null, null, true])
+    eq((await get("/admin/dashboard/menu", plain)).json, { pendingPayments: null })
+    eq(typeof (await get("/admin/dashboard/menu", all)).json.pendingPayments, "number")
+    const narrowed = (await get(`/admin/dashboard?branchId=${b1}&period=month`, all)).json
+    eq(narrowed.from, `${narrowed.today.slice(0, 7)}-01`, "the period reaches the service")
+    for (const bad of ["period=1y", "branchId=x", "extra=1"]) eq((await get(`/admin/dashboard?${bad}`, all)).status, 400, bad)
+    eq((await post("/admin/dashboard", {}, all)).status, 404, "there is no way to write it")
+  })
+
   test("guardian reads over HTTP: they need guardians.manage, show only the viewer's branches, strict queries, no-store, NIC and email only in the detail", async () => {
     const manager = await withRole("gr_http_all", ["guardians.manage"], null)
     const near = await withRole("gr_http_b1", ["guardians.manage"], b1)
@@ -3713,6 +3733,7 @@ describe("content management", () => {
       200
     )
     eq((await get("/lecturer/content/handovers", c1)).status, 404)
+    eq((await get("/lecturer/content/items", c1)).status, 404)
   })
 
   test("staff list content only in branches where they hold content.manage; students buy and cancel only their own purchases", async () => {
@@ -3851,6 +3872,66 @@ describe("content management", () => {
       purchaseId,
     ])
     eq((await get("/admin/content/handovers", mgr)).status, 403)
+
+    // The Purchases screen's reads and the desk sale, all under content.handover in the purchase's branch.
+    const shown = await get("/admin/content/purchases?q=workb&status=pending&channel=physical&limit=1", h1)
+    eq([shown.status, shown.json.total, shown.json.purchases[0].id, shown.json.summary.pending >= 1], [200, 1, purchaseId, true])
+    eq((await get("/admin/content/purchases?q=no-such-thing", h1)).json.total, 0)
+    eq((await get("/admin/content/purchases", h2)).json.total, 0)
+    eq((await get("/admin/content/purchases", mgr)).status, 403)
+    eq((await get("/admin/content/purchases?from=2026-02-30", h1)).status, 400)
+    eq((await get(`/admin/content/purchases/${purchaseId}`, h1)).json.canCancel, true)
+    eq((await get(`/admin/content/purchases/${purchaseId}`, h2)).status, 404)
+    eq((await get("/admin/content/sale-options", h1)).json.items.some((i: { id: string }) => i.id === itemId), true)
+    eq((await get("/admin/content/sale-options", mgr)).status, 403)
+    eq((await get("/admin/content/sale-students?q=zz", h1)).json.students, [])
+    eq((await get("/admin/content/sale-students?q=zz", mgr)).status, 403)
+
+    const buyer = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('DESK-1', 'Desk Buyer', '2012-01-01')`)
+    const sale = { studentId: buyer, contentId: itemId, branchId: b1 }
+    eq((await post("/admin/content/purchases", sale, h2)).status, 403)
+    eq((await post("/admin/content/purchases", sale, mgr)).status, 403)
+    const sold = await post("/admin/content/purchases", sale, h1)
+    eq([sold.status, sold.json.existing], [201, false])
+    const again = await post("/admin/content/purchases", sale, h1)
+    eq([again.status, again.json.existing, again.json.purchaseId], [200, true, sold.json.purchaseId])
+    // Asked for in another branch while one waits in b1: someone who only works there is not handed it.
+    eq((await post("/admin/content/purchases", { ...sale, branchId: b2 }, h2)).status, 403)
+    eq((await post(`/admin/content/purchases/${sold.json.purchaseId}/cancel`, {}, h1)).status, 200)
+    const saleTrail = await q(`SELECT action, actor_user_id FROM audit_log WHERE entity_id = $1 ORDER BY created_at, id`, [sold.json.purchaseId])
+    eq(saleTrail.map((r) => r.action), ["content_purchase.create", "content_purchase.cancel"])
+    eq(saleTrail.every((r) => r.actor_user_id !== null), true)
+
+    // The admin library's reads: scoped to the manager's branch, refused to anyone without the permission, and not offered to lecturers.
+    const listed = await get("/admin/content/items?q=workb&kind=physical_book&accessType=paid&status=published&limit=1", mgr)
+    eq([listed.status, listed.json.total, listed.json.items[0].id], [200, 1, itemId])
+    eq((await get(`/admin/content/items?branchId=${b2}`, mgr)).json.total, 0)
+    eq((await get(`/admin/content/items?lecturerId=${lecturerId}`, mgr)).json.total, 1)
+    eq((await get("/admin/content/items?q=no-such-title", mgr)).json.total, 0)
+    eq((await get("/admin/content/items?limit=101", mgr)).status, 400)
+    eq((await get("/admin/content/items", h1)).status, 403)
+    eq((await get(`/admin/content/items/${itemId}`, mgr)).json.canManage, true)
+    eq((await get(`/admin/content/items/${itemId}`, h1)).status, 403)
+    eq((await get("/admin/content/options", mgr)).json.allBranches, false)
+    eq((await get("/admin/content/options", h1)).status, 403)
+
+    // Every change through the API names who made it.
+    const link = await post("/admin/content/items", { lecturerId, kind: "recording", title: "Link", externalUrl: "https://a.example/1", accessType: "free_registered", branchIds: [b1] }, mgr)
+    const linkId = link.json.item.id as string
+    eq((await call("PATCH", `/admin/content/items/${linkId}`, { body: { externalUrl: "https://a.example/2" }, cookie: mgr })).json.item.externalUrl, "https://a.example/2")
+    eq((await call("PATCH", `/admin/content/items/${linkId}`, { body: { externalUrl: "nope" }, cookie: mgr })).status, 400)
+    const course1 = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) SELECT subject_id, $1, 'Audit course', 'program', 'self_paced', false FROM course LIMIT 1`, [b1])
+    const sec = await post(`/admin/content/courses/${course1}/sections`, { title: "One" }, mgr)
+    eq((await post(`/admin/content/courses/${course1}/content`, { contentId: linkId, sectionId: sec.json.section.id }, mgr)).status, 201)
+    eq((await call("DELETE", `/admin/content/courses/${course1}/content/${linkId}`, { cookie: mgr })).status, 200)
+    // The manager cannot add a branch they do not hold; the administrator can.
+    eq((await post(`/admin/content/items/${linkId}/branches`, { branchIds: [b2] }, mgr)).status, 403)
+    eq((await post(`/admin/content/items/${linkId}/branches`, { branchIds: [b2] }, await staffCookie(root))).status, 200)
+    const trail = await q(`SELECT action, actor_user_id FROM audit_log WHERE entity_id IN ($1, $2) ORDER BY created_at, id`, [linkId, sec.json.section.id])
+    eq(trail.map((r) => r.action), ["content.create", "content.update", "content.section_create", "content.attach", "content.detach", "content.branches"])
+    eq(new Set(trail.slice(0, 5).map((r) => r.actor_user_id)).size, 1)
+    eq(trail[5]!.actor_user_id, root)
+    eq(trail.every((r) => r.actor_user_id !== null), true)
     eq(
       (await post(`/admin/content/purchases/${purchaseId}/cancel`, {}, h2))
         .status,

@@ -1,6 +1,6 @@
 import type { AuthService } from "@workspace/auth";
 import { contentPurchase, course, courseLecturer } from "@workspace/db/schema";
-import { branchScope, requireContentWide, requireLecturerPermission, requirePermission, requireResource, ServiceError, type ContentService, type Db } from "@workspace/domain";
+import { branchScope, createContentAdminService, createPurchaseAdminService, requireContentWide, requireLecturerPermission, requirePermission, requireResource, isCalendarDay, ServiceError, type ContentService, type Db } from "@workspace/domain";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -64,7 +64,7 @@ export function createContentRoutes({ db, auth, content, session }: ContentRoute
     if (portal === "lecturer") await requireLecturerPermission(db, p.userId, "content.manage");
     await checkBranches(c, b.branchIds ?? []);
     const { lecturerId: _drop, ...rest } = b;
-    return c.json({ item: await content.createItem({ ...rest, lecturerId }) }, 201);
+    return c.json({ item: await content.createItem({ ...rest, lecturerId, actor: p.userId }) }, 201);
   });
 
   app.post("/items/:id/branches", async (c) => {
@@ -72,13 +72,13 @@ export function createContentRoutes({ db, auth, content, session }: ContentRoute
     await requireResource(db, c.get("principal").userId, "content.manage", { type: "content", id: contentId });
     const b = await jsonBody(c, z.object({ branchIds: z.array(uuid).min(1).max(50) }));
     await checkBranches(c, b.branchIds);
-    return c.json({ branches: await content.addBranches({ contentId, ...b }) });
+    return c.json({ branches: await content.addBranches({ actor: c.get("principal").userId, contentId, ...b }) });
   });
 
   app.patch("/items/:id", async (c) => {
     const contentId = id(c);
     await requireContentWide(db, c.get("principal").userId, "content.manage", contentId);
-    const b = await jsonBody(c, z.object({ title: z.string().trim().min(1).max(200).optional(), description: z.string().max(2000).nullable().optional(), price: price.optional() }));
+    const b = await jsonBody(c, z.object({ title: z.string().trim().min(1).max(200).optional(), description: z.string().max(2000).nullable().optional(), price: price.optional(), externalUrl: z.string().url().max(500).optional() }));
     return c.json({ item: await content.updateItem({ actor: c.get("principal").userId, contentId, ...b }) });
   });
 
@@ -95,7 +95,7 @@ export function createContentRoutes({ db, auth, content, session }: ContentRoute
     const courseId = id(c, "courseId");
     await requireResource(db, c.get("principal").userId, "content.manage", { type: "course", id: courseId });
     const b = await jsonBody(c, z.object({ title: z.string().trim().min(1).max(200), position: z.number().int().min(0).max(1000).optional() }));
-    return c.json({ section: await content.createSection({ courseId, ...b }) }, 201);
+    return c.json({ section: await content.createSection({ actor: c.get("principal").userId, courseId, ...b }) }, 201);
   });
 
   app.post("/courses/:courseId/content", async (c) => {
@@ -104,7 +104,7 @@ export function createContentRoutes({ db, auth, content, session }: ContentRoute
     const b = await jsonBody(c, z.object({ contentId: uuid, sectionId: uuid.nullable().optional(), position: z.number().int().min(0).max(1000).optional() }));
     await requireResource(db, user, "content.manage", { type: "course", id: courseId });
     await requireResource(db, user, "content.manage", { type: "content", id: b.contentId });
-    return c.json({ link: await content.attachToCourse({ courseId, ...b }) }, 201);
+    return c.json({ link: await content.attachToCourse({ actor: user, courseId, ...b }) }, 201);
   });
 
   app.delete("/courses/:courseId/content/:contentId", async (c) => {
@@ -114,18 +114,68 @@ export function createContentRoutes({ db, auth, content, session }: ContentRoute
     // The same two checks as attaching: a co-teacher of the course cannot remove another lecturer's item from it.
     await requireResource(db, user, "content.manage", { type: "course", id: courseId });
     await requireResource(db, user, "content.manage", { type: "content", id: contentId });
-    await content.detachFromCourse({ courseId, contentId });
+    await content.detachFromCourse({ actor: user, courseId, contentId });
     return c.json({ ok: true });
   });
 
   // ---- purchases and handover: staff only
 
   if (portal === "admin") {
+    const reads = createContentAdminService(db);
+    const query = z.object({
+      q: z.string().max(100).optional(),
+      kind: z.enum(["recording", "file", "physical_book"]).optional(),
+      accessType: z.enum(["course", "free_registered", "paid"]).optional(),
+      status: z.enum(["draft", "published", "archived"]).optional(),
+      lecturerId: uuid.optional(),
+      branchId: uuid.optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(20),
+      offset: z.coerce.number().int().min(0).max(100_000).default(0),
+    });
+    app.get("/items", async (c) => {
+      const { q, ...rest } = query.parse(c.req.query());
+      return c.json(await reads.list(c.get("principal").userId, { ...rest, search: q }));
+    });
+    app.get("/items/:id", async (c) => c.json(await reads.detail(c.get("principal").userId, id(c))));
+    app.get("/options", async (c) => c.json(await reads.options(c.get("principal").userId)));
+
     async function purchaseBranch(purchaseId: string): Promise<string> {
       const [p] = await db.select({ branchId: contentPurchase.branchId }).from(contentPurchase).where(eq(contentPurchase.id, purchaseId));
       if (!p) throw new ServiceError("not_found", "Purchase not found.");
       return p.branchId;
     }
+
+    const sales = createPurchaseAdminService(db);
+    const day = z.string().refine(isCalendarDay, "Use a real calendar date like 2027-03-31.");
+    const purchaseQuery = z.object({
+      q: z.string().max(100).optional(),
+      status: z.enum(["pending", "paid", "cancelled"]).optional(),
+      channel: z.enum(["online", "physical"]).optional(),
+      handover: z.enum(["waiting", "done", "reversed"]).optional(),
+      branchId: uuid.optional(),
+      from: day.optional(),
+      to: day.optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(20),
+      offset: z.coerce.number().int().min(0).max(100_000).default(0),
+    });
+    app.get("/purchases", async (c) => {
+      const { q, ...rest } = purchaseQuery.parse(c.req.query());
+      return c.json(await sales.list(c.get("principal").userId, { ...rest, search: q }));
+    });
+    app.get("/purchases/:id", async (c) => c.json(await sales.detail(c.get("principal").userId, id(c))));
+    app.get("/sale-options", async (c) => c.json(await sales.options(c.get("principal").userId)));
+    app.get("/sale-students", async (c) => c.json({ students: await sales.students(c.get("principal").userId, z.string().max(100).parse(c.req.query("q") ?? "")) }));
+
+    /** A sale at the desk: a pending purchase and its invoice. The money is taken against that invoice like any other. */
+    app.post("/purchases", async (c) => {
+      const user = c.get("principal").userId;
+      const b = await jsonBody(c, z.object({ studentId: uuid, contentId: uuid, branchId: uuid }));
+      await requirePermission(db, user, "content.handover", { branchId: b.branchId });
+      const r = await content.purchase({ ...b, actor: user });
+      // A purchase the student already had waiting is returned as it is, which may be in a branch this person does not work in.
+      if (r.existing) await requirePermission(db, user, "content.handover", { branchId: r.purchase.branchId });
+      return c.json({ purchaseId: r.purchase.id, existing: r.existing }, r.existing ? 200 : 201);
+    });
 
     app.get("/handovers", async (c) => {
       const scope = await branchScope(db, c.get("principal").userId, "content.handover");
@@ -144,7 +194,7 @@ export function createContentRoutes({ db, auth, content, session }: ContentRoute
     app.post("/purchases/:id/cancel", async (c) => {
       const purchaseId = id(c);
       await requirePermission(db, c.get("principal").userId, "content.handover", { branchId: await purchaseBranch(purchaseId) });
-      return c.json({ purchase: await content.cancelPurchase({ purchaseId }) });
+      return c.json({ purchase: await content.cancelPurchase({ purchaseId, actor: c.get("principal").userId }) });
     });
   }
 

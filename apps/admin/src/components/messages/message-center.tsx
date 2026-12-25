@@ -12,7 +12,7 @@ import { BookOpenIcon, InboxIcon, PlusIcon, SearchIcon } from "lucide-react"
 
 import { StartThreadDialog } from "@/components/messages/start-thread-dialog"
 import { ThreadView } from "@/components/messages/thread-view"
-import { initials, listTime, peopleSummary, THREAD_STEP } from "@/hooks/messages/message-view"
+import { initials, listTime, peopleSummary, MAX_LIMIT, moreLimit, THREAD_STEP } from "@/hooks/messages/message-view"
 import { useAccountId, useThreads } from "@/hooks/messages/use-messages"
 
 export function MessageCenter() {
@@ -112,9 +112,13 @@ export function MessageCenter() {
                 })}
                 {list && list.matching > list.threads.length ? (
                   <div className="flex justify-center p-3">
-                    <Button variant="outline" size="sm" onClick={() => setLimit((n) => n + THREAD_STEP)} disabled={query.isPlaceholderData}>
-                      Load more
-                    </Button>
+                    {limit < MAX_LIMIT ? (
+                      <Button variant="outline" size="sm" onClick={() => setLimit((n) => moreLimit(n, THREAD_STEP))} disabled={query.isPlaceholderData}>
+                        Load more
+                      </Button>
+                    ) : (
+                      <p className="text-center text-xs text-muted-foreground">Only the latest {MAX_LIMIT.toLocaleString("en-GB")} conversations can be shown. Search to find an older one.</p>
+                    )}
                   </div>
                 ) : null}
               </div>

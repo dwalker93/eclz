@@ -352,8 +352,8 @@ describe("dispatcher", () => {
   });
 
   const statusOf = async (userId: string, channel = "email") => {
-    const r = (await q(`SELECT id, status, error FROM notification WHERE user_id = $1 AND channel = $2`, [userId, channel]))[0]!;
-    return { id: String(r.id), status: String(r.status), error: r.error as string | null };
+    const r = (await q(`SELECT id, status, attempts, error FROM notification WHERE user_id = $1 AND channel = $2`, [userId, channel]))[0]!;
+    return { id: String(r.id), status: String(r.status), attempts: Number(r.attempts), error: r.error as string | null };
   };
 
   test("a provider that never answers does not hold the lock, and the row is unconfirmed, not failed: retryFailed leaves it alone", async () => {
@@ -443,13 +443,15 @@ describe("dispatcher", () => {
     await slow.dispatchQueued();
     const rowA = await statusOf(a.userId);
     const rowB = await statusOf(b.userId);
-    await slow.resolveUnconfirmed({ id: rowA.id, outcome: "sent" });
+    await fails("not_found", () => slow.resolveUnconfirmed({ id: rowA.id, attempts: rowA.attempts + 1, outcome: "sent" }));
+    eq((await statusOf(a.userId)).status, "unconfirmed", "an answer about another attempt changes nothing");
+    await slow.resolveUnconfirmed({ id: rowA.id, attempts: rowA.attempts, outcome: "sent" });
     const doneA = (await q(`SELECT status, sent_at, error FROM notification WHERE id = $1`, [rowA.id]))[0]!;
     eq([doneA.status, doneA.sent_at !== null, doneA.error], ["sent", true, null], "delivered");
-    await slow.resolveUnconfirmed({ id: rowB.id, outcome: "not_delivered" });
+    await slow.resolveUnconfirmed({ id: rowB.id, attempts: rowB.attempts, outcome: "not_delivered" });
     eq((await statusOf(b.userId)).status, "failed", "not delivered becomes failed");
     eq(await slow.retryFailed(), 1, "and retryFailed may now send it");
-    await fails("not_found", () => slow.resolveUnconfirmed({ id: rowA.id, outcome: "not_delivered" }));
+    await fails("not_found", () => slow.resolveUnconfirmed({ id: rowA.id, attempts: rowA.attempts, outcome: "not_delivered" }));
   });
 
   test("push: a device that got it makes it sent; only timeouts leave it unconfirmed", async () => {
@@ -587,7 +589,8 @@ describe("dispatcher", () => {
       eq((await row(live.userId)).status, "sending", "live lease untouched");
       eq(await svc.retryFailed(), 0, "retryFailed does not requeue it");
       eq((await svc.dispatchQueued()).expired, 0, "nothing more to expire");
-      await svc.resolveUnconfirmed({ id: String((await q(`SELECT id FROM notification WHERE user_id = $1 AND channel = 'email'`, [stale.userId]))[0]!.id), outcome: "sent" });
+      const left = (await q(`SELECT id, attempts FROM notification WHERE user_id = $1 AND channel = 'email'`, [stale.userId]))[0]!;
+      await svc.resolveUnconfirmed({ id: String(left.id), attempts: Number(left.attempts), outcome: "sent" });
       eq((await row(stale.userId)).status, "sent", "an operator can still settle it");
     });
 
@@ -652,6 +655,45 @@ describe("dispatcher", () => {
       eq([r.attempted, r.sent, r.failed, r.unconfirmed], [2, 0, 2, 0], "both rows are failed (not sent), so retryFailed may send them");
       const errs = (await q(`SELECT error FROM notification WHERE user_id = $1 AND channel IN ('email','sms') ORDER BY channel`, [p.userId])).map((x) => String(x.error));
       eq(errs.every((e) => /lease nearly over/.test(e)), true, "reason recorded");
+    });
+
+    test("a slow write before the call uses up the lease: nothing is sent and no send is recorded", async () => {
+      await drain();
+      await setModules({ email: true, sms: true });
+      await setChannel("email", true);
+      await setChannel("sms", true);
+      const p = await person({ phone: "077 555 0102" });
+      await queued(p, "2027-03-11");
+      let clock = new Date("2027-03-10T10:00:00Z");
+      const calls: string[] = [];
+      const logged = drizzle(pg, { schema, logger: { logQuery: (t: string) => { if (/^update "notification" set "attempted_at"/.test(t)) clock = new Date(clock.getTime() + 59_000); } } }) as unknown as typeof db;
+      const late = createNotificationService(logged, {
+        now: () => clock,
+        providerTimeoutMs: 5_000,
+        providers: { email: async () => void calls.push("email"), sms: async () => void calls.push("sms") },
+      });
+      const r = await late.dispatchQueued();
+      eq([calls, r.attempted, r.failed], [[], 2, 2]);
+      const kept = await q(`SELECT attempted_at, attempted_to, attempted_subject, attempted_body, error FROM notification WHERE user_id = $1 AND channel IN ('email','sms')`, [p.userId]);
+      eq(kept.map((x) => [x.attempted_at, x.attempted_to, x.attempted_subject, x.attempted_body]), [[null, null, null, null], [null, null, null, null]]);
+      eq(kept.every((x) => /lease nearly over/.test(String(x.error))), true);
+    });
+
+    test("push with no device tried records no send", async () => {
+      await drain();
+      await setModules({ web_push: true });
+      await setChannel("push", true);
+      const p = await person();
+      await q(`INSERT INTO push_subscription (user_id, endpoint, p256dh_key, auth_key) VALUES ($1,$2,'k1','a1')`, [p.userId, `https://push/${p.userId}/x`]);
+      await queued(p, "2027-03-11");
+      let clock = new Date("2027-03-10T10:00:00Z");
+      const calls: string[] = [];
+      const logged = drizzle(pg, { schema, logger: { logQuery: (t: string) => { if (/from "user" where/.test(t)) clock = new Date(clock.getTime() + 59_000); } } }) as unknown as typeof db;
+      const late = createNotificationService(logged, { now: () => clock, providerTimeoutMs: 5_000, providers: { push: async () => void calls.push("push") } });
+      await late.dispatchQueued();
+      const kept = (await q(`SELECT status, attempted_at, attempted_body, error FROM notification WHERE user_id = $1 AND channel = 'push'`, [p.userId]))[0]!;
+      eq([calls, kept.status, kept.attempted_at, kept.attempted_body], [[], "failed", null, null]);
+      eq(/remaining devices not tried/.test(String(kept.error)), true);
     });
 
     test("a row that fails or times out also loses its lease", async () => {

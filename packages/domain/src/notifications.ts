@@ -332,18 +332,36 @@ export function createNotificationService(db: Db, opts: { now?: () => Date; prov
       if (kept.length === 0) throw new Error("lease nearly over; message not sent");
     }
 
+    /** Takes the record back when no provider was called after all, so the attempt does not read as a send that was started. */
+    async function forget() {
+      await tx
+        .update(notification)
+        .set({ attemptedAt: null, attemptedTo: null, attemptedSubject: null, attemptedBody: null })
+        .where(and(eq(notification.id, row.id), eq(notification.status, "sending"), eq(notification.attempts, row.attempts)));
+    }
+
+    /** `record`, then the lease check again: the write itself takes time. */
+    async function recordInTime(to: string, subject: string | null, body: string) {
+      assertLeaseLeft(deadline);
+      await record(to, subject, body);
+      try {
+        assertLeaseLeft(deadline);
+      } catch (e) {
+        await forget();
+        throw e;
+      }
+    }
+
     if (row.channel === "email") {
       if (!u.email) throw new Error("no email address");
       if (!providers.email) throw new Error("no email provider configured");
-      assertLeaseLeft(deadline);
-      await record(u.email, msg.subject, msg.body);
+      await recordInTime(u.email, msg.subject, msg.body);
       await withTimeout(providers.email({ to: u.email, subject: msg.subject, body: msg.body }, { idempotencyKey: row.id }));
     } else if (row.channel === "sms") {
       const to = u.phone ? normalizeSriLankaPhone(u.phone) : null;
       if (!to) throw new Error(u.phone ? "invalid phone number" : "no phone number");
       if (!providers.sms) throw new Error("no sms provider configured");
-      assertLeaseLeft(deadline);
-      await record(to, null, msg.body);
+      await recordInTime(to, null, msg.body);
       await withTimeout(providers.sms({ to, body: msg.body }, { idempotencyKey: row.id }));
     } else {
       const subs = await tx.select().from(pushSubscription).where(eq(pushSubscription.userId, row.userId)).orderBy(asc(pushSubscription.id));
@@ -375,6 +393,7 @@ export function createNotificationService(db: Db, opts: { now?: () => Date; prov
           if (isUnknownOutcome(e)) unknown = true;
         }
       }
+      if (tried === 0) await forget();
       // One device that got it is a delivery. With none confirmed, a timed-out device may still receive it, so the outcome is unknown, not failed.
       if (delivered === 0) throw unknown ? new ProviderOutcomeUnknown(shortError(last)) : new Error(shortError(last));
     }
@@ -470,10 +489,15 @@ export function createNotificationService(db: Db, opts: { now?: () => Date; prov
     },
 
     /** An operator's answer for one unconfirmed row after checking the provider's log: it was delivered (`sent`) or it was not (`failed`, which `retryFailed` may then send). */
-    async resolveUnconfirmed(input: { id: string; outcome: "sent" | "not_delivered" }): Promise<void> {
+    async resolveUnconfirmed(input: { id: string; attempts: number; outcome: "sent" | "not_delivered" }): Promise<void> {
       const set = input.outcome === "sent" ? { status: "sent", sentAt: now(), error: null } : { status: "failed", error: "confirmed not delivered by an operator" };
-      const rows = await db.update(notification).set(set).where(and(eq(notification.id, input.id), eq(notification.status, "unconfirmed"))).returning({ id: notification.id });
-      if (rows.length === 0) throw new ServiceError("not_found", "No unconfirmed notification with that id.");
+      // The answer is about one attempt: a row retried since the operator looked is a different send.
+      const rows = await db
+        .update(notification)
+        .set(set)
+        .where(and(eq(notification.id, input.id), eq(notification.status, "unconfirmed"), eq(notification.attempts, input.attempts)))
+        .returning({ id: notification.id });
+      if (rows.length === 0) throw new ServiceError("not_found", "No unconfirmed notification with that id and attempt.");
     },
 
     /** Puts failed external rows back in the queue (for example after fixing a provider key). Returns how many. Unconfirmed rows are not touched. */

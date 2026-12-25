@@ -1556,3 +1556,54 @@ The 2026-12-17 UI slice above was not in this repository: `/teacher-payouts` was
 - **Deploy.** The API and admin app together.
 - **Mock files.** `lib/teacher-payouts-data.ts` and `lib/commissions-data.ts` have no other importers and can be deleted.
 - **Known gap, not changed here.** `createDefaultApi` gives the payment service only the content hooks. The commission hooks (and the access hooks) are used by tests alone, so verifying a payment in the running app records no commission, and "Ready to pay" stays empty on real data.
+
+### 2026-12-24 — Payment hooks connected in the running API (H1, H7, C9)
+
+`createDefaultApi` gave the payment service only the content hooks, so commission and the access re-check ran in tests alone. This closes the gap noted on 2026-12-23.
+
+- **Now, inside the payment's transaction:** commission accrues on verify and cash (while the commissions module is on) and is reversed on void; the content purchase settles as before; the student's overdue state is re-checked (restrict or restore, labels, overdue notices). A failure in any of them rolls the payment action back.
+- **Not caught up.** Payments verified before this is deployed have no commission entries. Restrictions are put right by the next daily overdue job.
+- **Deploy** every app that serves the API (`apps/admin` and `apps/web`). No schema change.
+- **Test.** `default.test.ts` pays and voids over HTTP against the assembled API, so a missing hook fails it.
+
+## 2026-12-24 — Admin Content Library on live data
+
+- **Screen.** `/content-library` reads the server: search by title or lecturer; filters by kind, access, status, lecturer and branch; 20 per page. An item opens in a sheet with edit, publish and archive, add branch, and add to or remove from a course (with a new section if wanted).
+- **Kinds.** The screen creates recordings and physical books. Files cannot be added: there is no upload or storage yet. Sections cannot be renamed, reordered or deleted, items cannot be deleted and branches cannot be removed.
+- **Reads (new).** `GET /admin/content/items`, `/items/:id`, `/options` (`content-admin.ts`). Staff with `content.manage` in every branch see everything; a branch manager sees items listed in their branches and may change one only if they hold all of them. The file storage key is never returned.
+- **Link.** `PATCH /items/:id` also takes `externalUrl`, for recordings only, `http`/`https`.
+- **Module switch (fix, K).** `content_store` off now stops only what is sold: buying, cancelling, handing over, and any action on a paid item. Paid items and purchases are hidden from lists until it is on again. Recordings and notes that are not paid keep working. Before, every content action was refused.
+- **Audit.** `content.create`, `update`, `publish`, `archive`, `branches`, `attach`, `detach` and `section_create` are written, with the actor.
+- **Still mock.** Purchases (so `lib/content-data.ts` stays). No migration. **Deploy** `apps/admin` and `apps/web`.
+
+## 2026-12-24 — Admin Purchases on live data, with a desk sale
+
+- **Screen.** `/purchases` reads the server: search by student, student number or item; filters by status, handover, channel, branch and purchase day (organization time zone); 20 per page; cards count everything the person can see. Invoices have no number, so there is no invoice search.
+- **Desk sale (new).** `POST /admin/content/purchases` makes a pending purchase and its invoice (7 days) for a published paid item listed in the branch. The money is taken on the Payments screen. A purchase already waiting is returned, not duplicated.
+- **Actions.** Hand over (paid books) and cancel (pending, no payment) from the purchase's sheet, each confirmed first. Refunds and undoing a handover are not provided.
+- **Payment reversed (new).** A book handed over whose invoice is no longer paid because a payment was voided is flagged and can be filtered. The purchase stays paid (F6).
+- **Reads (new).** `GET /admin/content/purchases`, `/purchases/:id`, `/sale-options`, `/sale-students` (`purchases-admin.ts`), all under `content.handover` in the branch. With `content_store` off, records stay readable; selling, cancelling and handing over are refused.
+- **Audit.** `content_purchase.create`, `cancel` and `hand_over`, including purchases students make themselves.
+- **Not connected.** The student portal's materials screen is still a demo. No migration. **Deploy** `apps/admin` and `apps/web`.
+
+## 2026-12-25 — review fixes 14 (CodeRabbit)
+
+Messages: each message is stamped after the last one in its conversation (the thread row is locked while sending). The thread answer now carries
+`hasIncoming`. On screen: nothing is marked read before the account is known; "read" and "unread" run in the order asked; a send still in flight
+blocks a second one after switching conversations; lists stop at 5,000 and say so; "Yesterday" is the previous calendar day.
+
+Notifications: the lease is checked again after the attempt is recorded, and the record is taken back when no provider was called.
+`resolveUnconfirmed` now needs the attempt number. The sheet says "Send started".
+
+Payouts: a slow "Refresh totals" reply is not shown on a different payout.
+
+No migration. The two payout commission findings were already fixed by the commission wiring slice.
+
+## 2026-12-25 — Dashboard on real data
+
+`GET /admin/dashboard` (period, optional branch) and `GET /admin/dashboard/menu`, both staff only and read only. Each panel follows its own screen's
+rule and is null, never zero, without it: students `students.read`; courses and sessions the staff branches of the Courses and Timetable screens;
+payments, collections and recent payments `payments.verify`; overdue `invoices.read` (past due and still owing, as the overdue report counts).
+Collections go by the paid day, falling back to the submitted day in the organization's time zone, and leave out voided payments.
+
+The menu's made-up counts are gone; Payments shows the number waiting for verification to people who can verify. No migration.

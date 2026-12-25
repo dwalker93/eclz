@@ -9,15 +9,17 @@ import {
   LockIcon,
   PackageCheckIcon,
   PackageOpenIcon,
+  TriangleAlertIcon,
   type LucideIcon,
 } from "lucide-react"
 
 import {
-  purchaseChannelLabels,
-  purchaseStatusLabels,
-  type PurchaseChannel,
-  type PurchaseStatus,
-} from "@/lib/purchases-data"
+  channelLabels,
+  handoverLabels,
+  statusLabels,
+  type HandoverState,
+} from "@/hooks/purchases/purchase-view"
+import type { PurchaseChannel, PurchaseStatus } from "@/hooks/purchases/types"
 
 type Config = { icon: LucideIcon; className: string }
 
@@ -52,22 +54,27 @@ const statusConfig: Record<PurchaseStatus, Config> = {
   },
 }
 
-const handoverConfig: Record<"done" | "pending" | "blocked" | "na", Config> = {
+const handoverConfig: Record<HandoverState, Config> = {
   done: {
     icon: PackageCheckIcon,
     className:
       "border-emerald-600/20 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/20 dark:text-emerald-400",
   },
-  pending: {
+  waiting: {
     icon: PackageOpenIcon,
     className:
       "border-amber-600/20 bg-amber-500/10 text-amber-700 dark:border-amber-400/20 dark:text-amber-400",
   },
-  blocked: {
+  reversed: {
+    icon: TriangleAlertIcon,
+    className:
+      "border-red-600/20 bg-red-500/10 text-red-700 dark:border-red-400/20 dark:text-red-400",
+  },
+  locked: {
     icon: LockIcon,
     className: "border-border bg-muted text-muted-foreground",
   },
-  na: {
+  none: {
     icon: BookOpenIcon,
     className: "border-border bg-muted text-muted-foreground",
   },
@@ -105,7 +112,7 @@ export function PurchaseChannelBadge({
   return (
     <StatusBadge
       config={channelConfig[channel]}
-      label={purchaseChannelLabels[channel]}
+      label={channelLabels[channel]}
       className={className}
     />
   )
@@ -121,32 +128,31 @@ export function PurchaseStatusBadge({
   return (
     <StatusBadge
       config={statusConfig[status]}
-      label={purchaseStatusLabels[status]}
+      label={statusLabels[status]}
       className={className}
     />
   )
+}
+
+const handoverText: Record<HandoverState, string> = {
+  done: handoverLabels.done,
+  waiting: handoverLabels.waiting,
+  reversed: handoverLabels.reversed,
+  locked: "Waiting for payment",
+  none: "No handover",
 }
 
 export function HandoverBadge({
   state,
   className,
 }: {
-  state: "done" | "pending" | "blocked" | "na"
+  state: HandoverState
   className?: string
 }) {
-  const label =
-    state === "done"
-      ? "Handed over"
-      : state === "pending"
-        ? "Handover pending"
-        : state === "blocked"
-          ? "Handover locked"
-          : "Not a physical book"
-
   return (
     <StatusBadge
       config={handoverConfig[state]}
-      label={label}
+      label={handoverText[state]}
       className={className}
     />
   )

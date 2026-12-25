@@ -45,8 +45,11 @@ export function PayoutDetailSheet({ payoutId, onClose, onDone }: Props) {
   const refresh = useRefreshPayout()
   const data = query.data
   const payout = data?.payout
+  // The payout on screen now, so a slow reply for another one is not shown here.
+  const shown = useRef(payoutId)
 
   useEffect(() => {
+    shown.current = payoutId
     setAction(null)
     setMessage(null)
   }, [payoutId])
@@ -55,6 +58,7 @@ export function PayoutDetailSheet({ payoutId, onClose, onDone }: Props) {
     setMessage(null)
     try {
       const { pulledReversals: n } = await refresh.mutateAsync(id)
+      if (shown.current !== id) return
       setMessage({
         error: false,
         text:
@@ -63,6 +67,7 @@ export function PayoutDetailSheet({ payoutId, onClose, onDone }: Props) {
             : `Totals updated: ${n} ${n === 1 ? "amount was" : "amounts were"} taken back for voided payments.`,
       })
     } catch (e) {
+      if (shown.current !== id) return
       setMessage({
         error: true,
         text: e instanceof Error ? e.message : "Could not refresh the totals.",
@@ -176,12 +181,12 @@ export function PayoutDetailSheet({ payoutId, onClose, onDone }: Props) {
                     <Button
                       variant="outline"
                       onClick={() => void refreshTotals(payout.id)}
-                      disabled={refresh.isPending}
+                      disabled={refresh.isPending && refresh.variables === payout.id}
                     >
                       <RefreshCwIcon
                         data-icon="inline-start"
                         className={
-                          refresh.isPending ? "animate-spin" : undefined
+                          refresh.isPending && refresh.variables === payout.id ? "animate-spin" : undefined
                         }
                       />
                       Refresh totals

@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { api } from "@/lib/api-client"
 import { listQuery } from "./message-view"
@@ -41,15 +41,29 @@ export function useStaff(search: string, enabled: boolean) {
   })
 }
 
-function useWrite<T, R>(send: (input: T) => Promise<R>) {
+function useWrite<T, R>(send: (input: T) => Promise<R>, options?: { mutationKey?: readonly unknown[]; scope?: { id: string } }) {
   const queryClient = useQueryClient()
-  return useMutation({ mutationFn: send, onSettled: () => queryClient.invalidateQueries({ queryKey: root }) })
+  return useMutation({ mutationFn: send, onSettled: () => queryClient.invalidateQueries({ queryKey: root }), ...options })
 }
+
+/** Marking read and unread run one after another, in the order asked, so a slow "read" cannot undo a later "unread". */
+const readState = { scope: { id: "messages-read-state" } }
 
 export const useCreateThread = () => useWrite((body: NewThread) => api<{ id: string }>("/admin/message-threads", { method: "POST", body }))
 
-export const useSendMessage = () => useWrite(({ id, body }: { id: string; body: string }) => api(`/admin/message-threads/${id}/messages`, { method: "POST", body: { body } }))
+const sendKey = (id: string) => [...root, "send", id] as const
 
-export const useMarkRead = () => useWrite(({ id, upTo }: { id: string; upTo: string }) => api(`/admin/message-threads/${id}/read`, { method: "POST", body: { upTo } }))
+/**
+ * Sending in one conversation. `busy` and `isBusy` count a send started before the reader switched away and came back, which the mutation's own state
+ * does not know about.
+ */
+export function useSendMessage(id: string) {
+  const queryClient = useQueryClient()
+  const send = useWrite((body: string) => api(`/admin/message-threads/${id}/messages`, { method: "POST", body: { body } }), { mutationKey: sendKey(id) })
+  const busy = useIsMutating({ mutationKey: sendKey(id) }) > 0
+  return { send, busy, isBusy: () => queryClient.isMutating({ mutationKey: sendKey(id) }) > 0 }
+}
 
-export const useMarkUnread = () => useWrite((id: string) => api(`/admin/message-threads/${id}/unread`, { method: "POST" }))
+export const useMarkRead = () => useWrite(({ id, upTo }: { id: string; upTo: string }) => api(`/admin/message-threads/${id}/read`, { method: "POST", body: { upTo } }), readState)
+
+export const useMarkUnread = () => useWrite((id: string) => api(`/admin/message-threads/${id}/unread`, { method: "POST" }), readState)

@@ -1,25 +1,9 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
-import type { ReactNode } from "react"
+import { useEffect, useState } from "react"
 
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
-import {
-  Card,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@workspace/ui/components/card"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@workspace/ui/components/dropdown-menu"
+import { Card } from "@workspace/ui/components/card"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
 import {
@@ -38,737 +22,337 @@ import {
   TableHeader,
   TableRow,
 } from "@workspace/ui/components/table"
-import {
-  ClockIcon,
-  CopyIcon,
-  EllipsisVerticalIcon,
-  EyeIcon,
-  InfoIcon,
-  PackageCheckIcon,
-  RefreshCwIcon,
-  SearchIcon,
-  ShoppingCartIcon,
-  StoreIcon,
-  WalletIcon,
-  XIcon,
-} from "lucide-react"
+import { PlusIcon, RefreshCwIcon, ShieldAlertIcon, XIcon } from "lucide-react"
 
-import { CONTENT_STORE_MODULE_MOCK } from "@/lib/content-data"
-import { formatLkr } from "@/lib/courses-data"
-import { PurchaseHandoverDialog } from "@/components/purchases/purchase-handover-dialog"
 import { PurchaseDetailSheet } from "@/components/purchases/purchase-detail-sheet"
+import { PurchaseSaleDialog } from "@/components/purchases/purchase-sale-dialog"
+import { HandoverBadge, PurchaseStatusBadge } from "@/components/purchases/purchase-status-badge"
+import { accessState, money } from "@/hooks/payouts/payout-view"
 import {
-  HandoverBadge,
-  PurchaseChannelBadge,
-  PurchaseStatusBadge,
-} from "@/components/purchases/purchase-status-badge"
-import {
-  canHandOver,
-  contentPurchases,
-  getHandoverState,
-  purchaseBranchFilterOptions,
-  purchaseChannelFilterOptions,
-  purchaseHandoverFilterOptions,
-  purchaseStatusFilterOptions,
-  purchaseStatusLabels,
-  type ContentPurchaseRecord,
-} from "@/lib/purchases-data"
-import {
-  formatDateTime,
-  formatDisplayDate,
-  getInitials,
-} from "@/lib/students-data"
+  channelLabels,
+  emptyFilters,
+  handoverLabels,
+  handoverState,
+  isFiltered,
+  pageCount,
+  PURCHASE_SEARCH_MAX,
+  rangeIsReversed,
+  shownRange,
+  statusLabels,
+  whenText,
+} from "@/hooks/purchases/purchase-view"
+import type { PurchaseFilters } from "@/hooks/purchases/types"
+import { usePurchaseList, useSaleOptions } from "@/hooks/purchases/use-purchases"
 
-type HandoverOverride = {
-  handedOverAt: string
-  handedOverBy: string
-}
+const labelled = (labels: Record<string, string>, all: string) => [
+  { value: "all", label: all },
+  ...Object.entries(labels).map(([value, label]) => ({ value, label })),
+]
 
+/** Content purchases from the server: what was bought, whether it is paid and whether a book has been handed over. */
 export function PurchasesDirectory() {
-  const [handoverOverrides, setHandoverOverrides] = useState<
-    Record<string, HandoverOverride>
-  >({})
-
-  const [search, setSearch] = useState("")
-  const [channelFilter, setChannelFilter] = useState("all")
-  const [statusFilter, setStatusFilter] = useState("all")
-  const [branchFilter, setBranchFilter] = useState("all")
-  const [handoverFilter, setHandoverFilter] = useState("all")
-  const [fromDate, setFromDate] = useState("")
-  const [toDate, setToDate] = useState("")
-
-  const [detailOpen, setDetailOpen] = useState(false)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [handoverOpen, setHandoverOpen] = useState(false)
-  const [handoverId, setHandoverId] = useState<string | null>(null)
-
+  const [filters, setFilters] = useState<PurchaseFilters>(emptyFilters)
+  const [input, setInput] = useState("")
+  const [openId, setOpenId] = useState<string | null>(null)
+  const [selling, setSelling] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
 
   useEffect(() => {
-    if (!isRefreshing) return
+    const t = window.setTimeout(() => {
+      setFilters((f) => (f.search === input.trim() ? f : { ...f, search: input.trim(), page: 0 }))
+    }, 300)
+    return () => window.clearTimeout(t)
+  }, [input])
 
-    const timer = window.setTimeout(() => {
-      setIsRefreshing(false)
-      setNotice(
-        "Purchases refreshed from local mock data. No server request was made."
-      )
-    }, 500)
+  const reversedRange = rangeIsReversed(filters.from, filters.to)
+  const query = usePurchaseList(filters, !reversedRange)
+  const options = useSaleOptions()
+  // Rows are shown only for an answer to the current question.
+  const data = !reversedRange && !query.isPlaceholderData ? query.data : undefined
+  const total = data?.total ?? 0
+  const range = data ? shownRange(filters.page, data.purchases.length, total) : null
+  const access = accessState(query.error) ?? accessState(options.error)
 
-    return () => window.clearTimeout(timer)
-  }, [isRefreshing])
+  // A page past the end (a row left the filter) falls back to the last one.
+  useEffect(() => {
+    if (data && filters.page > pageCount(data.total) - 1)
+      setFilters((f) => ({ ...f, page: pageCount(data.total) - 1 }))
+  }, [data, filters.page])
 
-  const purchases = useMemo<ContentPurchaseRecord[]>(() => {
-    return contentPurchases.map((purchase) => {
-      const override = handoverOverrides[purchase.id]
-      return override
-        ? {
-            ...purchase,
-            handedOverAt: override.handedOverAt,
-            handedOverBy: override.handedOverBy,
-          }
-        : purchase
-    })
-  }, [handoverOverrides])
+  const set = <K extends keyof PurchaseFilters>(key: K, value: PurchaseFilters[K]) =>
+    setFilters((f) => ({ ...f, [key]: value, page: 0 }))
 
-  const query = search.trim().toLowerCase()
-  const hasActiveFilters =
-    search.length > 0 ||
-    channelFilter !== "all" ||
-    statusFilter !== "all" ||
-    branchFilter !== "all" ||
-    handoverFilter !== "all" ||
-    fromDate !== "" ||
-    toDate !== ""
+  const selects = [
+    { key: "status", label: "Status", options: labelled(statusLabels, "All statuses") },
+    { key: "handover", label: "Handover", options: labelled(handoverLabels, "Any handover") },
+    { key: "channel", label: "Channel", options: labelled(channelLabels, "Online and physical") },
+    {
+      key: "branchId",
+      label: "Branch",
+      options: [
+        { value: "all", label: "All branches" },
+        ...(options.data?.branches.map((b) => ({ value: b.id, label: b.name })) ?? []),
+      ],
+    },
+  ] as const
 
-  const filtered = useMemo(() => {
-    return purchases.filter((purchase) => {
-      if (channelFilter !== "all" && purchase.channel !== channelFilter) {
-        return false
-      }
-      if (statusFilter !== "all" && purchase.status !== statusFilter) {
-        return false
-      }
-      if (branchFilter !== "all" && purchase.branchId !== branchFilter) {
-        return false
-      }
-
-      if (handoverFilter !== "all") {
-        const state = getHandoverState(purchase)
-        if (handoverFilter === "not_applicable" && state !== "na") return false
-        if (handoverFilter === "pending" && state !== "pending") return false
-        if (handoverFilter === "blocked" && state !== "blocked") return false
-        if (handoverFilter === "done" && state !== "done") return false
-      }
-
-      const purchasedOn = purchase.purchasedAt.slice(0, 10)
-      if (fromDate !== "" && purchasedOn < fromDate) return false
-      if (toDate !== "" && purchasedOn > toDate) return false
-
-      if (query.length === 0) return true
-
-      return [
-        purchase.studentName,
-        purchase.studentNo,
-        purchase.contentTitle,
-        purchase.reference,
-        purchase.invoiceNo ?? "",
-        purchase.branchName,
-      ].some((value) => value.toLowerCase().includes(query))
-    })
-  }, [
-    purchases,
-    channelFilter,
-    statusFilter,
-    branchFilter,
-    handoverFilter,
-    fromDate,
-    toDate,
-    query,
-  ])
-
-  const usage = useMemo(
-    () => ({
-      total: purchases.length,
-      paid: purchases.filter((purchase) => purchase.status === "paid").length,
-      pending: purchases.filter((purchase) => purchase.status === "pending")
-        .length,
-      handoverPending: purchases.filter(
-        (purchase) => getHandoverState(purchase) === "pending"
-      ).length,
-      handedOver: purchases.filter(
-        (purchase) => getHandoverState(purchase) === "done"
-      ).length,
-    }),
-    [purchases]
+  const heading = (
+    <div className="flex flex-col gap-1">
+      <h1 className="text-2xl font-semibold tracking-tight">Purchases</h1>
+      <p className="max-w-2xl text-sm text-muted-foreground">
+        Items students have bought. A purchase turns paid when its invoice is paid; books are then handed over.
+      </p>
+    </div>
   )
 
-  const selectedPurchase = selectedId
-    ? (purchases.find((purchase) => purchase.id === selectedId) ?? null)
-    : null
-  const handoverPurchase = handoverId
-    ? (purchases.find((purchase) => purchase.id === handoverId) ?? null)
-    : null
-
-  function clearFilters() {
-    setSearch("")
-    setChannelFilter("all")
-    setStatusFilter("all")
-    setBranchFilter("all")
-    setHandoverFilter("all")
-    setFromDate("")
-    setToDate("")
-  }
-
-  function openDetail(purchase: ContentPurchaseRecord) {
-    setSelectedId(purchase.id)
-    setDetailOpen(true)
-  }
-
-  function openHandover(purchase: ContentPurchaseRecord) {
-    setDetailOpen(false)
-    setHandoverId(purchase.id)
-    setHandoverOpen(true)
-  }
-
-  function handleHandoverConfirm(
-    purchase: ContentPurchaseRecord,
-    _staffId: string,
-    staffName: string,
-    date: string
-  ) {
-    setHandoverOverrides((previous) => ({
-      ...previous,
-      [purchase.id]: {
-        handedOverAt: `${date}T12:00:00+05:30`,
-        handedOverBy: staffName,
-      },
-    }))
-    setNotice(
-      `${purchase.contentTitle} handed over to ${purchase.studentName} by ${staffName} on ${formatDisplayDate(
-        date
-      )}. Local demo only — nothing was saved.`
+  if (access === "forbidden") {
+    return (
+      <main className="mx-auto size-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
+        <div className="flex flex-col gap-6">
+          {heading}
+          <Card className="py-0">
+            <div role="status" className="flex flex-col items-center gap-3 px-6 py-16 text-center">
+              <ShieldAlertIcon className="size-6 text-muted-foreground" aria-hidden="true" />
+              <p className="text-base font-medium">You do not have permission</p>
+              <p className="max-w-md text-sm text-muted-foreground">
+                Purchases need the “hand over content” permission.
+              </p>
+            </div>
+          </Card>
+        </div>
+      </main>
     )
-    setHandoverOpen(false)
-    setHandoverId(null)
   }
 
-  async function copyReference(purchase: ContentPurchaseRecord) {
-    try {
-      await navigator.clipboard.writeText(purchase.reference)
-      setNotice(`${purchase.reference} copied to the clipboard.`)
-    } catch {
-      setNotice(`Purchase reference: ${purchase.reference}`)
-    }
-  }
+  const cards = [
+    { label: "Purchases", value: data?.summary.total },
+    { label: "Paid", value: data?.summary.paid },
+    { label: "Pending", value: data?.summary.pending },
+    { label: "Waiting for handover", value: data?.summary.waiting },
+  ]
 
   return (
     <main className="mx-auto size-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
       <div className="flex flex-col gap-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex flex-col gap-1">
-            <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
-              Purchases
-              <Badge variant="outline" className="rounded-full">
-                <StoreIcon aria-hidden="true" />
-                {CONTENT_STORE_MODULE_MOCK.label}
-              </Badge>
-            </h1>
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              Order register built from <code>content_purchase</code> and linked
-              to a student, content item, branch and invoice. Payment state and
-              physical handover are kept separate. Nothing on this page is
-              saved.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={() => setIsRefreshing(true)}
-              disabled={isRefreshing}
-            >
-              <RefreshCwIcon
-                data-icon="inline-start"
-                className={isRefreshing ? "animate-spin" : undefined}
-              />
-              {isRefreshing ? "Refreshing" : "Refresh"}
-            </Button>
-          </div>
+          {heading}
+          <Button onClick={() => setSelling(true)} disabled={!options.data?.storeOn}>
+            <PlusIcon data-icon="inline-start" />
+            Sell an item
+          </Button>
         </div>
 
+        {options.data && !options.data.storeOn ? (
+          <p role="status" className="rounded-lg border bg-muted/40 px-4 py-3 text-sm">
+            The content store is switched off. Past purchases are shown, but nothing can be sold, cancelled or handed
+            over until it is switched on.
+          </p>
+        ) : null}
+
         {notice ? (
-          <div
-            role="status"
-            className="flex items-start justify-between gap-3 rounded-lg border bg-muted/40 px-4 py-3 text-sm"
-          >
-            <div className="flex items-start gap-2">
-              <InfoIcon
-                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <span>{notice}</span>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => setNotice(null)}
-              aria-label="Dismiss notice"
-            >
+          <div role="status" className="flex items-start justify-between gap-3 rounded-lg border bg-muted/40 px-4 py-3 text-sm">
+            <span>{notice}</span>
+            <Button variant="ghost" size="icon-xs" onClick={() => setNotice(null)} aria-label="Dismiss notice">
               <XIcon />
             </Button>
           </div>
         ) : null}
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <SummaryCard
-            icon={<ShoppingCartIcon aria-hidden="true" />}
-            value={usage.total}
-            label="Purchases"
-            hint={`${usage.paid} paid · ${usage.pending} pending`}
-          />
-          <SummaryCard
-            icon={<WalletIcon aria-hidden="true" />}
-            value={usage.paid}
-            label="Paid"
-            hint="Grants access"
-          />
-          <SummaryCard
-            icon={<ClockIcon aria-hidden="true" />}
-            value={usage.pending}
-            label="Pending"
-            hint="No access until paid"
-          />
-          <SummaryCard
-            icon={<PackageCheckIcon aria-hidden="true" />}
-            value={usage.handoverPending}
-            label="Handover pending"
-            hint={`${usage.handedOver} handed over`}
-          />
-        </div>
-
-        <Card className="gap-0 py-4">
-          <div className="flex flex-col gap-3 px-4 sm:px-6">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-col gap-0.5">
-                <span className="text-sm font-medium">Filters</span>
-                <span className="text-xs text-muted-foreground">
-                  Filter by channel, status, branch, purchase date or handover
-                  state.
-                </span>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={clearFilters}
-                disabled={!hasActiveFilters}
-              >
-                Reset
-              </Button>
-            </div>
-
-            <div className="flex flex-col gap-2 lg:flex-row lg:items-end">
-              <div className="relative flex-1">
-                <SearchIcon
-                  className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <Input
-                  type="search"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search by student, content, reference or invoice"
-                  aria-label="Search purchases"
-                  className="pl-8"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="flex flex-col gap-1">
-                  <Label
-                    htmlFor="purchases-from"
-                    className="text-xs text-muted-foreground"
-                  >
-                    Purchased from
-                  </Label>
-                  <Input
-                    id="purchases-from"
-                    type="date"
-                    value={fromDate}
-                    onChange={(event) => setFromDate(event.target.value)}
-                    className="w-full sm:w-40"
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label
-                    htmlFor="purchases-to"
-                    className="text-xs text-muted-foreground"
-                  >
-                    Purchased to
-                  </Label>
-                  <Input
-                    id="purchases-to"
-                    type="date"
-                    value={toDate}
-                    onChange={(event) => setToDate(event.target.value)}
-                    className="w-full sm:w-40"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              <Select
-                items={purchaseChannelFilterOptions}
-                value={channelFilter}
-                onValueChange={(value) => setChannelFilter(value ?? "all")}
-              >
-                <SelectTrigger
-                  className="w-full"
-                  aria-label="Filter by channel"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {purchaseChannelFilterOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <Select
-                items={purchaseStatusFilterOptions}
-                value={statusFilter}
-                onValueChange={(value) => setStatusFilter(value ?? "all")}
-              >
-                <SelectTrigger className="w-full" aria-label="Filter by status">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {purchaseStatusFilterOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <Select
-                items={purchaseBranchFilterOptions}
-                value={branchFilter}
-                onValueChange={(value) => setBranchFilter(value ?? "all")}
-              >
-                <SelectTrigger className="w-full" aria-label="Filter by branch">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {purchaseBranchFilterOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <Select
-                items={purchaseHandoverFilterOptions}
-                value={handoverFilter}
-                onValueChange={(value) => setHandoverFilter(value ?? "all")}
-              >
-                <SelectTrigger
-                  className="w-full"
-                  aria-label="Filter by handover state"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {purchaseHandoverFilterOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-        </Card>
+        <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {cards.map((c) => (
+            <Card key={c.label} className="gap-1 px-4 py-4">
+              <dt className="text-sm text-muted-foreground">{c.label}</dt>
+              <dd className="text-2xl font-semibold tabular-nums">{c.value ?? "—"}</dd>
+            </Card>
+          ))}
+        </dl>
 
         <Card className="gap-0 py-0">
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b px-4 py-4 sm:px-6">
-            <div className="flex flex-col gap-0.5">
-              <CardTitle className="flex items-center gap-2">
-                <ShoppingCartIcon
-                  className="size-4 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                Purchase register
-              </CardTitle>
-              <CardDescription>
-                {filtered.length} of {purchases.length}{" "}
-                {purchases.length === 1 ? "purchase" : "purchases"}
-                {usage.handoverPending > 0
-                  ? ` · ${usage.handoverPending} awaiting handover`
-                  : ""}
-              </CardDescription>
+          <div className="flex flex-wrap items-end gap-3 border-b px-4 py-3 sm:px-6">
+            <div className="flex min-w-48 flex-1 flex-col gap-1.5">
+              <Label htmlFor="purchase-search">Search</Label>
+              <Input
+                id="purchase-search"
+                type="search"
+                value={input}
+                maxLength={PURCHASE_SEARCH_MAX}
+                placeholder="Student, student number or item"
+                onChange={(e) => setInput(e.target.value)}
+              />
             </div>
-          </CardHeader>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="purchase-from">Bought from</Label>
+              <Input id="purchase-from" type="date" value={filters.from} onChange={(e) => set("from", e.target.value)} />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="purchase-to">to</Label>
+              <Input id="purchase-to" type="date" value={filters.to} onChange={(e) => set("to", e.target.value)} />
+            </div>
+            {selects.map((s) => (
+              <Select
+                key={s.key}
+                items={[...s.options]}
+                value={filters[s.key]}
+                onValueChange={(v) => set(s.key, (v ?? "all") as never)}
+              >
+                <SelectTrigger aria-label={s.label} className="w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {s.options.map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {o.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ))}
+            {isFiltered(filters) || input ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setInput("")
+                  setFilters(emptyFilters)
+                }}
+              >
+                Clear
+              </Button>
+            ) : null}
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={query.isFetching || reversedRange}
+              onClick={() => {
+                void query.refetch()
+                void options.refetch()
+              }}
+            >
+              <RefreshCwIcon data-icon="inline-start" className={query.isFetching ? "animate-spin" : undefined} />
+              Refresh
+            </Button>
+          </div>
 
-          {isRefreshing ? (
-            <PurchasesSkeleton />
-          ) : filtered.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
-              <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                <ShoppingCartIcon className="size-5" aria-hidden="true" />
+          {reversedRange ? (
+            <p role="alert" className="px-4 py-3 text-sm text-destructive sm:px-6">
+              The first day of the range is after the last.
+            </p>
+          ) : null}
+          {[query, options].map((q, i) =>
+            q.isError ? (
+              <div key={i} role="alert" className="flex items-center gap-3 border-b px-4 py-3 text-sm text-destructive sm:px-6">
+                <p>{q.error.message}</p>
+                <Button variant="outline" size="sm" onClick={() => void q.refetch()}>
+                  Try again
+                </Button>
               </div>
-              <div className="flex flex-col gap-1">
-                <p className="text-sm font-medium">
-                  No purchases match these filters
-                </p>
-                <p className="max-w-md text-sm text-muted-foreground">
-                  Try a different channel, status, branch, date range or
-                  handover state.
-                </p>
-              </div>
+            ) : null
+          )}
+
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="pl-4 sm:pl-6">Student</TableHead>
+                <TableHead>Item</TableHead>
+                <TableHead>Bought</TableHead>
+                <TableHead className="text-right">Price</TableHead>
+                <TableHead>Payment</TableHead>
+                <TableHead>Handover</TableHead>
+                <TableHead className="pr-4 text-right sm:pr-6">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data?.purchases.map((p) => (
+                <TableRow key={p.id}>
+                  <TableCell className="pl-4 sm:pl-6">
+                    <span className="block font-medium">{p.studentName}</span>
+                    <span className="block text-xs text-muted-foreground">{p.studentNo}</span>
+                  </TableCell>
+                  <TableCell>
+                    <span className="block">{p.contentTitle}</span>
+                    <span className="block text-xs text-muted-foreground">{p.branchName}</span>
+                  </TableCell>
+                  <TableCell>{whenText(p.purchasedAt, data.timeZone)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{money(p.price)}</TableCell>
+                  <TableCell>
+                    <PurchaseStatusBadge status={p.status} />
+                  </TableCell>
+                  <TableCell>
+                    <HandoverBadge state={handoverState(p)} />
+                  </TableCell>
+                  <TableCell className="pr-4 text-right sm:pr-6">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setOpenId(p.id)}
+                      aria-label={`Open ${p.contentTitle} for ${p.studentName}`}
+                    >
+                      Open
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {!data && !query.isError && !reversedRange ? (
+                <TableRow>
+                  <TableCell colSpan={7} className="p-4">
+                    <Skeleton className="h-8 w-full" />
+                  </TableCell>
+                </TableRow>
+              ) : null}
+              {data && data.purchases.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={7} className="h-28 text-center text-muted-foreground">
+                    {isFiltered(filters) ? "No purchases match the search and filters." : "No purchases yet."}
+                  </TableCell>
+                </TableRow>
+              ) : null}
+            </TableBody>
+          </Table>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-sm sm:px-6">
+            <p className="text-muted-foreground">
+              {range ? `Showing ${range.from}–${range.to} of ${range.total}` : data ? "No purchases to show" : ""}
+            </p>
+            <div className="flex gap-2">
               <Button
                 variant="outline"
                 size="sm"
-                onClick={clearFilters}
-                disabled={!hasActiveFilters}
+                disabled={!data || filters.page === 0}
+                onClick={() => setFilters((f) => ({ ...f, page: f.page - 1 }))}
               >
-                Clear filters
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!data || filters.page >= pageCount(total) - 1}
+                onClick={() => setFilters((f) => ({ ...f, page: f.page + 1 }))}
+              >
+                Next
               </Button>
             </div>
-          ) : (
-            <PurchasesTable
-              purchases={filtered}
-              onView={openDetail}
-              onHandOver={openHandover}
-              onCopy={copyReference}
-            />
-          )}
-
-          <div className="flex items-start gap-2 border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
-            <InfoIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              Paid status grants access; pending and cancelled do not. Physical
-              handover is a separate action, only available for paid books, and
-              records a staff member and date.
-            </span>
           </div>
         </Card>
       </div>
 
-      <PurchaseDetailSheet
-        open={detailOpen}
-        purchase={selectedPurchase}
-        onOpenChange={setDetailOpen}
-        onHandOver={openHandover}
-      />
-
-      <PurchaseHandoverDialog
-        open={handoverOpen}
-        purchase={handoverPurchase}
-        onOpenChange={(open) => {
-          setHandoverOpen(open)
-          if (!open) setHandoverId(null)
-        }}
-        onConfirm={handleHandoverConfirm}
-      />
+      {options.data ? (
+        <PurchaseSaleDialog
+          open={selling}
+          onOpenChange={setSelling}
+          options={options.data}
+          onSold={({ purchaseId, existing }) => {
+            setNotice(
+              existing
+                ? "This student already has a purchase of that item waiting for payment."
+                : "Purchase created. Take the payment on the Payments screen."
+            )
+            setOpenId(purchaseId)
+          }}
+        />
+      ) : null}
+      <PurchaseDetailSheet purchaseId={openId} onClose={() => setOpenId(null)} onDone={setNotice} />
     </main>
-  )
-}
-
-function PurchasesTable({
-  purchases,
-  onView,
-  onHandOver,
-  onCopy,
-}: {
-  purchases: ContentPurchaseRecord[]
-  onView: (purchase: ContentPurchaseRecord) => void
-  onHandOver: (purchase: ContentPurchaseRecord) => void
-  onCopy: (purchase: ContentPurchaseRecord) => void
-}) {
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead className="h-11 pl-4 text-muted-foreground sm:pl-6">
-            Student
-          </TableHead>
-          <TableHead className="text-muted-foreground">Content</TableHead>
-          <TableHead className="text-muted-foreground">Channel</TableHead>
-          <TableHead className="text-right text-muted-foreground">
-            Price
-          </TableHead>
-          <TableHead className="text-muted-foreground">Status</TableHead>
-          <TableHead className="text-muted-foreground">Purchased</TableHead>
-          <TableHead className="text-muted-foreground">Handover</TableHead>
-          <TableHead className="w-12 pr-4 text-right sm:pr-6">
-            <span className="sr-only">Actions</span>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {purchases.map((purchase) => {
-          const handoverState = getHandoverState(purchase)
-          const eligible = canHandOver(purchase)
-
-          return (
-            <TableRow key={purchase.id}>
-              <TableCell className="py-3 pl-4 sm:pl-6">
-                <button
-                  type="button"
-                  onClick={() => onView(purchase)}
-                  className="flex items-center gap-2 text-left font-medium text-card-foreground hover:underline focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-[0.65rem] font-medium text-muted-foreground">
-                    {getInitials(purchase.studentName)}
-                  </span>
-                  {purchase.studentName}
-                </button>
-                <div className="text-xs text-muted-foreground">
-                  {purchase.studentNo} · {purchase.branchName}
-                </div>
-              </TableCell>
-              <TableCell className="max-w-[220px]">
-                <span className="line-clamp-2 text-sm">
-                  {purchase.contentTitle}
-                </span>
-                <div className="text-xs text-muted-foreground">
-                  {purchase.reference}
-                </div>
-              </TableCell>
-              <TableCell>
-                <PurchaseChannelBadge channel={purchase.channel} />
-              </TableCell>
-              <TableCell className="text-right tabular-nums">
-                {formatLkr(purchase.price)}
-              </TableCell>
-              <TableCell>
-                <PurchaseStatusBadge status={purchase.status} />
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                <div className="flex flex-col gap-0.5 text-xs">
-                  <span>{formatDateTime(purchase.purchasedAt)}</span>
-                  <span>
-                    {purchase.invoiceNo
-                      ? `Invoice ${purchase.invoiceNo}`
-                      : "No invoice linked"}
-                  </span>
-                </div>
-              </TableCell>
-              <TableCell>
-                <div className="flex flex-col gap-1">
-                  <HandoverBadge state={handoverState} />
-                  {purchase.handedOverAt ? (
-                    <span className="text-xs text-muted-foreground">
-                      {formatDateTime(purchase.handedOverAt)}
-                      {purchase.handedOverBy
-                        ? ` · ${purchase.handedOverBy}`
-                        : ""}
-                    </span>
-                  ) : null}
-                </div>
-              </TableCell>
-              <TableCell className="pr-4 text-right sm:pr-6">
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Actions for ${purchase.reference}`}
-                      />
-                    }
-                  >
-                    <EllipsisVerticalIcon
-                      className="size-4"
-                      aria-hidden="true"
-                    />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-56">
-                    <DropdownMenuGroup>
-                      <DropdownMenuLabel>
-                        {purchaseStatusLabels[purchase.status]} ·{" "}
-                        {purchase.studentName}
-                      </DropdownMenuLabel>
-                      <DropdownMenuItem onClick={() => onView(purchase)}>
-                        <EyeIcon aria-hidden="true" />
-                        View details
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        disabled={!eligible}
-                        onClick={() => onHandOver(purchase)}
-                      >
-                        <PackageCheckIcon aria-hidden="true" />
-                        Hand over book (demo)
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCopy(purchase)}>
-                        <CopyIcon aria-hidden="true" />
-                        Copy reference
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem disabled>
-                        <StoreIcon aria-hidden="true" />
-                        {purchase.channel === "physical"
-                          ? "Physical item"
-                          : "Online item"}
-                      </DropdownMenuItem>
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </TableCell>
-            </TableRow>
-          )
-        })}
-      </TableBody>
-    </Table>
-  )
-}
-
-function PurchasesSkeleton() {
-  return (
-    <div className="flex flex-col">
-      {Array.from({ length: 6 }).map((_, index) => (
-        <div
-          key={index}
-          className="flex items-center gap-4 border-b px-4 py-3 last:border-0 sm:px-6"
-        >
-          <Skeleton className="h-3.5 w-44" />
-          <Skeleton className="h-3.5 w-40" />
-          <Skeleton className="h-5 w-20 rounded-full" />
-          <Skeleton className="h-3.5 w-16" />
-          <Skeleton className="h-5 w-24 rounded-full" />
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function SummaryCard({
-  icon,
-  value,
-  label,
-  hint,
-}: {
-  icon: ReactNode
-  value: number
-  label: string
-  hint: string
-}) {
-  return (
-    <Card size="sm" className="gap-1.5">
-      <CardHeader className="flex flex-row items-center gap-2">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-sm bg-primary/10 text-primary [&>svg]:size-4">
-          {icon}
-        </div>
-        <span className="text-2xl font-semibold tabular-nums">{value}</span>
-      </CardHeader>
-      <div className="flex flex-col gap-0.5 px-4">
-        <span className="text-sm font-medium">{label}</span>
-        <span className="text-xs text-muted-foreground">{hint}</span>
-      </div>
-    </Card>
   )
 }

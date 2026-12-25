@@ -14,13 +14,15 @@ import {
 } from "lucide-react"
 
 import {
-  contentAccessLabels,
-  contentKindLabels,
-  contentStatusLabels,
-  type ContentAccessType,
-  type ContentKind,
-  type ContentStatus,
-} from "@/lib/content-data"
+  accessLabels as contentAccessLabels,
+  kindLabels as contentKindLabels,
+  statusLabels as contentStatusLabels,
+} from "@/hooks/content/content-view"
+import type {
+  ContentAccess as ContentAccessType,
+  ContentKind,
+  ContentStatus,
+} from "@/hooks/content/types"
 
 type Config = { icon: LucideIcon; className: string }
 

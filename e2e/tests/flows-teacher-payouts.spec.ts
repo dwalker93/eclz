@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { stateFile } from "../lib/auth";
 import { first } from "../lib/db";
 
@@ -7,30 +7,46 @@ const id = async (q: string, args: unknown[]) => (await first<{ id: string }>(q,
 test.describe.serial("teacher payouts", () => {
   test.use({ storageState: stateFile("root") });
   let lecturer = "";
-  let entryB = "";
+  let second: { paymentId: string };
 
-  // The entries hang off the seed's verified payment, so the sheet can show the student, course and reference behind them.
-  test.beforeAll(async () => {
-    lecturer = await id("INSERT INTO lecturer (full_name) VALUES ('Payout Probe') RETURNING id", []);
-    await first("INSERT INTO course_lecturer (course_id, lecturer_id, is_primary, share_percent) SELECT id, $1, false, 50 FROM course WHERE name = 'Grade 10 Maths' RETURNING course_id", [lecturer]);
-    const rule = await id("INSERT INTO commission_rule (lecturer_id, calc_type, commission_rate, effective_from) VALUES ($1, 'percent', 10, '2026-01-01') RETURNING id", [lecturer]);
-    const allocation = await id("SELECT a.id FROM payment_allocation a JOIN payment p ON p.id = a.payment_id WHERE p.reference_no = 'E2E-REVERSE' LIMIT 1", []);
-    const add = (base: number) =>
-      id(
-        "INSERT INTO commission_entry (payment_allocation_id, rule_id, lecturer_id, entry_type, calc_type_applied, rate_applied, share_percent_applied, basis_applied, base_amount, commission_amount, teacher_amount, created_at) VALUES ($1,$2,$3,'accrual','percent',10,100,'paid',$4::numeric,$4::numeric*0.1,$4::numeric*0.9, now() - interval '2 days') RETURNING id",
-        [allocation, rule, lecturer, base],
-      );
-    await add(2000);
-    // One entry per allocation and lecturer: the second hangs off another verified payment.
-    const other = await id("SELECT a.id FROM payment_allocation a WHERE a.id <> $1 LIMIT 1", [allocation]);
-    entryB = await id(
-      "INSERT INTO commission_entry (payment_allocation_id, rule_id, lecturer_id, entry_type, calc_type_applied, rate_applied, share_percent_applied, basis_applied, base_amount, commission_amount, teacher_amount, created_at) VALUES ($1,$2,$3,'accrual','percent',10,100,'paid',1000,100,900, now() - interval '2 days') RETURNING id",
-      [other, rule, lecturer],
+  /** A lecturer teaching a course of their own at 10% commission, with one student to collect from. */
+  async function teacher(name: string) {
+    const lec = await id("INSERT INTO lecturer (full_name) VALUES ($1) RETURNING id", [name]);
+    const branch = await id("SELECT branch_id AS id FROM course WHERE name = 'Grade 10 Maths'", []);
+    const course = await id(
+      "INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) SELECT subject_id, branch_id, $1, 'program', 'self_paced', false FROM course WHERE name = 'Grade 10 Maths' RETURNING id",
+      [`${name} course`],
     );
-  });
+    await first("INSERT INTO course_lecturer (course_id, lecturer_id, is_primary, share_percent) VALUES ($1,$2,true,100) RETURNING course_id", [course, lec]);
+    await first("INSERT INTO commission_rule (lecturer_id, calc_type, commission_rate, effective_from) VALUES ($1,'percent',10,'2026-01-01') RETURNING id", [lec]);
+    const fee = await id("INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type) VALUES ($1,$2,'Package',true,'one_time_package') RETURNING id", [branch, course]);
+    return { lecturer: lec, branch, course, fee };
+  }
 
-  test("creates, approves after a changed amount, pays, and discards", async ({ page }) => {
+  /** Records a cash payment through the running API, which is what earns the commission. */
+  async function collect(page: Page, t: Awaited<ReturnType<typeof teacher>>, studentNo: string, amount: number, reference: string) {
+    const student = await id("INSERT INTO student (student_no, full_name, date_of_birth) VALUES ($1,$2,'2010-01-01') RETURNING id", [studentNo, `Student ${studentNo}`]);
+    const enrolment = await id("INSERT INTO enrollment (course_id, student_id) VALUES ($1,$2) RETURNING id", [t.course, student]);
+    const invoice = await id(
+      "INSERT INTO invoice (student_id, branch_id, issued_on, due_date, subtotal, discount_total, total, status) VALUES ($1,$2,'2026-12-01','2027-01-31',$3,0,$3,'pending') RETURNING id",
+      [student, t.branch, amount],
+    );
+    await first("INSERT INTO invoice_item (invoice_id, kind, amount, enrollment_id, fee_structure_id, description) VALUES ($1,'package_fee',$2,$3,$4,'Fee') RETURNING id", [invoice, amount, enrolment, t.fee]);
+    const res = await page.request.post("/api/v1/admin/payments/cash", {
+      headers: { origin: new URL(page.url()).origin },
+      data: { studentId: student, branchId: t.branch, amount: amount.toFixed(2), invoiceIds: [invoice], referenceNo: reference },
+    });
+    expect(res.status(), await res.text()).toBe(200);
+    return { paymentId: ((await res.json()) as { payment: { id: string } }).payment.id };
+  }
+
+  test("payments earn commission; creates, approves after a void, and pays", async ({ page }) => {
     await page.goto("/teacher-payouts");
+    const t = await teacher("Payout Probe");
+    lecturer = t.lecturer;
+    await collect(page, t, "PO-001", 2000, "PAYOUT-A");
+    second = await collect(page, t, "PO-002", 1000, "PAYOUT-B");
+    await page.reload();
     const unpaid = page.getByRole("list", { name: "Unpaid earnings" });
     await expect(unpaid.getByRole("listitem").filter({ hasText: "Payout Probe" })).toContainText("LKR 2,700.00");
     await page.getByRole("button", { name: "Create payout for Payout Probe" }).click();
@@ -46,16 +62,14 @@ test.describe.serial("teacher payouts", () => {
     const sheet = page.getByRole("dialog", { name: "Payout Probe" });
     await expect(sheet.getByText("Entries (2)")).toBeVisible();
     await expect(sheet.getByText("10% commission").first()).toBeVisible();
-    await expect(sheet.getByText("E2E-REVERSE").first()).toBeVisible();
+    await expect(sheet.getByText("PAYOUT-A").first()).toBeVisible();
 
     // A payment behind the second entry is voided while the approval is being confirmed.
     await sheet.getByRole("button", { name: "Approve" }).click();
     const confirm = page.getByRole("dialog", { name: "Approve payout" });
     await expect(confirm.getByText("You are approving LKR 2,700.00")).toBeVisible();
-    await first(
-      "INSERT INTO commission_entry (payment_allocation_id, rule_id, lecturer_id, reverses_entry_id, entry_type, calc_type_applied, rate_applied, share_percent_applied, basis_applied, base_amount, commission_amount, teacher_amount) SELECT payment_allocation_id, rule_id, lecturer_id, id, 'reversal', calc_type_applied, rate_applied, share_percent_applied, basis_applied, -base_amount, -commission_amount, -teacher_amount FROM commission_entry WHERE id = $1 RETURNING id",
-      [entryB],
-    );
+    const voided = await page.request.post(`/api/v1/admin/payments/${second.paymentId}/void`, { headers: { origin: new URL(page.url()).origin }, data: { reason: "bounced" } });
+    expect(voided.status(), await voided.text()).toBe(200);
     await confirm.getByRole("button", { name: "Approve" }).click();
     await expect(confirm.getByRole("alert")).toContainText("The amount changed");
     await expect(confirm.getByText("You are approving LKR 1,800.00")).toBeVisible();
@@ -85,15 +99,9 @@ test.describe.serial("teacher payouts", () => {
   });
 
   test("discards a draft, and its earnings return to the balance", async ({ page }) => {
-    const rule = await id("SELECT id FROM commission_rule WHERE lecturer_id = $1", [lecturer]);
-    const other = await id("INSERT INTO lecturer (full_name) VALUES ('Discard Probe') RETURNING id", []);
-    await first("INSERT INTO course_lecturer (course_id, lecturer_id, is_primary, share_percent) SELECT id, $1, false, 50 FROM course WHERE name = 'Grade 10 Maths' RETURNING course_id", [other]);
-    const rule2 = await id("INSERT INTO commission_rule (lecturer_id, calc_type, commission_rate, effective_from) VALUES ($1, 'percent', 10, '2026-01-01') RETURNING id", [other]);
-    await first(
-      "INSERT INTO commission_entry (payment_allocation_id, rule_id, lecturer_id, entry_type, calc_type_applied, rate_applied, share_percent_applied, basis_applied, base_amount, commission_amount, teacher_amount, created_at) SELECT payment_allocation_id, $2, $3, 'accrual','percent',10,100,'paid',500,50,450, now() - interval '2 days' FROM commission_entry WHERE rule_id = $1 AND entry_type = 'accrual' LIMIT 1 RETURNING id",
-      [rule, rule2, other],
-    );
     await page.goto("/teacher-payouts");
+    await collect(page, await teacher("Discard Probe"), "PO-003", 500, "PAYOUT-C");
+    await page.reload();
     await page.getByRole("button", { name: "Create payout for Discard Probe" }).click();
     await page.getByRole("dialog", { name: "Create payout" }).getByRole("button", { name: "Create draft" }).click();
     const sheet = page.getByRole("dialog", { name: "Discard Probe" });
@@ -104,6 +112,38 @@ test.describe.serial("teacher payouts", () => {
     await expect(sheet).toBeHidden();
     await expect(page.getByRole("status").filter({ hasText: "Draft discarded." })).toBeVisible();
     await expect(page.getByRole("button", { name: "Create payout for Discard Probe" })).toBeVisible();
+  });
+
+  test("a slow refresh says nothing on a payout opened meanwhile", async ({ page }) => {
+    await page.goto("/teacher-payouts");
+    await collect(page, await teacher("Slow Probe"), "PO-004", 500, "PAYOUT-D");
+    await collect(page, await teacher("Other Probe"), "PO-005", 500, "PAYOUT-E");
+    await page.reload();
+    for (const name of ["Slow Probe", "Other Probe"]) {
+      await page.getByRole("button", { name: `Create payout for ${name}` }).click();
+      await page.getByRole("dialog", { name: "Create payout" }).getByRole("button", { name: "Create draft" }).click();
+      await expect(page.getByRole("dialog", { name })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name })).toBeHidden();
+    }
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route(/payouts\/[^/]+\/refresh$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    const open = (name: string) => page.getByRole("row").filter({ hasText: name }).getByRole("button").first().click();
+    await open("Slow Probe");
+    await page.getByRole("dialog", { name: "Slow Probe" }).getByRole("button", { name: /Refresh/ }).click();
+    await page.keyboard.press("Escape");
+    await open("Other Probe");
+    const other = page.getByRole("dialog", { name: "Other Probe" });
+    await expect(other.getByRole("button", { name: /Refresh/ })).toBeEnabled();
+    const answered = page.waitForResponse(/\/refresh$/);
+    release();
+    await answered;
+    await page.waitForTimeout(1000);
+    await expect(other.getByText("Totals are up to date.")).toHaveCount(0);
   });
 
   test("a cashier is refused", async ({ browser }) => {

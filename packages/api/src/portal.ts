@@ -31,14 +31,14 @@ export function createPortalRoutes({ db, auth, content, notices, attendance, exa
 
   student_.post("/content/:id/purchase", async (c) => {
     const b = await jsonBody(c, z.object({ branchId: z.string().uuid().optional() }));
-    const r = await content.purchase({ contentId: z.string().uuid().parse(c.req.param("id")), studentId: c.get("principal").identity.studentId!, ...b });
+    const r = await content.purchase({ contentId: z.string().uuid().parse(c.req.param("id")), studentId: c.get("principal").identity.studentId!, actor: c.get("principal").userId, ...b });
     return c.json(r, 201);
   });
   student_.post("/purchases/:id/cancel", async (c) => {
     const purchaseId = z.string().uuid().parse(c.req.param("id"));
     const [p] = await db.select({ studentId: contentPurchase.studentId }).from(contentPurchase).where(eq(contentPurchase.id, purchaseId));
     if (!p || p.studentId !== c.get("principal").identity.studentId) throw new ServiceError("not_found", "Purchase not found.");
-    return c.json({ purchase: await content.cancelPurchase({ purchaseId }) });
+    return c.json({ purchase: await content.cancelPurchase({ purchaseId, actor: c.get("principal").userId }) });
   });
 
   const me = (c: { get: (k: "principal") => { identity: { studentId: string | null } } }) => c.get("principal").identity.studentId!;
