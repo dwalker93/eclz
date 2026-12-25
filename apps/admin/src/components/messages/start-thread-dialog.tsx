@@ -65,6 +65,8 @@ export function StartThreadDialog({ open, onOpenChange, onCreated }: StartThread
     if (sending.current) return
     const draft = { subject, courseId: courseId === "none" ? null : courseId, participantIds: chosen.map((p) => p.id), body }
     const found = newThreadErrors(draft)
+    // An earlier refusal from the server would otherwise be shown in place of what is wrong now.
+    create.reset()
     setErrors(found)
     if (found.length > 0) return
     sending.current = true

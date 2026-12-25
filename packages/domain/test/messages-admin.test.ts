@@ -54,7 +54,7 @@ describe("who may use messages", () => {
 
   test("people are active staff other than the caller, searched by name or email, with their roles and branches", async () => {
     const all = await service.people({ actor: amal });
-    eq(new Set(all.map((p) => p.id)), new Set([root, bimal, chathu, unnamed]));
+    eq(all.map((p) => p.id).sort(), [root, bimal, chathu, unnamed].sort());
     eq(all.find((p) => p.id === bimal), { id: bimal, name: "Bimal Silva", roles: ["student_counselor"], branches: [(await q(`SELECT name FROM branch WHERE id = $1`, [b1]))[0]!.name] });
     eq(all.find((p) => p.id === unnamed)!.name.endsWith("@example.com"), true);
     eq((await service.people({ actor: amal, search: "bimal" })).map((p) => p.id), [bimal]);
@@ -64,7 +64,7 @@ describe("who may use messages", () => {
   });
 
   test("only active staff can be added, and the request is checked", async () => {
-    for (const other of [lecturer, gone, plain, root.replace(/^./, "f")]) await fails("invalid_input", () => service.create({ actor: amal, subject: "x", participantIds: [bimal, other] }));
+    for (const other of [lecturer, gone, plain, crypto.randomUUID()]) await fails("invalid_input", () => service.create({ actor: amal, subject: "x", participantIds: [bimal, other] }));
     await fails("invalid_input", () => service.create({ actor: amal, subject: "  ", participantIds: [bimal] }));
     await fails("invalid_input", () => service.create({ actor: amal, subject: "s".repeat(201), participantIds: [bimal] }));
     await fails("invalid_input", () => service.create({ actor: amal, subject: "x", participantIds: [amal] }));
@@ -117,6 +117,31 @@ describe("a conversation", () => {
     const other = await service.create({ actor: amal, subject: "Elsewhere", participantIds: [chathu], body: "x" });
     const foreign = (await service.thread({ actor: chathu, id: other.id })).messages[0]!.id;
     await fails("not_found", () => service.markRead({ actor: chathu, id: t, upTo: foreign }));
+  });
+
+  test("messages sent at the same instant, or by a clock that stepped back, are stamped one after another", async () => {
+    let at = new Date("2026-11-18T00:00:00Z");
+    const still = createMessageService(db, { now: () => at });
+    const { id: t } = await still.create({ actor: amal, subject: "Same time", participantIds: [chathu], body: "first" });
+    const two = await still.send({ actor: amal, id: t, body: "two" });
+    at = new Date("2026-11-17T00:00:00Z");
+    await still.send({ actor: amal, id: t, body: "three" });
+    await Promise.all(["a", "b", "c", "d"].map((body) => still.send({ actor: amal, id: t, body })));
+    eq((await q(`SELECT count(*)::int AS n, count(DISTINCT sent_at)::int AS d FROM message WHERE thread_id = $1`, [t]))[0], { n: 7, d: 7 });
+    eq((await still.thread({ actor: chathu, id: t })).messages.slice(0, 3).map((m) => m.body), ["first", "two", "three"]);
+    await still.markRead({ actor: chathu, id: t, upTo: two.id });
+    eq((await read(chathu, { search: "Same time" })).threads[0]!.unread, 5, "only what was shown is read");
+    await q(`DELETE FROM message_thread WHERE id = $1`, [t]);
+  });
+
+  test("whether someone else has written is told for the whole conversation, not only the page", async () => {
+    const { id: t } = await service.create({ actor: amal, subject: "Incoming", participantIds: [chathu], body: "mine" });
+    const has = async (limit?: number) => (await service.thread({ actor: amal, id: t, limit })).hasIncoming;
+    eq(await has(), false);
+    await service.send({ actor: chathu, id: t, body: "theirs" });
+    await service.send({ actor: amal, id: t, body: "mine again" });
+    eq(await has(1), true);
+    await q(`DELETE FROM message_thread WHERE id = $1`, [t]);
   });
 
   test("a message stored with microseconds is fully read after being marked", async () => {

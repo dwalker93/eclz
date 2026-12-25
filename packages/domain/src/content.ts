@@ -18,11 +18,11 @@ import {
 } from "@workspace/db/schema";
 import { fromCents, toCents } from "@workspace/db/money";
 import { accessState } from "./access";
-import { isConstraintError } from "./audit";
+import { isConstraintError, writeAudit } from "./audit";
 import { addDays } from "./dates";
 import { insertInvoice } from "./invoicing";
 import { todayFor, todayForBilling } from "./lookups";
-import { gateModule, requireContentWide } from "./authorization";
+import { gateModule, isModuleOn, requireContentWide, requireModule } from "./authorization";
 import { ServiceError } from "./errors";
 import { type VerifiedEvent, type VoidedEvent } from "./payments";
 import { type Db, type Tx } from "./types";
@@ -74,6 +74,14 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
     return row;
   }
 
+  /** K: the content store switch covers what is sold. Recordings and notes given to a course or free to registered students stay. */
+  async function requireStoreFor(tx: Tx, accessType: string) {
+    if (accessType === "paid") await requireModule(tx, "content_store");
+  }
+
+  const audit = (tx: Tx, actor: string | null | undefined, action: string, entityId: string, before?: unknown, after?: unknown, entityType = "content") =>
+    writeAudit(tx, { actor: actor ?? null, action, entityType, entityId, before, after });
+
   async function listedBranches(tx: Tx, contentId: string): Promise<string[]> {
     return (await tx.select({ id: contentBranch.branchId }).from(contentBranch).where(eq(contentBranch.contentId, contentId)).orderBy(asc(contentBranch.branchId))).map((r) => r.id);
   }
@@ -104,6 +112,7 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
      * only be sold (paid). Only a paid item has a price, and it must be above zero. Paid and free-for-registered items must be listed in at least one branch.
      */
     async createItem(input: {
+      actor?: string;
       lecturerId: string;
       kind: ContentKind;
       title: string;
@@ -133,6 +142,7 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
       const branchIds = [...new Set(input.branchIds ?? [])];
       if (accessType !== "course" && branchIds.length === 0) throw new ServiceError("content_invalid", "List the item in at least one branch.");
       return db.transaction(async (tx) => {
+        await requireStoreFor(tx, accessType);
         const [l] = await tx.select({ id: lecturer.id }).from(lecturer).where(eq(lecturer.id, input.lecturerId));
         if (!l) throw new ServiceError("not_found", "Lecturer not found.");
         if (input.fileId) {
@@ -157,27 +167,33 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
           })
           .returning();
         if (branchIds.length) await tx.insert(contentBranch).values(branchIds.map((branchId) => ({ contentId: row!.id, branchId })));
+        await audit(tx, input.actor, "content.create", row!.id, undefined, { title: row!.title, kind: row!.kind, accessType, price: row!.price, lecturerId: row!.lecturerId, branchIds });
         return row!;
       });
     },
 
     /** Lists an item in more branches. Existing listings stay (purchases refer to them). */
-    async addBranches(input: { contentId: string; branchIds: string[] }) {
+    async addBranches(input: { actor?: string; contentId: string; branchIds: string[] }) {
       return db.transaction(async (tx) => {
-        await loadItem(tx, input.contentId, true);
+        const item = await loadItem(tx, input.contentId, true);
+        await requireStoreFor(tx, item.accessType);
+        const before = await listedBranches(tx, input.contentId);
         const found = await tx.select({ id: branch.id }).from(branch).where(inArray(branch.id, input.branchIds));
         if (found.length !== new Set(input.branchIds).size) throw new ServiceError("not_found", "A branch was not found.");
         await tx.insert(contentBranch).values([...new Set(input.branchIds)].map((branchId) => ({ contentId: input.contentId, branchId }))).onConflictDoNothing();
-        return listedBranches(tx, input.contentId);
+        const after = await listedBranches(tx, input.contentId);
+        if (after.length !== before.length) await audit(tx, input.actor, "content.branches", input.contentId, { branchIds: before }, { branchIds: after });
+        return after;
       });
     },
 
-    /** Changes the text, and the price of a paid item. A new price applies to later purchases only; each purchase keeps the price it was bought at. */
-    async updateItem(input: { actor: string; contentId: string; title?: string; description?: string | null; price?: string | number }) {
+    /** Changes the text, the link of a recording, and the price of a paid item. A new price applies to later purchases only; each purchase keeps the price it was bought at. */
+    async updateItem(input: { actor: string; contentId: string; title?: string; description?: string | null; price?: string | number; externalUrl?: string }) {
       return db.transaction(async (tx) => {
         const item = await loadItem(tx, input.contentId, true);
         // The scope check runs here, after the item row is locked: addBranches takes the same lock, so a listing added meanwhile is seen.
         await requireContentWide(tx, input.actor, "content.manage", input.contentId);
+        await requireStoreFor(tx, item.accessType);
         const set: Partial<typeof contentItem.$inferInsert> = {};
         if (input.title !== undefined) {
           if (!input.title.trim()) throw new ServiceError("content_invalid", "The title is required.");
@@ -189,8 +205,16 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
           if (!(Number(input.price) > 0)) throw new ServiceError("content_invalid", "A paid item needs a price above zero.");
           set.price = fromCents(toCents(input.price));
         }
-        if (Object.keys(set).length === 0) return item;
+        if (input.externalUrl !== undefined) {
+          if (item.kind !== "recording") throw new ServiceError("content_invalid", "Only a recording has a link.");
+          checkUrl(input.externalUrl);
+          set.externalUrl = input.externalUrl;
+        }
+        const keys = (Object.keys(set) as (keyof typeof set)[]).filter((k) => set[k] !== item[k as keyof ItemRow]);
+        if (keys.length === 0) return item;
         const [row] = await tx.update(contentItem).set(set).where(eq(contentItem.id, item.id)).returning();
+        const pick = (r: ItemRow) => Object.fromEntries(keys.map((k) => [k, r[k as keyof ItemRow]]));
+        await audit(tx, input.actor, "content.update", item.id, pick(item), pick(row!));
         return row!;
       });
     },
@@ -200,31 +224,34 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
       return db.transaction(async (tx) => {
         const item = await loadItem(tx, input.contentId, true);
         await requireContentWide(tx, input.actor, "content.manage", input.contentId);
+        await requireStoreFor(tx, item.accessType);
         const ok = (item.status === "draft" && input.status === "published") || (item.status === "published" && input.status === "archived") || (item.status === "archived" && input.status === "published");
         if (!ok) throw new ServiceError("content_invalid", `Cannot move content from ${item.status} to ${input.status}.`);
         const [row] = await tx.update(contentItem).set({ status: input.status }).where(eq(contentItem.id, item.id)).returning();
+        await audit(tx, input.actor, input.status === "published" ? "content.publish" : "content.archive", item.id, { status: item.status }, { status: input.status });
         return row!;
       });
     },
 
     // ---- courses
 
-    async createSection(input: { courseId: string; title: string; position?: number }) {
+    async createSection(input: { actor?: string; courseId: string; title: string; position?: number }) {
       if (!input.title?.trim()) throw new ServiceError("content_invalid", "The section needs a title.");
       return db.transaction(async (tx) => {
         const [c] = await tx.select({ id: course.id }).from(course).where(eq(course.id, input.courseId));
         if (!c) throw new ServiceError("not_found", "Course not found.");
         const [row] = await tx.insert(courseSection).values({ courseId: c.id, title: input.title.trim(), position: input.position ?? 0 }).returning();
+        await audit(tx, input.actor, "content.section_create", row!.id, undefined, { courseId: c.id, title: row!.title }, "course_section");
         return row!;
       });
     },
 
     /** Puts an item in a course (optionally in one of its sections). Students with effective access in the course can open it (F3a). Attaching again changes only what the caller supplies: a new position keeps the section, a new section keeps the position, and `sectionId: null` takes the item out of its section. */
-    async attachToCourse(input: { courseId: string; contentId: string; sectionId?: string | null; position?: number }) {
+    async attachToCourse(input: { actor?: string; courseId: string; contentId: string; sectionId?: string | null; position?: number }) {
       return db.transaction(async (tx) => {
         const [c] = await tx.select({ id: course.id }).from(course).where(eq(course.id, input.courseId));
         if (!c) throw new ServiceError("not_found", "Course not found.");
-        await loadItem(tx, input.contentId);
+        await requireStoreFor(tx, (await loadItem(tx, input.contentId)).accessType);
         if (input.sectionId) {
           const [sec] = await tx.select().from(courseSection).where(and(eq(courseSection.id, input.sectionId), eq(courseSection.courseId, c.id)));
           if (!sec) throw new ServiceError("content_invalid", "That section does not belong to this course.");
@@ -242,13 +269,18 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
             },
           })
           .returning();
+        await audit(tx, input.actor, "content.attach", input.contentId, undefined, { courseId: c.id, sectionId: row!.sectionId, position: row!.position });
         return row!;
       });
     },
 
-    async detachFromCourse(input: { courseId: string; contentId: string }) {
-      const rows = await db.delete(courseContent).where(and(eq(courseContent.courseId, input.courseId), eq(courseContent.contentId, input.contentId))).returning({ id: courseContent.id });
-      return rows.length;
+    async detachFromCourse(input: { actor?: string; courseId: string; contentId: string }) {
+      return db.transaction(async (tx) => {
+        await requireStoreFor(tx, (await loadItem(tx, input.contentId)).accessType);
+        const rows = await tx.delete(courseContent).where(and(eq(courseContent.courseId, input.courseId), eq(courseContent.contentId, input.contentId))).returning({ id: courseContent.id });
+        if (rows.length > 0) await audit(tx, input.actor, "content.detach", input.contentId, { courseId: input.courseId });
+        return rows.length;
+      });
     },
 
     // ---- viewing (F3)
@@ -257,6 +289,7 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
     async canViewContent(input: { studentId: string; contentId: string }) {
       return db.transaction(async (tx) => {
         const item = await loadItem(tx, input.contentId);
+        await requireStoreFor(tx, item.accessType);
         return accessFor(tx, input.studentId, item, await todayFor(tx, now()));
       });
     },
@@ -265,6 +298,7 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
     async openContent(input: { studentId: string; contentId: string }) {
       return db.transaction(async (tx) => {
         const item = await loadItem(tx, input.contentId);
+        await requireStoreFor(tx, item.accessType);
         const d = await accessFor(tx, input.studentId, item, await todayFor(tx, now()));
         if (!d.allowed) throw new ServiceError("content_not_accessible", "You do not have access to this item.");
         return { id: item.id, kind: item.kind as ContentKind, title: item.title, description: item.description, externalUrl: item.externalUrl, fileId: item.fileId, via: d.via };
@@ -280,10 +314,13 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
         const today = await todayFor(tx, now());
         const [stu] = await tx.select().from(student).where(eq(student.id, input.studentId));
         if (!stu) throw new ServiceError("not_found", "Student not found.");
+        const storeOn = await isModuleOn(tx, "content_store");
         const mine = (await tx.select({ id: studentBranch.branchId }).from(studentBranch).where(eq(studentBranch.studentId, stu.id))).map((b) => b.id);
         const enrols = await tx.select().from(enrollment).where(eq(enrollment.studentId, stu.id));
         const courseIds = enrols.filter((e) => accessState(e, today).allowed).map((e) => e.courseId);
-        const purchases = await tx.select().from(contentPurchase).where(and(eq(contentPurchase.studentId, stu.id), inArray(contentPurchase.status, ["pending", "paid"]))).orderBy(asc(contentPurchase.purchasedAt), asc(contentPurchase.id));
+        const purchases = storeOn
+          ? await tx.select().from(contentPurchase).where(and(eq(contentPurchase.studentId, stu.id), inArray(contentPurchase.status, ["pending", "paid"]))).orderBy(asc(contentPurchase.purchasedAt), asc(contentPurchase.id))
+          : [];
 
         const candidates = new Map<string, ItemRow>();
         const add = (rows: ItemRow[]) => rows.forEach((r) => candidates.set(r.id, r));
@@ -302,6 +339,7 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
         const store: { contentId: string; title: string; kind: ContentKind; price: string; branchIds: string[] }[] = [];
         const bought = new Set(purchases.map((p) => p.contentId));
         for (const item of [...candidates.values()].sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id))) {
+          if (!storeOn && item.accessType === "paid") continue;
           const d = await accessFor(tx, stu.id, item, today);
           if (d.allowed) available.push({ contentId: item.id, title: item.title, kind: item.kind as ContentKind, via: d.via });
           else if (item.accessType === "paid" && item.status === "published" && !bought.has(item.id)) {
@@ -324,9 +362,10 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
           .leftJoin(courseSection, eq(courseSection.id, courseContent.sectionId))
           .where(eq(courseContent.courseId, input.courseId))
           .orderBy(asc(sql`coalesce(${courseSection.position}, -1)`), asc(courseContent.position), asc(courseContent.id));
+        const storeOn = await isModuleOn(tx, "content_store");
         const out = [];
         for (const r of rows) {
-          if (r.i.status === "draft") continue;
+          if (r.i.status === "draft" || (!storeOn && r.i.accessType === "paid")) continue;
           const d = await accessFor(tx, input.studentId, r.i, today);
           out.push({ contentId: r.i.id, title: r.i.title, kind: r.i.kind as ContentKind, section: r.sectionTitle, canOpen: d.allowed });
         }
@@ -342,7 +381,7 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
      * branch if listed, else the only listed branch). A student with a pending purchase of the same item gets that one back; with a paid one, `already_purchased` (F5).
      * Pay it like any invoice; the purchase turns `paid` when the invoice is fully paid (see `hooks`).
      */
-    async purchase(input: { contentId: string; studentId: string; branchId?: string; dueAfterDays?: number }) {
+    async purchase(input: { actor?: string; contentId: string; studentId: string; branchId?: string; dueAfterDays?: number }) {
       try {
         return await db.transaction(async (tx) => {
           const item = await loadItem(tx, input.contentId, true);
@@ -380,6 +419,7 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
               await tx.update(contentPurchase).set({ invoiceId }).where(eq(contentPurchase.id, p!.id));
             },
           });
+          await audit(tx, input.actor, "content_purchase.create", p!.id, undefined, { contentId: item.id, studentId: stu.id, branchId, price: p!.price, invoiceId: inv.id }, "content_purchase");
           return { purchase: { ...p!, invoiceId: inv.id }, invoiceId: inv.id, existing: false };
         });
       } catch (err) {
@@ -389,7 +429,7 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
     },
 
     /** Cancels a pending purchase and its unpaid invoice. Refused once any payment is allocated to the invoice (adjust or void it instead). */
-    async cancelPurchase(input: { purchaseId: string }): Promise<typeof contentPurchase.$inferSelect> {
+    async cancelPurchase(input: { actor?: string; purchaseId: string }): Promise<typeof contentPurchase.$inferSelect> {
       // Lock order is invoice, then purchase, the same as a payment verification (it locks the invoice in loadOpenItems, then updates the purchase
       // in its hook), so the two cannot wait for each other. The invoice id comes from an unlocked read and is checked again under both locks.
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -410,6 +450,7 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
             await tx.update(invoice).set({ status: "cancelled" }).where(eq(invoice.id, p.invoiceId));
           }
           const [row] = await tx.update(contentPurchase).set({ status: "cancelled" }).where(eq(contentPurchase.id, p.id)).returning();
+          await audit(tx, input.actor, "content_purchase.cancel", p.id, { status: p.status }, { status: "cancelled" }, "content_purchase");
           return row!;
         });
         if (done) return done;
@@ -426,6 +467,7 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
         if (p.status !== "paid") throw new ServiceError("purchase_not_paid", "Hand over only after payment.");
         if (p.handedOverAt) throw new ServiceError("already_handed_over", "This item was already handed over.");
         const [row] = await tx.update(contentPurchase).set({ handedOverAt: now(), handedOverBy: input.handedOverBy }).where(eq(contentPurchase.id, p.id)).returning();
+        await audit(tx, input.handedOverBy, "content_purchase.hand_over", p.id, undefined, { handedOverAt: row!.handedOverAt }, "content_purchase");
         return row!;
       });
     },
@@ -466,8 +508,10 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
     },
   };
 }
-/** K: every content action needs the content_store module. Payment hooks pass through so money already taken still settles. */
+/** K: buying, cancelling and handing over need the content_store module; paid items are checked inside each action. Payment hooks pass through so money already taken still settles. */
 export function createContentService(db: Db, opts: { now?: () => Date } = {}) {
-  return gateModule(db, "content_store", buildContentService(db, opts));
+  const service = buildContentService(db, opts);
+  const { purchase, cancelPurchase, handOver, pendingHandovers } = service;
+  return { ...service, ...gateModule(db, "content_store", { purchase, cancelPurchase, handOver, pendingHandovers }) };
 }
 export type ContentService = ReturnType<typeof buildContentService>;

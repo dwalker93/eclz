@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { clockTime, dayHeading, dayKey, groupByDay, initials, listQuery, listTime, newThreadErrors, peopleSummary } from "./message-view"
+import { clockTime, dayHeading, dayKey, groupByDay, initials, listQuery, listTime, MAX_LIMIT, moreLimit, newThreadErrors, peopleSummary } from "./message-view"
 
 const tz = "Asia/Colombo"
 const now = new Date("2026-11-16T10:00:00Z")
@@ -15,6 +15,19 @@ describe("message view", () => {
     expect(listTime("2026-11-15T19:00:00Z", tz, now).toLowerCase()).toBe("12:30 am")
     expect(listTime("2026-11-02T10:00:00Z", tz, now)).toBe("2 Nov")
     expect(listTime("2025-11-02T10:00:00Z", tz, now)).toBe("2 Nov 2025")
+  })
+
+  test("yesterday is the calendar day before, across a clock change", () => {
+    // New York skipped an hour on 8 March 2026, so 24 hours before 00:30 on the 9th is still the 7th.
+    const after = new Date("2026-03-09T04:30:00Z")
+    expect(dayHeading("2026-03-08", "America/New_York", after)).toBe("Yesterday")
+    expect(dayHeading("2026-03-07", "America/New_York", after)).toBe("7 Mar 2026")
+  })
+
+  test("asking for more never passes what the server returns", () => {
+    expect(moreLimit(30, 30)).toBe(60)
+    expect(moreLimit(4980, 30)).toBe(MAX_LIMIT)
+    expect(MAX_LIMIT).toBe(5000)
   })
 
   test("messages group under the day they were sent", () => {

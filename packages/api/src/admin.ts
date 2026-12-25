@@ -60,6 +60,7 @@ import { addScheduleSlotRoutes } from "./admin-schedule-slots";
 import { addCommissionRuleRoutes } from "./admin-commission-rules";
 import { addGuardianRoutes } from "./admin-guardians";
 import { addAuditRoutes } from "./admin-audit";
+import { addDashboardRoutes } from "./admin-dashboard";
 import { addMoneyRoutes } from "./admin-money";
 import { addNoticeRoutes } from "./admin-notices";
 import { addNotificationRoutes } from "./admin-notifications";
@@ -218,6 +219,7 @@ export function createAdminRoutes({ db, auth, acl, accessAdmin, payments, conten
   addAttendanceRoutes(app, { db, attendance, students });
   addMoneyRoutes(app, { db, feeExceptions, promotion, payouts });
   addAuditRoutes(app, { db });
+  addDashboardRoutes(app, { db, payments });
   addNoticeRoutes(app, { notices, noticeReads });
   addNotificationRoutes(app, { notificationAdmin });
   addMessageRoutes(app, { messages });

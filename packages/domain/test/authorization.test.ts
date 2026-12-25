@@ -260,11 +260,12 @@ describe("module switches (K)", () => {
     eq(await ex.runReleaseJob(), { closed: 0, released: 0, errors: [] });
   });
 
-  test("content_store off: content actions are refused", async () => {
+  test("content_store off: selling is refused; what is not sold stays", async () => {
     await setModules({});
     const content = createContentService(db);
     await fails("module_disabled", () => content.purchase({ contentId: "x", studentId: "y" }));
-    await fails("module_disabled", () => content.listForStudent({ studentId: "y" }));
+    await fails("module_disabled", () => content.cancelPurchase({ purchaseId: "x" }));
+    await fails("module_disabled", () => content.handOver({ purchaseId: "x", handedOverBy: "y" }));
     await fails("module_disabled", () => content.pendingHandovers());
   });
 });

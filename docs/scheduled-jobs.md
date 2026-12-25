@@ -28,6 +28,6 @@ Cloudflare Cron Trigger -> apps/cron (Worker) -> POST {API_URL}/api/internal/job
 
 ## Watch for
 
-- Rows in status `unconfirmed`: a provider timed out or a dispatcher stopped mid-send, so the message may have been delivered. They are never re-sent automatically; settle them with `resolveUnconfirmed` (there is no admin screen for this yet).
+- Rows in status `unconfirmed`: a provider timed out or a dispatcher stopped mid-send, so the message may have been delivered. They are never re-sent automatically; check the provider's log, then settle them on the admin Notifications screen (or with `resolveUnconfirmed`, passing the row's `attempts` number).
 - The `dispatch` answer's `lost` and `expired` counts. Both should normally be 0.
 - The cron strings live in two places that must match: `apps/cron/wrangler.jsonc` and `SCHEDULES` in `apps/cron/src/index.ts` (a test checks this).

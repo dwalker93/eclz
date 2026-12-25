@@ -60,4 +60,84 @@ test.describe.serial("messages", () => {
 
     for (const page of [counselor, root, cashier]) await page.context().close();
   });
+
+  test("slow replies: one send per message, unread stays unread, and an old refusal does not hide a new one", async ({ browser }) => {
+    const context = await browser.newContext({ storageState: stateFile("root") });
+    const page = await context.newPage();
+    const hold = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    // Until the screen knows whose messages these are, it shows none of them, so it must not mark any read.
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let reads = 0;
+    page.on("request", (request) => {
+      if (/message-threads\/[^/]+\/read$/.test(request.url())) reads++;
+    });
+    await page.route(/\/auth\/me$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto("/messages");
+    const loaded = page.waitForResponse(/message-threads\/[^/?]+\?/);
+    await page.getByRole("button", { name: /E2E timetable/ }).click();
+    await loaded;
+    await hold(500);
+    expect(reads).toBe(0);
+    release();
+    await expect.poll(() => reads).toBe(1);
+    await page.unrouteAll({ behavior: "wait" });
+    await page.reload();
+    await page.route(/message-threads\/[^/]+\/read$/, async (route) => {
+      await hold(2000);
+      await route.continue();
+    });
+    const row = page.getByRole("button", { name: /E2E timetable/ });
+    await row.click();
+    // The "read" for opening it is still on its way.
+    await page.getByRole("button", { name: "Mark as unread" }).click();
+    await expect(page.getByText("Choose a conversation to read it and reply.")).toBeVisible();
+    await hold(1000);
+    await expect(row).toContainText("1 unread");
+    await page.unrouteAll({ behavior: "wait" });
+
+    let sends = 0;
+    await page.route(/message-threads\/[^/]+\/messages$/, async (route) => {
+      sends++;
+      await hold(2500);
+      await route.continue();
+    });
+    await row.click();
+    await page.getByLabel("Message body").fill("Sent once only");
+    await page.getByLabel("Message body").press("Enter");
+    await page.getByRole("button", { name: "New conversation" }).click();
+    await page.keyboard.press("Escape");
+    // Leave for another filter and come back, which mounts the conversation afresh.
+    await page.getByLabel("Search conversations").fill("no-such-words");
+    await expect(page.getByText("No conversations match.")).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("button", { name: "Back to inbox" }).click();
+    await page.getByLabel("Search conversations").fill("");
+    await row.click();
+    await expect(page.getByRole("button", { name: "Sending…" })).toBeDisabled();
+    await page.getByLabel("Message body").press("Enter");
+    await expect(page.getByTestId("message").filter({ hasText: "Sent once only" })).toHaveCount(1);
+    await expect(page.getByLabel("Message body")).toHaveValue("");
+    expect(sends).toBe(1);
+    await page.unrouteAll({ behavior: "wait" });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.route(/admin\/message-threads$/, (route) =>
+      route.request().method() === "POST" ? route.fulfill({ status: 400, json: { error: { code: "invalid_input", message: "Refused by the server." } } }) : route.continue(),
+    );
+    await page.getByRole("button", { name: "New conversation" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Subject").fill("Refused");
+    await dialog.getByLabel("Staff").fill("e");
+    await dialog.getByRole("checkbox").first().click();
+    await dialog.getByRole("button", { name: "Start conversation" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("Refused by the server.");
+    await dialog.getByLabel("Subject").fill("");
+    await dialog.getByRole("button", { name: "Start conversation" }).click();
+    await expect(dialog.getByRole("alert")).toHaveText("Subject is required.");
+    await context.close();
+  });
 });

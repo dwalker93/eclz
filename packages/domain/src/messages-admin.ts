@@ -195,6 +195,12 @@ export function createMessageService(db: Db, opts: { now?: () => Date } = {}) {
         .slice(0, limit)
         .reverse()
         .map((m) => ({ ...m, sentAt: m.sentAt.toISOString() }));
+      // Asked of the whole conversation: the newest page may hold only the caller's own messages.
+      const [incoming] = await db
+        .select({ id: message.id })
+        .from(message)
+        .where(and(eq(message.threadId, input.id), ne(message.senderId, input.actor)))
+        .limit(1);
       return {
         id: head!.id,
         subject: head!.subject,
@@ -202,6 +208,7 @@ export function createMessageService(db: Db, opts: { now?: () => Date } = {}) {
         participants: people,
         messages,
         hasOlder: rows.length > limit,
+        hasIncoming: incoming !== undefined,
         timezone: (await loadOrganization(db)).timezone,
       };
     },
@@ -234,8 +241,13 @@ export function createMessageService(db: Db, opts: { now?: () => Date } = {}) {
     async send(input: { actor: string; id: string; body: string }) {
       await membership(input.actor, input.id);
       const body = textOf(input.body, MESSAGE_LIMITS.body, "A message");
-      const [made] = await db.insert(message).values({ threadId: input.id, senderId: input.actor, body, sentAt: now() }).returning({ id: message.id });
-      return { id: made!.id };
+      return db.transaction(async (tx) => {
+        // "Read up to here" is a time, so no two messages in a conversation may share one. Senders take turns, and each is stamped after the last.
+        await tx.select({ id: messageThread.id }).from(messageThread).where(eq(messageThread.id, input.id)).for("update");
+        const sentAt = sql`GREATEST(${now().toISOString()}::timestamptz, (SELECT max(sent_at) + interval '1 microsecond' FROM ${message} WHERE thread_id = ${input.id}::uuid))`;
+        const [made] = await tx.insert(message).values({ threadId: input.id, senderId: input.actor, body, sentAt }).returning({ id: message.id });
+        return { id: made!.id };
+      });
     },
 
     /**

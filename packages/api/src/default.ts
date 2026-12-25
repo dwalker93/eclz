@@ -1,5 +1,6 @@
 import { createBetterAuth, createAuthService } from "@workspace/auth";
 import {
+  combineHooks, createAccessService, createCommissionService,
   createAccessControlService, createAttendanceService, createBranchService, createOrganizationService, createCommissionRuleService, createContentService, createEnrollmentService, createExamService, createGradeLevelService,
   createFeeExceptionService, createGuardianService, createNoticeService, createNoticeAdminService, createNotificationAdminService, createMessageService, createPaymentService, createInvoiceAdminService, createExamAdminService, createGuardianAdminService, createAccessAdminService, createPayoutService, createPromotionService,
   createReportService, createStudentService, createSubjectService, createLecturerService, createCourseService, createTermService, createIntakeService, createFeeStructureService, createScheduleSlotService, hmacSigner, type Db,
@@ -47,6 +48,9 @@ export function createDefaultApi(o: DefaultApiOptions) {
   });
   const auth = createAuthService(db, betterAuth, opts);
   const content = createContentService(db, opts);
+  // What follows a verified or voided payment, inside the payment's own transaction: teacher commission is earned or taken back (H1, H7), a content
+  // purchase is settled (F4), and the student's overdue restriction is checked again (C9).
+  const paymentHooks = combineHooks(createCommissionService(opts).hooks, content.hooks, createAccessService(db, opts).hooks);
   const config: ApiConfig = {
     trustedOrigins: o.trustedOrigins,
     ...(o.secureCookie === undefined ? {} : { secureCookie: o.secureCookie }),
@@ -58,7 +62,7 @@ export function createDefaultApi(o: DefaultApiOptions) {
     db,
     auth,
     acl: createAccessControlService(db),
-    payments: createPaymentService(db, { signer: hmacSigner(o.receiptSecret), hooks: content.hooks, ...opts }),
+    payments: createPaymentService(db, { signer: hmacSigner(o.receiptSecret), hooks: paymentHooks, ...opts }),
     content,
     notices: createNoticeService(db, opts),
     noticeReads: createNoticeAdminService(db, opts),

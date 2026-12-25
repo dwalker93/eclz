@@ -19,6 +19,8 @@ export type Thread = {
   participants: ThreadPerson[]
   messages: ThreadMessage[]
   hasOlder: boolean
+  /** Someone other than the caller has written here, whether or not that message is on the page. */
+  hasIncoming: boolean
   timezone: string
 }
 export type NewThread = { subject: string; participantIds: string[]; courseId: string | null; body: string }

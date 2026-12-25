@@ -90,7 +90,7 @@ export function validateTemplate(t: Template, subject: string, body: string): { 
 /** What the detail sheet says about the latest attempt when nothing was kept of it, or null when there is something to show. */
 export function attemptNote(row: Pick<DeliveryRow, "attempts" | "attemptedAt" | "status">): string | null {
   if (row.attemptedAt) return null
-  if (row.status === "queued" && row.attempts === 0) return "Not attempted yet."
+  if (row.status === "queued" && row.attempts === 0) return "No attempt has been recorded."
   if (row.attempts === 0) return "Not recorded for this message."
-  return row.status === "sending" ? "Not handed to the provider yet." : "Nothing was recorded as handed to the provider on the latest attempt."
+  return row.status === "sending" ? "No send has started yet." : "No send was recorded as started on the latest attempt."
 }

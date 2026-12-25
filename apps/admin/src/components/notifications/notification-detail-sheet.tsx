@@ -100,7 +100,7 @@ export function NotificationDetailSheet({ row, timeZone, open, onOpenChange, onD
                   ) : (
                     <>
                       <dl className="grid grid-cols-1 gap-3 rounded-lg border p-4 sm:grid-cols-2">
-                        <Field label="Handed to provider">{formatInstant(row.attemptedAt, timeZone)}</Field>
+                        <Field label="Send started">{formatInstant(row.attemptedAt, timeZone)}</Field>
                         {row.attemptedTo ? <Field label="Sent to">{row.attemptedTo}</Field> : null}
                       </dl>
                       <div className="flex flex-col gap-1 rounded-lg border bg-muted/20 p-4 text-sm">

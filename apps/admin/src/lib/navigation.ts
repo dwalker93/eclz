@@ -38,7 +38,6 @@ export type SidebarNavItem = {
   title: string
   url: string
   icon: LucideIcon
-  badge?: number
 }
 
 export type SidebarNavGroup = {
@@ -53,7 +52,6 @@ export const sidebarNav: SidebarNavGroup[] = [
         title: "Dashboard",
         url: "/",
         icon: ChartNoAxesCombinedIcon,
-        badge: 5,
       },
     ],
   },
@@ -90,7 +88,7 @@ export const sidebarNav: SidebarNavGroup[] = [
         icon: ReceiptTextIcon,
       },
       { title: "Invoices", url: "/invoices", icon: FileTextIcon },
-      { title: "Payments", url: "/payments", icon: CreditCardIcon, badge: 7 },
+      { title: "Payments", url: "/payments", icon: CreditCardIcon },
       { title: "Receipts", url: "/receipts", icon: ReceiptIcon },
       { title: "Fee Exceptions", url: "/fee-exceptions", icon: PercentIcon },
       { title: "Payment Methods", url: "/payment-methods", icon: LandmarkIcon },

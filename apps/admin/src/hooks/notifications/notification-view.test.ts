@@ -50,9 +50,9 @@ describe("placeholder spellings and attempts", () => {
 
   test("the sheet says why nothing is shown about an attempt", () => {
     expect(attemptNote({ attempts: 1, attemptedAt: "2026-11-16T00:00:00Z", status: "sent" })).toBeNull()
-    expect(attemptNote({ attempts: 0, attemptedAt: null, status: "queued" })).toBe("Not attempted yet.")
+    expect(attemptNote({ attempts: 0, attemptedAt: null, status: "queued" })).toBe("No attempt has been recorded.")
     expect(attemptNote({ attempts: 0, attemptedAt: null, status: "unconfirmed" })).toBe("Not recorded for this message.")
-    expect(attemptNote({ attempts: 2, attemptedAt: null, status: "sending" })).toBe("Not handed to the provider yet.")
+    expect(attemptNote({ attempts: 2, attemptedAt: null, status: "sending" })).toBe("No send has started yet.")
     expect(attemptNote({ attempts: 2, attemptedAt: null, status: "failed" })).toContain("latest attempt")
   })
 })

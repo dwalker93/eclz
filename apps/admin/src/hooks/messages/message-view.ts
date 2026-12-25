@@ -2,6 +2,9 @@ import type { NewThread, ThreadMessage } from "./types"
 
 export const THREAD_STEP = 30
 export const MESSAGE_STEP = 50
+/** The most the server returns in one request. */
+export const MAX_LIMIT = 5000
+export const moreLimit = (limit: number, step: number) => Math.min(limit + step, MAX_LIMIT)
 export const LIMITS = { subject: 200, body: 4000, participants: 50 }
 
 const format = (iso: string, timeZone: string, options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { timeZone, ...options }).format(new Date(iso))
@@ -13,7 +16,10 @@ export const clockTime = (iso: string, timeZone: string) => format(iso, timeZone
 
 export function dayHeading(day: string, timeZone: string, now: Date): string {
   if (day === dayKey(now.toISOString(), timeZone)) return "Today"
-  if (day === dayKey(new Date(now.getTime() - 86_400_000).toISOString(), timeZone)) return "Yesterday"
+  // One calendar day back, not 24 hours: a day with a clock change is 23 or 25 hours long.
+  const previous = new Date(`${dayKey(now.toISOString(), timeZone)}T00:00:00Z`)
+  previous.setUTCDate(previous.getUTCDate() - 1)
+  if (day === previous.toISOString().slice(0, 10)) return "Yesterday"
   return format(`${day}T00:00:00Z`, "UTC", { day: "numeric", month: "short", year: "numeric" })
 }
 
