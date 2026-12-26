@@ -18,6 +18,7 @@ import {
   PayoutActionDialog,
   type PayoutAction,
 } from "@/components/teacher-payouts/payout-action-dialogs"
+import { OpenFileButton } from "@/components/files/open-file-button"
 import { PayoutStatusBadge } from "@/components/teacher-payouts/payout-status-badge"
 import {
   dayLabel,
@@ -43,6 +44,9 @@ export function PayoutDetailSheet({ payoutId, onClose, onDone }: Props) {
   )
   const query = usePayoutDetail(payoutId)
   const refresh = useRefreshPayout()
+  // By payout: one mutation only remembers its latest call, and a second payout can be refreshed while the first still runs.
+  const inFlight = useRef(new Set<string>())
+  const [refreshing, setRefreshing] = useState<ReadonlySet<string>>(new Set())
   const data = query.data
   const payout = data?.payout
   // The payout on screen now, so a slow reply for another one is not shown here.
@@ -55,6 +59,9 @@ export function PayoutDetailSheet({ payoutId, onClose, onDone }: Props) {
   }, [payoutId])
 
   async function refreshTotals(id: string) {
+    if (inFlight.current.has(id)) return
+    inFlight.current.add(id)
+    setRefreshing(new Set(inFlight.current))
     setMessage(null)
     try {
       const { pulledReversals: n } = await refresh.mutateAsync(id)
@@ -72,6 +79,9 @@ export function PayoutDetailSheet({ payoutId, onClose, onDone }: Props) {
         error: true,
         text: e instanceof Error ? e.message : "Could not refresh the totals.",
       })
+    } finally {
+      inFlight.current.delete(id)
+      setRefreshing(new Set(inFlight.current))
     }
   }
 
@@ -157,6 +167,10 @@ export function PayoutDetailSheet({ payoutId, onClose, onDone }: Props) {
               ) : null}
             </dl>
 
+            {payout.proofFileId ? (
+              <OpenFileButton path={`/admin/payouts/${payout.id}/proof`} label="View proof of payment" />
+            ) : null}
+
             {message ? (
               <p
                 role={message.error ? "alert" : "status"}
@@ -181,12 +195,12 @@ export function PayoutDetailSheet({ payoutId, onClose, onDone }: Props) {
                     <Button
                       variant="outline"
                       onClick={() => void refreshTotals(payout.id)}
-                      disabled={refresh.isPending && refresh.variables === payout.id}
+                      disabled={refreshing.has(payout.id)}
                     >
                       <RefreshCwIcon
                         data-icon="inline-start"
                         className={
-                          refresh.isPending && refresh.variables === payout.id ? "animate-spin" : undefined
+                          refreshing.has(payout.id) ? "animate-spin" : undefined
                         }
                       />
                       Refresh totals

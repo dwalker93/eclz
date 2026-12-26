@@ -15,6 +15,7 @@ export type PayoutRow = {
   netPayable: string
   paidOn: string | null
   paymentReference: string | null
+  proofFileId: string | null
 }
 
 export type PayoutRegister = {

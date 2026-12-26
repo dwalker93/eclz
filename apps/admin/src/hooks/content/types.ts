@@ -66,6 +66,7 @@ export type CreateContentBody = {
   title: string
   description?: string
   externalUrl?: string
+  fileId?: string
   accessType: ContentAccess
   price?: string
   branchIds: string[]

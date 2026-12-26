@@ -1,4 +1,5 @@
 /** What the question dialog checks before asking the server, as plain functions. The server checks everything again and stays the authority. */
+import { fileProblem } from "@/lib/upload"
 import type { BankDetail, QuestionInput } from "./types"
 
 export const BODY_MAX = 2000
@@ -19,9 +20,11 @@ export type QuestionDraft = {
   options: OptionDraft[]
   /** Carried through an edit unchanged, so saving does not drop the image. */
   imageFileId: string | null
+  /** A picture chosen for a question that has none, sent when the form is saved. */
+  image: File | null
 }
 
-export type QuestionErrors = Partial<Record<"lecturerId" | "body" | "defaultMarks" | "explanation" | "options", string>> & { optionBodies?: Record<number, string> }
+export type QuestionErrors = Partial<Record<"lecturerId" | "body" | "defaultMarks" | "explanation" | "options" | "image", string>> & { optionBodies?: Record<number, string> }
 
 export const emptyQuestionDraft = (lecturerId = ""): QuestionDraft => ({
   lecturerId,
@@ -33,6 +36,7 @@ export const emptyQuestionDraft = (lecturerId = ""): QuestionDraft => ({
     { body: "", isCorrect: false },
   ],
   imageFileId: null,
+  image: null,
 })
 
 /** The dialog's starting values for an edit. */
@@ -43,6 +47,7 @@ export const draftFromDetail = (d: BankDetail): QuestionDraft => ({
   defaultMarks: d.question.defaultMarks,
   options: d.question.options.map((o) => ({ body: o.body, isCorrect: o.isCorrect })),
   imageFileId: d.question.imageFileId,
+  image: null,
 })
 
 export const addOption = (options: OptionDraft[]): OptionDraft[] => (options.length >= MAX_OPTIONS ? options : [...options, { body: "", isCorrect: false }])
@@ -67,6 +72,7 @@ export function moveOption(options: OptionDraft[], index: number, delta: -1 | 1)
 
 /** Whether the draft differs from where it started, so Save can wait. */
 export function draftChanged(start: QuestionDraft, now: QuestionDraft): boolean {
+  if (start.image !== now.image) return true
   if (start.lecturerId !== now.lecturerId || start.body !== now.body || start.explanation !== now.explanation) return true
   if (Number(start.defaultMarks) !== Number(now.defaultMarks) || start.options.length !== now.options.length) return true
   return start.options.some((o, i) => o.body !== now.options[i]!.body || o.isCorrect !== now.options[i]!.isCorrect)
@@ -87,6 +93,8 @@ export function validateQuestion(draft: QuestionDraft, needLecturer: boolean): {
   if (draft.explanation.trim().length > EXPLANATION_MAX) errors.explanation = `Keep the explanation within ${EXPLANATION_MAX} characters.`
 
   if (draft.options.length < MIN_OPTIONS || draft.options.length > MAX_OPTIONS) errors.options = `A question needs ${MIN_OPTIONS} to ${MAX_OPTIONS} options.`
+  const image = draft.image ? fileProblem("question_image", draft.image) : undefined
+  if (image) errors.image = image
   const bodies: Record<number, string> = {}
   draft.options.forEach((o, i) => {
     const t = o.body.trim()

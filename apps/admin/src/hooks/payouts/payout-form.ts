@@ -1,4 +1,5 @@
 /** The create, mark as paid and discard forms: their checks and the bodies they send. */
+import { fileProblem } from "@/lib/upload"
 import { shiftDay } from "./payout-view"
 import type { CreatePayoutBody } from "./types"
 
@@ -37,7 +38,8 @@ export function createBody(f: CreateForm): CreatePayoutBody {
   }
 }
 
-export type PaidForm = { reference: string; paidOn: string }
+/** `proof` is optional; it is sent when the form is saved. */
+export type PaidForm = { reference: string; paidOn: string; proof?: File | null }
 export type PaidErrors = Partial<Record<keyof PaidForm, string>>
 
 export function validatePaid(f: PaidForm, today: string): PaidErrors {
@@ -47,9 +49,15 @@ export function validatePaid(f: PaidForm, today: string): PaidErrors {
   else if (reference.length > REFERENCE_MAX) errors.reference = `Use at most ${REFERENCE_MAX} characters.`
   if (!isRealDay(f.paidOn)) errors.paidOn = "Enter the day it was paid."
   else if (f.paidOn > today) errors.paidOn = "The paid day cannot be in the future."
+  const proof = f.proof ? fileProblem("payout_proof", f.proof) : undefined
+  if (proof) errors.proof = proof
   return errors
 }
 
-export const paidBody = (f: PaidForm) => ({ paymentReference: f.reference.trim(), paidOn: f.paidOn })
+export const paidBody = (f: PaidForm, proofFileId?: string) => ({
+  paymentReference: f.reference.trim(),
+  paidOn: f.paidOn,
+  ...(proofFileId ? { proofFileId } : {}),
+})
 
 export const discardBody = (reason: string) => (reason.trim() ? { reason: reason.trim() } : {})

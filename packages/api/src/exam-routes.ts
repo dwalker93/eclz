@@ -1,9 +1,10 @@
 import type { AuthService } from "@workspace/auth";
-import { exam } from "@workspace/db/schema";
+import { exam, question } from "@workspace/db/schema";
 import { examResultScope, isCalendarDay, requireModule, requireResource, ServiceError, type Db, type ExamService, type Resource } from "@workspace/domain";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
+import { requireOwnUpload } from "./files";
 import { jsonBody, LARGE_JSON_BODY_LIMIT } from "./http";
 import { requirePortalOf, requireReady, withPrincipal, type Env, type SessionConfig } from "./session";
 
@@ -78,6 +79,7 @@ export function createExamRoutes({ db, auth, exams, session }: ExamRouteDeps, po
     const b = await jsonBody(c, questionBody.extend({ lecturerId: uuid.optional() }));
     const lecturerId = portal === "lecturer" ? p.identity.lecturerId : b.lecturerId;
     if (!lecturerId) throw new ServiceError("invalid_input", "Say which lecturer the question belongs to.");
+    if (b.imageFileId) await requireOwnUpload(db, p.userId, b.imageFileId, "question_image");
     const { lecturerId: _drop, ...rest } = b;
     return c.json({ question: await exams.createQuestion({ ...rest, lecturerId, actor: p.userId }) }, 201);
   });
@@ -85,7 +87,13 @@ export function createExamRoutes({ db, auth, exams, session }: ExamRouteDeps, po
   app.put("/questions/:id", async (c) => {
     const p = c.get("principal");
     const b = await jsonBody(c, questionBody);
-    return c.json({ question: await exams.updateQuestion({ ...b, questionId: uuid.parse(c.req.param("id")), actor: p.userId }) });
+    const questionId = uuid.parse(c.req.param("id"));
+    if (b.imageFileId) {
+      // The image it already has may stay, whoever uploaded it; a different one must be the editor's own upload.
+      const [had] = await db.select({ image: question.imageFileId }).from(question).where(eq(question.id, questionId));
+      if (had?.image !== b.imageFileId.toLowerCase()) await requireOwnUpload(db, p.userId, b.imageFileId, "question_image");
+    }
+    return c.json({ question: await exams.updateQuestion({ ...b, questionId, actor: p.userId }) });
   });
 
   app.post("/exams", async (c) => {

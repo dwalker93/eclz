@@ -1,6 +1,6 @@
 import { branch, classSession, course, courseLecturer, invoice, lecturer, payment, student, studentBranch } from "@workspace/db/schema";
 import { and, asc, eq, exists, inArray, lt, or, sql, gt, type SQL } from "drizzle-orm";
-import { branchScope, resolveIdentity } from "./authorization";
+import { branchScope, canonicalUuid, resolveIdentity } from "./authorization";
 import { ServiceError } from "./errors";
 import { loadOrganization } from "./lookups";
 import type { PaymentService } from "./payments";
@@ -16,7 +16,7 @@ type Scope = "all" | string[];
 
 const none = (scope: Scope) => scope !== "all" && scope.length === 0;
 /** A scope cut down to the chosen branch: empty when the person does not have it there. */
-const within = (scope: Scope, branchId: string | undefined): Scope => (!branchId ? scope : scope === "all" || scope.includes(branchId) ? [branchId] : []);
+const within = (scope: Scope, branchId: string | undefined): Scope => (!branchId ? scope : scope === "all" || scope.includes(canonicalUuid(branchId)) ? [canonicalUuid(branchId)] : []);
 
 const addDays = (day: string, days: number) => {
   const at = new Date(`${day}T00:00:00Z`);
@@ -186,16 +186,17 @@ export function createDashboardService(db: Db, opts: { payments: PaymentService;
           overdue = row!;
         }
 
-        return { timeZone: timezone, today, from, students, courses, sessions, pending, collected, trend, overdue };
+        // Read in the same snapshot as the totals above, so the rows and counts cannot disagree with them.
+        let recent = null;
+        if (!none(paymentScope)) {
+          const listed = await opts.payments.list({ scope: paymentScope, from, limit: DASHBOARD_LIMITS.recent }, tx);
+          recent = { rows: listed.payments, submitted: listed.total, pending: listed.counts.pending_verification, collected: collected! };
+        }
+
+        return { timeZone: timezone, today, from, students, courses, sessions, pending, trend, overdue, recent };
       }, SNAPSHOT);
 
-      let recent = null;
-      if (!none(paymentScope)) {
-        const listed = await opts.payments.list({ scope: paymentScope, from: figures.from, limit: DASHBOARD_LIMITS.recent });
-        recent = { rows: listed.payments, submitted: listed.total, pending: listed.counts.pending_verification, collected: figures.collected! };
-      }
-      const { collected: _collected, ...rest } = figures;
-      return { ...rest, branches, recent };
+      return { ...figures, branches };
     },
   };
 }

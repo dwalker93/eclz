@@ -128,8 +128,10 @@ test.describe.serial("teacher payouts", () => {
     }
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));
+    let calls = 0;
     await page.route(/payouts\/[^/]+\/refresh$/, async (route) => {
-      await held;
+      // Only the first payout's call is held; the second one answers straight away.
+      if (++calls === 1) await held;
       await route.continue();
     });
     const open = (name: string) => page.getByRole("row").filter({ hasText: name }).getByRole("button").first().click();
@@ -139,6 +141,15 @@ test.describe.serial("teacher payouts", () => {
     await open("Other Probe");
     const other = page.getByRole("dialog", { name: "Other Probe" });
     await expect(other.getByRole("button", { name: /Refresh/ })).toBeEnabled();
+    // Refreshing this one too must not free the first one's button while its own call is still out.
+    const second = page.waitForResponse(/\/refresh$/);
+    await other.getByRole("button", { name: /Refresh/ }).click();
+    await second;
+    await page.keyboard.press("Escape");
+    await open("Slow Probe");
+    await expect(page.getByRole("dialog", { name: "Slow Probe" }).getByRole("button", { name: /Refresh/ })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await open("Other Probe");
     const answered = page.waitForResponse(/\/refresh$/);
     release();
     await answered;

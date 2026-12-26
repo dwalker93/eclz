@@ -1,10 +1,12 @@
 import type { AuthService } from "@workspace/auth";
 import { guardian, student, studentGuardian } from "@workspace/db/schema";
 import { contentPurchase } from "@workspace/db/schema";
-import { isCalendarDay, ServiceError, type AttendanceService, type ContentService, type Db, type ExamService, type NoticeService, type PayoutService } from "@workspace/domain";
+import { isCalendarDay, ServiceError, type AttendanceService, type ContentService, type Db, type ExamService, type NoticeService, type PaymentService, type PayoutService } from "@workspace/domain";
 import { and, eq } from "drizzle-orm";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { z } from "zod";
+import type { Storage } from "./admin-files";
+import { addBillingRoutes } from "./portal-billing";
 import { jsonBody } from "./http";
 import { requirePortalOf, requireReady, withPrincipal, type Env, type SessionConfig } from "./session";
 
@@ -16,11 +18,13 @@ export interface PortalDeps {
   attendance: AttendanceService;
   exams: ExamService;
   payouts: PayoutService;
+  payments: PaymentService;
+  storage?: Storage;
   session: SessionConfig;
 }
 
 /** Student portal at /student and parent portal at /parent. Who may see which student is decided by `canAccessStudent` (A1, I2). */
-export function createPortalRoutes({ db, auth, content, notices, attendance, exams, payouts, session }: PortalDeps) {
+export function createPortalRoutes({ db, auth, content, notices, attendance, exams, payouts, payments, storage, session }: PortalDeps) {
   const student_ = new Hono<Env>();
   student_.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "student"));
   student_.get("/notices", async (c) => c.json({ notices: await notices.listForStudent(c.get("principal").identity.studentId!) }));
@@ -74,7 +78,7 @@ export function createPortalRoutes({ db, auth, content, notices, attendance, exa
    * The child must be linked to the signed-in guardian, exactly as /children lists them. Staff scope does not count here: a guardian who is
    * also staff reads an unrelated student through the staff routes, not through the parent portal.
    */
-  async function ownChild(c: { get: (k: "principal") => { identity: { guardianId: string | null } }; req: { param: (n: string) => string } }): Promise<string> {
+  async function ownChild(c: Context<Env>): Promise<string> {
     const studentId = z.string().uuid().parse(c.req.param("id"));
     const guardianId = c.get("principal").identity.guardianId!;
     const [link] = await db.select({ s: studentGuardian.studentId }).from(studentGuardian).where(and(eq(studentGuardian.guardianId, guardianId), eq(studentGuardian.studentId, studentId)));
@@ -86,6 +90,8 @@ export function createPortalRoutes({ db, auth, content, notices, attendance, exa
     const studentId = await ownChild(c);
     return c.json(await attendance.studentSummary({ studentId, ...range.parse(c.req.query()) }));
   });
+  addBillingRoutes(student_, { db, payments, storage, prefix: "", studentOf: async (c) => c.get("principal").identity.studentId! });
+  addBillingRoutes(parent, { db, payments, storage, prefix: "/children/:id", studentOf: ownChild });
   // lecturer statements: only their own, and only once approved (a draft is still the institute's working copy)
   const lecturerPayouts = new Hono<Env>();
   lecturerPayouts.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "lecturer"));

@@ -151,6 +151,10 @@ export function resumeCash(unresolved: UnresolvedCash | null, signature: string)
 export const leavesCashUnresolved = (status: number | null): boolean => status === null || !isFinalRefusal(status)
 
 /** What the form says when the server answered. A same-id retry can be answered with a payment that was voided after the first try. */
+/** The payment whose receipt can be printed after recording cash; none when an earlier entry has since been voided. */
+export const receiptInForce = (r: { payment: { id: string }; status?: string }) =>
+  r.status === undefined || r.status === "verified" ? r.payment.id : undefined
+
 export function cashDoneMessage(r: { receiptNo: string; status?: string }): string {
   if (r.status !== undefined && r.status !== "verified") {
     return `This entry was already recorded (receipt ${r.receiptNo}), and that payment has since been ${r.status.replace(/_/g, " ")}. Nothing new was charged. Start a new entry if the money is still to be collected.`

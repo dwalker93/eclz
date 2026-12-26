@@ -16,7 +16,16 @@ function OrganizationPrefetch() {
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   // The sign-in page stands alone: no sidebar or header before there is a session.
-  if (usePathname() === "/login") return <>{children}</>
+  const pathname = usePathname()
+  if (pathname === "/login") return <>{children}</>
+  // A printable receipt has no sidebar or header either, but still follows a change of account.
+  if (pathname === "/receipts/print")
+    return (
+      <div className="min-h-dvh w-full">
+        <AccountGuard />
+        {children}
+      </div>
+    )
   return (
     <div className="flex min-h-dvh w-full">
       <AccountGuard />

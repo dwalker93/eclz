@@ -98,6 +98,30 @@ describe("detail and options", () => {
     await fails("not_found", () => reads.detail(colombo, courseOnly.id));
   });
 
+  test("a lecturer who also works as branch staff is offered what the writes allow", async () => {
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"lecturer_portal": true}'::jsonb`);
+    const dual = await newUser();
+    await acl.assignRole({ userId: dual, roleName: "librarian", branchId: b1, actor: root });
+    const flags = async () => {
+      const d = await reads.detail(dual, both.id);
+      return [d.canManage, d.placements.map((p) => p.canRemove)];
+    };
+    eq(await flags(), [false, [true, false]]);
+    // Owns the item, but without the lecturer role that means nothing.
+    await q(`UPDATE lecturer SET user_id = $1, portal_enabled = true WHERE id = $2`, [dual, silva]);
+    eq(await flags(), [false, [true, false]]);
+    await acl.assignRole({ userId: dual, roleName: "lecturer", branchId: b1, actor: root });
+    // Owner: the whole item; but removing it from a course also needs that course.
+    eq(await flags(), [true, [true, false]]);
+    await q(`INSERT INTO course_lecturer (course_id, lecturer_id, is_primary, share_percent) VALUES ($1,$2,true,100)`, [c2, silva]);
+    eq(await flags(), [true, [true, true]]);
+    await q(`UPDATE lecturer SET portal_enabled = false WHERE id = $1`, [silva]);
+    eq(await flags(), [false, [true, false]]);
+    await q(`DELETE FROM course_lecturer WHERE course_id = $1`, [c2]);
+    await q(`UPDATE lecturer SET user_id = NULL WHERE id = $1`, [silva]);
+    await store(true);
+  });
+
   test("a file is described without its storage key", async () => {
     const d = await reads.detail(root, kandy.id);
     eq([d.fileType, d.fileSize, d.externalUrl], ["application/pdf", 5000, null]);

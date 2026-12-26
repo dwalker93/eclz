@@ -85,7 +85,7 @@ export const useApprovePayout = () =>
   )
 
 export const useMarkPayoutPaid = () =>
-  usePayoutWrite(({ id, ...body }: { id: string; paymentReference: string; paidOn: string }) =>
+  usePayoutWrite(({ id, ...body }: { id: string; paymentReference: string; paidOn: string; proofFileId?: string }) =>
     api<unknown>(`/admin/payouts/${id}/paid`, { method: "POST", body }),
   )
 

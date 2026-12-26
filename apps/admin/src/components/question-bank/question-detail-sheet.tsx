@@ -8,6 +8,8 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { CheckIcon, CircleHelpIcon, ClipboardListIcon, InfoIcon, PencilIcon } from "lucide-react"
 
+import { StoredImage } from "@/components/files/stored-image"
+
 import { ExamModeBadge, ExamStatusBadge } from "@/components/exams/exam-status-badge"
 import { usedText } from "@/hooks/question-bank/bank-view"
 import type { BankDetail, BankRow } from "@/hooks/question-bank/types"
@@ -91,7 +93,7 @@ export function QuestionDetailSheet({
                       ))}
                     </ul>
                     {d.question.explanation ? <p className="text-sm text-muted-foreground">Explanation: {d.question.explanation}</p> : null}
-                    {d.question.imageFileId ? <p className="text-xs text-muted-foreground">This question has an image attached. Images cannot be changed here yet.</p> : null}
+                    {d.question.imageFileId ? <StoredImage path={`/admin/questions/${d.question.id}/image`} alt="Image of this question" /> : null}
                   </Section>
 
                   <Section icon={<ClipboardListIcon />} title="Used in">

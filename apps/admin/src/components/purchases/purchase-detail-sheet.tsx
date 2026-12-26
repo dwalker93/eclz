@@ -17,6 +17,7 @@ import {
   PurchaseChannelBadge,
   PurchaseStatusBadge,
 } from "@/components/purchases/purchase-status-badge"
+import { readSinceOpened } from "@/hooks/detail-read"
 import { dayLabel, money } from "@/hooks/payouts/payout-view"
 import { handoverState, whenText } from "@/hooks/purchases/purchase-view"
 import type { PurchaseDetail } from "@/hooks/purchases/types"
@@ -32,7 +33,7 @@ type Props = {
 export function PurchaseDetailSheet({ purchaseId, onClose, onDone }: Props) {
   const headerRef = useRef<HTMLDivElement>(null)
   const query = usePurchaseDetail(purchaseId)
-  const purchase = query.data
+  const purchase = readSinceOpened(query)
 
   return (
     <Sheet open={purchaseId !== null} onOpenChange={(next) => (next ? undefined : onClose())}>

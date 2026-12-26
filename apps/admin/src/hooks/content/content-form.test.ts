@@ -91,5 +91,28 @@ describe("what is sent", () => {
     ).toEqual({ title: "Light", description: "d", externalUrl: "https://b.c", price: "600" })
     const described = { ...item, description: "old" }
     expect(updateContentBody({ ...editForm(described), description: " " }, described)).toEqual({ description: null })
+    const spaced = { ...item, description: "  kept as stored \n" }
+    expect(updateContentBody(editForm(spaced), spaced)).toEqual({})
+    expect(updateContentBody({ ...editForm(spaced), description: " new " }, spaced)).toEqual({ description: "new" })
+    // Only the spaces at the ends of already tidy text were touched.
+    expect(updateContentBody({ ...editForm(described), description: "old " }, described)).toEqual({})
+  })
+})
+
+describe("a file item", () => {
+  const pdf = new File(["%PDF-"], "a.pdf", { type: "application/pdf" })
+  const chosen = { ...form, kind: "file" as const, link: "" }
+
+  test("needs a file of an allowed type when it is made", () => {
+    expect(validateContent(chosen, "create").file).toBe("Choose the file.")
+    expect(validateContent({ ...chosen, file: new File(["x"], "a.exe", { type: "application/x-msdownload" }) }, "create").file).toContain("type")
+    expect(validateContent({ ...chosen, file: pdf }, "create")).toEqual({})
+    expect(validateContent(chosen, "edit").file).toBeUndefined()
+  })
+  test("is made with the uploaded file's id and no link", () => {
+    const body = createContentBody({ ...chosen, link: "https://left.over", file: pdf }, "f1")
+    expect(body.fileId).toBe("f1")
+    expect(body.externalUrl).toBeUndefined()
+    expect(createContentBody(form, "f1").fileId).toBeUndefined()
   })
 })

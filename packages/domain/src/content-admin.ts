@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import { branch, contentBranch, contentItem, course, courseContent, courseSection, file, lecturer } from "@workspace/db/schema";
-import { branchScope, isModuleOn } from "./authorization";
+import { authorizeResource, branchScope, isModuleOn, requireContentWide } from "./authorization";
 import { ServiceError } from "./errors";
 import { sqlCount } from "./lookups";
 import { type Db, type Tx } from "./types";
@@ -111,9 +111,18 @@ export function createContentAdminService(db: Db) {
           .leftJoin(courseSection, eq(courseSection.id, courseContent.sectionId))
           .where(eq(courseContent.contentId, row.id))
           .orderBy(asc(course.name), asc(course.id));
-        // Changing the item itself needs every branch it is listed in, the same as the write (requireContentWide).
-        const canManage = scope === "all" || (branches.length > 0 && branches.every((b) => scope.includes(b.id)));
-        return { ...row, branches, canManage, placements: placed.map((p) => ({ ...p, canRemove: scope === "all" || scope.includes(p.branchId) })) };
+        // Each flag asks the rule of its own write, so a lecturer who also works as branch staff is offered what they may do.
+        const canManage = await requireContentWide(tx, actor, "content.manage", row.id).then(
+          () => true,
+          (e: unknown) => {
+            if (e instanceof ServiceError && e.code === "forbidden") return false;
+            throw e;
+          },
+        );
+        const onItem = await authorizeResource(tx, actor, "content.manage", { type: "content", id: row.id });
+        const placements = [];
+        for (const p of placed) placements.push({ ...p, canRemove: onItem && (await authorizeResource(tx, actor, "content.manage", { type: "course", id: p.courseId })) });
+        return { ...row, branches, canManage, placements };
       }, SNAPSHOT);
     },
 

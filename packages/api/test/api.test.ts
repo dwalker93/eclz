@@ -3,6 +3,9 @@
  */
 import { afterAll, describe, test } from "bun:test"
 import { createApi, withPeerAddress } from "../src"
+import { createUploads } from "../src/files"
+import { createR2Store } from "../src/storage"
+import { startFakeR2 } from "./support/fake-r2"
 import { createBetterAuth, createAuthService, totp } from "@workspace/auth"
 import {
   createAccessService,
@@ -97,7 +100,11 @@ const examReads = createExamAdminService(db)
 const guardianAdmin = createGuardianAdminService(db)
 const accessAdmin = createAccessAdminService(db)
 const ORIGIN = "https://admin.example.test"
+const fakeR2 = startFakeR2()
+afterAll(() => fakeR2.stop())
+const storage = { store: createR2Store({ accountId: "a", bucket: "b", accessKeyId: "k", secretAccessKey: "s", endpoint: fakeR2.url }), key: "s" }
 const app = createApi({
+  storage,
   db,
   auth,
   acl,
@@ -3048,6 +3055,64 @@ describe("fee exceptions, promotion and payouts", () => {
     eq((await post("/admin/dashboard", {}, all)).status, 404, "there is no way to write it")
   })
 
+  test("receipts and the account over HTTP: payments.verify on the receipt's branch, strict queries, no-store", async () => {
+    const verifier = await withRole("rc_all", ["payments.verify"], null)
+    const far = await withRole("rc_b2", ["payments.verify"], b2)
+    const none = await withRole("rc_none", ["students.read"], null)
+    const [row] = (await q(
+      `SELECT r.id, r.payment_id, r.receipt_no FROM receipt r JOIN payment p ON p.id = r.payment_id WHERE p.branch_id = $1 AND r.status = 'issued' LIMIT 1`, [b1])) as { id: string; payment_id: string; receipt_no: string }[]
+    const paths = ["/admin/receipts", `/admin/receipts/${row!.id}`, `/admin/receipts/by-payment/${row!.payment_id}`, `/admin/receipts/${row!.id}/check`]
+    for (const path of paths) {
+      eq((await get(path)).status, 401, `${path} signed out`)
+      eq((await get(path, none)).status, 403, `${path} without the permission`)
+      const ok = await get(path, verifier)
+      eq([ok.status, ok.cache], [200, "no-store"], path)
+    }
+    // Another branch's receipt cannot be opened or checked; the list is simply empty.
+    for (const path of paths.slice(1)) eq((await get(path, far)).status, 403, `${path} from another branch`)
+    eq((await get(`/admin/receipts?branchId=${b1}`, far)).json.receipts, [])
+    eq((await get(`/admin/receipts?q=${row!.receipt_no}`, verifier)).json.receipts.map((r: { id: string }) => r.id), [row!.id])
+    eq((await get(`/admin/receipts/by-payment/${row!.payment_id}`, verifier)).json.id, row!.id)
+    eq((await get(`/admin/receipts/${row!.id}/check`, verifier)).json, { valid: true, reason: null })
+    for (const bad of ["status=paid", "branchId=x", "limit=101", "from=2027", "extra=1"]) eq((await get(`/admin/receipts?${bad}`, verifier)).status, 400, bad)
+    eq((await get("/admin/receipts/not-a-uuid", verifier)).status, 400)
+    eq((await post(`/admin/receipts/${row!.id}`, {}, verifier)).status, 404, "there is no way to write one")
+    // Voiding the payment voids the receipt, and the check says why it no longer holds.
+    const voider = await withRole("rc_void", ["payments.void"], null)
+    eq((await post(`/admin/payments/${row!.payment_id}/void`, { reason: "Entered twice" }, voider)).status, 200)
+    eq((await get(`/admin/receipts/${row!.id}/check`, verifier)).json, { valid: false, reason: "void" })
+
+    eq((await get("/admin/account")).status, 401)
+    const me = await get("/admin/account", none)
+    eq([me.status, me.cache, Object.keys(me.json).sort()], [200, "no-store", ["email", "name", "phone"]])
+  })
+
+  test("payment settings over HTTP: who may read and write, strict bodies, the whole number only on request", async () => {
+    const owner = await withRole("ps_all", ["organization.update", "branches.manage"], null)
+    const near = await withRole("ps_b1", ["branches.manage"], b1)
+    const none = await withRole("ps_none", ["payments.verify"], null)
+    eq((await get("/admin/payment-settings")).status, 401)
+    eq((await get("/admin/payment-settings", none)).status, 403)
+    const patch = (path: string, body: unknown, cookie: string) => call("PATCH", path, { body, cookie })
+    const made = await post("/admin/bank-accounts", { branchId: b1, bankName: "Probe Bank", accountName: "Institute", accountNumber: "123-456-789" }, near)
+    eq(made.status, 201)
+    const account = made.json.id as string
+    const seen = await get("/admin/payment-settings", near)
+    eq([seen.status, seen.cache, JSON.stringify(seen.json).includes("123456789")], [200, "no-store", false])
+    const number = await get(`/admin/bank-accounts/${account}/number`, near)
+    eq([number.status, number.cache, number.json.accountNumber], [200, "no-store", "123456789"])
+    eq((await get(`/admin/bank-accounts/${account}/number`, none)).status, 403)
+    eq((await post("/admin/bank-accounts", { branchId: b2, bankName: "Probe Bank", accountName: "I", accountNumber: "55555" }, near)).status, 403)
+    eq((await post("/admin/bank-accounts", { branchId: b1, bankName: "P", accountName: "I", accountNumber: "55555", isActive: false }, near)).status, 400)
+    eq((await patch(`/admin/bank-accounts/${account}`, { branchId: b2 }, owner)).status, 400)
+    eq((await patch(`/admin/bank-accounts/${account}`, { isActive: false }, near)).status, 200)
+    const method = (await get("/admin/payment-settings", owner)).json.methods[0].id as string
+    eq((await patch(`/admin/payment-methods/${method}`, { isActive: true }, near)).status, 403)
+    eq((await patch(`/admin/payment-methods/${method}`, { isActive: true }, owner)).status, 200)
+    eq((await patch(`/admin/payment-methods/${method}`, { type: "cash" }, owner)).status, 400)
+    eq((await patch("/admin/payment-methods/nope", { isActive: true }, owner)).status, 400)
+  })
+
   test("guardian reads over HTTP: they need guardians.manage, show only the viewer's branches, strict queries, no-store, NIC and email only in the detail", async () => {
     const manager = await withRole("gr_http_all", ["guardians.manage"], null)
     const near = await withRole("gr_http_b1", ["guardians.manage"], b1)
@@ -3889,6 +3954,11 @@ describe("content management", () => {
 
     const buyer = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('DESK-1', 'Desk Buyer', '2012-01-01')`)
     const sale = { studentId: buyer, contentId: itemId, branchId: b1 }
+    // A student in no branch is reached only by all-branch staff, and one of another branch not at all.
+    eq((await post("/admin/content/purchases", sale, h1)).status, 403)
+    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [buyer, b2])
+    eq((await post("/admin/content/purchases", sale, h1)).status, 403)
+    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,false)`, [buyer, b1])
     eq((await post("/admin/content/purchases", sale, h2)).status, 403)
     eq((await post("/admin/content/purchases", sale, mgr)).status, 403)
     const sold = await post("/admin/content/purchases", sale, h1)
@@ -8397,5 +8467,255 @@ describe("fixtures leave constraint enforcement on", () => {
         true,
         `the constraint is an enrolment foreign key (${db.constraint})`
       )
+  })
+})
+
+// Last in the file: it pays a payout, which the payout tests above would otherwise count.
+describe("uploaded files", () => {
+  async function withRole(name: string, codes: string[], branchId: string | null) {
+    await q(`INSERT INTO role (name, description) VALUES ($1, 'custom') ON CONFLICT DO NOTHING`, [name])
+    for (const code of codes) await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = $1 AND p.code = $2 ON CONFLICT DO NOTHING`, [name, code])
+    const u = await newUser()
+    await acl.assignRole({ userId: u, roleName: name, branchId, actor: root })
+    return staffCookie(u)
+  }
+
+  test("uploads over HTTP: a file is attached only by the person who uploaded it for that use, and read only through its record", async () => {
+    // Only a root administrator may write a lecturer's questions for them.
+    const owner = await staffCookie(root)
+    const other = await withRole("up_other", ["content.manage", "exams.manage", "payouts.manage"], null)
+    const none = await withRole("up_none", ["students.read"], null)
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"online_exams": true}'::jsonb`)
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"commissions": true}'::jsonb`)
+    const lecturer = await id(`INSERT INTO lecturer (full_name) VALUES ('Upload Teacher')`)
+    const body = new TextEncoder().encode("%PDF-1.7 notes")
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0])
+    const upload = async (cookie: string, purpose: string, type: string, bytes: Uint8Array) => {
+      const started = await post("/admin/uploads", { purpose, type, size: bytes.length }, cookie)
+      eq([started.status, started.cache], [200, "no-store"])
+      eq((await fetch(started.json.url, { method: "PUT", headers: { "content-type": type }, body: bytes as BodyInit })).status, 200)
+      const done = await post("/admin/uploads/complete", { token: started.json.token }, cookie)
+      eq(done.status, 201)
+      return done.json.fileId as string
+    }
+    const ask = { purpose: "content", type: "application/pdf", size: 5 }
+    eq((await post("/admin/uploads", ask)).status, 401)
+    eq((await post("/admin/uploads", ask, none)).status, 403)
+    eq((await post("/admin/uploads", { ...ask, purpose: "slip" }, owner)).status, 400)
+    eq((await post("/admin/uploads", { ...ask, key: "files/x" }, owner)).status, 400)
+
+    const notes = await upload(owner, "content", "application/pdf", body)
+    const item = { lecturerId: lecturer, kind: "file", title: "Upload notes", accessType: "free_registered", branchIds: [b1] }
+    eq((await post("/admin/content/items", { ...item, fileId: notes }, other)).status, 400)
+    const image = await upload(owner, "question_image", "image/png", png)
+    eq((await post("/admin/content/items", { ...item, fileId: image }, owner)).status, 400)
+    const made = await post("/admin/content/items", { ...item, fileId: notes }, owner)
+    eq(made.status, 201)
+    const link = await get(`/admin/content/items/${made.json.item.id}/file`, owner)
+    eq([link.status, link.cache, await (await fetch(link.json.url)).text()], [200, "no-store", "%PDF-1.7 notes"])
+    eq((await get(`/admin/content/items/${made.json.item.id}/file`, none)).status, 403)
+    eq((await get(`/admin/files/${notes}`, owner)).status, 404, "no file is read by its id")
+
+    // A question's image: its own upload to add or change one; the one it has may stay whoever edits.
+    const question = { body: "Which?", options: [{ body: "A", isCorrect: true }, { body: "B", isCorrect: false }] }
+    eq((await post("/admin/exams/questions", { ...question, lecturerId: lecturer, imageFileId: notes }, owner)).status, 400)
+    const asked = await post("/admin/exams/questions", { ...question, lecturerId: lecturer, imageFileId: image }, owner)
+    eq(asked.status, 201)
+    const qid = asked.json.question.id as string
+    const put = (cookie: string, imageFileId: string) => call("PUT", `/admin/exams/questions/${qid}`, { cookie, body: { ...question, imageFileId } })
+    const mine = await upload(owner, "question_image", "image/png", png)
+    eq((await put(owner, mine.toUpperCase())).status, 200)
+    eq((await put(owner, mine)).status, 200)
+    const theirs = await upload(other, "question_image", "image/png", png)
+    eq((await put(owner, theirs)).status, 400)
+    eq((await get(`/admin/questions/${qid}/image`, owner)).json.type, "image/png")
+    eq((await get(`/admin/questions/${qid}/image`, none)).status, 403)
+
+    // With exams switched off, their pictures are not served.
+    const modules = (await q(`SELECT enabled_modules AS m FROM organization`))[0]!.m
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"online_exams": false}'::jsonb`)
+    eq((await get(`/admin/questions/${qid}/image`, owner)).status, 403)
+    await q(`UPDATE organization SET enabled_modules = $1::jsonb`, [JSON.stringify(modules)])
+
+    // Proof of a payout.
+    const payout = await id(`INSERT INTO teacher_payout (lecturer_id, period_start, period_end, gross_collected, commission_total, net_payable, status) VALUES ($1,'2027-02-01','2027-03-01','100','20','80','draft')`, [lecturer])
+    await q(`UPDATE teacher_payout SET status = 'approved', approved_by = $2 WHERE id = $1`, [payout, root])
+    const pay = { paymentReference: "UP-1", paidOn: "2027-03-10" }
+    eq((await post(`/admin/payouts/${payout}/paid`, { ...pay, proofFileId: notes }, owner)).status, 400)
+    eq((await get(`/admin/payouts/${payout}/proof`, owner)).status, 404)
+    const proof = await upload(owner, "payout_proof", "application/pdf", body)
+    eq((await post(`/admin/payouts/${payout}/paid`, { ...pay, proofFileId: proof }, owner)).status, 200)
+    eq((await get(`/admin/payouts/${payout}/proof`, owner)).status, 200)
+    eq((await get(`/admin/payouts/${payout}/proof`, none)).status, 403)
+
+    // Without a bucket, uploading and opening say so.
+    const bare = createApi({ ...deps, config: { trustedOrigins: [ORIGIN], secureCookie: true } } as Parameters<typeof createApi>[0])
+    const refused = await bare.request("/admin/uploads", { method: "POST", headers: { origin: ORIGIN, cookie: owner, "content-type": "application/json" }, body: JSON.stringify(ask) })
+    eq([refused.status, ((await refused.json()) as { error: { message: string } }).error.message], [403, "File storage is not set up yet."])
+  })
+})
+
+describe("portal billing", () => {
+  test("a student sees and pays their own, a parent their child's, and nobody anyone else's", async () => {
+    const pupil = async (no: string, name: string) => {
+      const sid = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ($1,$2,'2010-01-01')`, [no, name])
+      await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [sid, b1])
+      return sid
+    }
+    const mine = await pupil("PB-1", "Billing Child")
+    const stranger = await pupil("PB-2", "Someone Else")
+    const owe = async (student: string, branch: string, total: string) => {
+      const invoiceId = await id(`INSERT INTO invoice (student_id, branch_id, issued_on, due_date, subtotal, discount_total, total, status) VALUES ($1,$2,'2027-03-01','2027-04-01',$3,0,$3,'pending')`, [student, branch, total])
+      await q(`INSERT INTO invoice_item (invoice_id, kind, amount, description) VALUES ($1,'adjustment',$2,'Lab fee')`, [invoiceId, total])
+      return invoiceId
+    }
+    await owe(mine, b1, "1000.00")
+    await owe(stranger, b1, "700.00")
+
+    const studentUser = await newUser()
+    await q(`UPDATE student SET user_id = $1 WHERE id = $2`, [studentUser, mine])
+    const parentUser = await newUser()
+    const guardian = await id(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('Billing Parent','94771230555',$1,true)`, [parentUser])
+    await q(`INSERT INTO student_guardian (student_id, guardian_id, is_primary) VALUES ($1,$2,true)`, [mine, guardian])
+    const me = await plainCookie(studentUser)
+    const parent = await plainCookie(parentUser)
+
+    const method = String((await q(`SELECT id FROM payment_method WHERE type = 'bank_transfer'`))[0]!.id)
+    await q(`UPDATE payment_method SET is_active = true WHERE id = $1`, [method])
+    const account = await id(`INSERT INTO bank_account (branch_id, bank_name, account_name, account_number) VALUES ($1,'Portal Bank','Institute','555000111')`, [b1])
+    const elsewhere = await id(`INSERT INTO bank_account (branch_id, bank_name, account_name, account_number) VALUES ($1,'Kandy Bank','Institute','999000111')`, [b2])
+
+    // Reading: the student and the parent see the same child; no one else's, and no one signed out.
+    const read = await get("/student/billing", me)
+    eq([read.status, read.cache, read.json.outstanding, read.json.canSubmit, read.json.uploadsOn], [200, "no-store", "1000.00", true, true])
+    const numbers = read.json.accounts.map((a: any) => a.accountNumber)
+    eq([numbers.includes("555000111"), numbers.includes("999000111")], [true, false], "only the branches that are owed")
+    eq(read.json.invoices.map((i: any) => i.items[0].description), ["Lab fee"])
+    eq((await get(`/parent/children/${mine}/billing`, parent)).json.outstanding, "1000.00")
+    eq((await get(`/parent/children/${stranger}/billing`, parent)).status, 403)
+    eq((await get("/student/billing")).status, 401)
+    eq((await get("/student/billing", parent)).status, 403)
+    eq((await get(`/parent/children/${mine}/billing`, me)).status, 403)
+
+    const pdf = new TextEncoder().encode("%PDF-1.7 slip")
+    const slip = async (cookie: string, base: string) => {
+      const started = await post(`${base}/uploads`, { purpose: "payment_slip", type: "application/pdf", size: pdf.length }, cookie)
+      eq(started.status, 200)
+      eq((await fetch(started.json.url, { method: "PUT", headers: { "content-type": "application/pdf" }, body: pdf as BodyInit })).status, 200)
+      const done = await post(`${base}/uploads/complete`, { token: started.json.token }, cookie)
+      eq(done.status, 201)
+      return done.json.fileId as string
+    }
+    eq((await post("/student/uploads", { purpose: "content", type: "application/pdf", size: 5 }, me)).status, 400)
+    eq((await post("/admin/uploads", { purpose: "payment_slip", type: "application/pdf", size: 5 }, await staffCookie(root))).status, 400)
+
+    const first = await slip(me, "/student")
+    const pay = { bankAccountId: account, amount: "400.00", paidOn: "2026-12-01", referenceNo: "PB-REF-1", slipFileId: first }
+    const why = async (path: string, body: unknown, cookie: string) => {
+      const r = await post(path, body, cookie)
+      return [r.status, r.json?.error?.message ?? ""] as const
+    }
+    eq((await why("/student/payments", { ...pay, paidOn: "2999-01-01" }, me))[1], "The date paid cannot be in the future.")
+    eq((await why("/student/payments", { ...pay, referenceNo: "  " }, me))[0], 400)
+    eq((await why("/student/payments", { ...pay, slipFileId: undefined }, me))[0], 400)
+    eq((await why("/student/payments", { ...pay, amount: "1000.01" }, me))[1], "The amount is more than the 1000.00 still to pay in this branch.")
+    eq((await why("/student/payments", { ...pay, bankAccountId: elsewhere }, me))[1], "There is nothing to pay in this branch.")
+    eq((await why("/student/payments", { ...pay, studentId: stranger }, me))[0], 400)
+    eq((await why(`/parent/children/${mine}/payments`, pay, parent))[1], "Upload the file again.", "another person's slip")
+    eq((await why(`/parent/children/${stranger}/payments`, { ...pay, slipFileId: await slip(parent, "/parent") }, parent))[0], 403)
+
+    const sent = await post("/student/payments", pay, me)
+    eq(sent.status, 201)
+    eq((await why("/student/payments", { ...pay, referenceNo: "PB-REF-2" }, me))[1], "This slip was already sent with a payment.")
+    eq((await why("/student/payments", { ...pay, slipFileId: await slip(me, "/student") }, me))[0], 422, "the same bank reference")
+    for (const [ref, cookie, path] of [["PB-REF-2", parent, `/parent/children/${mine}/payments`], ["PB-REF-3", me, "/student/payments"]] as const) {
+      eq((await post(path, { ...pay, amount: "100.00", referenceNo: ref, slipFileId: await slip(cookie, path.startsWith("/parent") ? "/parent" : "/student") }, cookie)).status, 201)
+    }
+    eq((await why("/student/payments", { ...pay, referenceNo: "PB-REF-4", slipFileId: await slip(me, "/student") }, me))[1], "3 payments are already waiting to be checked. Wait for one to be verified before sending another.")
+    const waiting = (await get("/student/billing", me)).json
+    eq([waiting.outstanding, waiting.waiting, waiting.canSubmit, waiting.payments.length], ["1000.00", 3, false, 3])
+
+    // Staff see the slip, in the payment's branch only.
+    const paymentId = sent.json.paymentId as string
+    const staff = await staffCookie(root)
+    const view = await get(`/admin/payments/${paymentId}/slip`, staff)
+    eq([view.status, await (await fetch(view.json.url)).text()], [200, "%PDF-1.7 slip"])
+    const kandyUser = await newUser()
+    await q(`INSERT INTO role (name, description) VALUES ('pb_verify', 'custom')`)
+    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'pb_verify' AND p.code = 'payments.verify'`)
+    await acl.assignRole({ userId: kandyUser, roleName: "pb_verify", branchId: b2, actor: root })
+    eq((await get(`/admin/payments/${paymentId}/slip`, await staffCookie(kandyUser))).status, 403)
+    eq((await get(`/admin/payments/${paymentId}/slip`, me)).status, 403)
+
+    // A verified payment has a receipt, which only its own student and parent can open.
+    await payments.verifyPayment({ paymentId, verifiedBy: root })
+    const after = (await get("/student/billing", me)).json
+    eq([after.outstanding, after.receipts.length, after.waiting], ["600.00", 1, 2])
+    const receipt = after.receipts[0].id as string
+    eq((await get(`/student/receipts/${receipt}`, me)).json.amount, "400.00")
+    eq((await get(`/parent/children/${mine}/receipts/${receipt}`, parent)).status, 200)
+    const otherUser = await newUser()
+    await q(`UPDATE student SET user_id = $1 WHERE id = $2`, [otherUser, stranger])
+    eq((await get(`/student/receipts/${receipt}`, await plainCookie(otherUser))).status, 404)
+    eq((await get(`/parent/children/${stranger}/receipts/${receipt}`, parent)).status, 403)
+
+    // Without file storage the page still loads, says so, and refuses uploads.
+    const bare = createApi({ ...deps, config: { trustedOrigins: [ORIGIN], secureCookie: true } } as Parameters<typeof createApi>[0])
+    const noStore = await bare.request("/student/billing", { headers: { cookie: me } })
+    eq([noStore.status, ((await noStore.json()) as any).uploadsOn], [200, false])
+    const refused = await bare.request("/student/uploads", { method: "POST", headers: { cookie: me, origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ purpose: "payment_slip", type: "application/pdf", size: 5 }) })
+    eq(((await refused.json()) as any).error.message, "Payment slips cannot be uploaded yet. Please contact the office.")
+
+    // Only students and guardians may upload a slip, whichever way the upload is asked for.
+    let forbidden = ""
+    await createUploads({ db, ...storage }).start({ user: root, purpose: "payment_slip", type: "application/pdf", size: 5 }).catch((e) => (forbidden = e.code))
+    eq(forbidden, "forbidden")
+
+    // What is listed: not cancelled invoices, not switched-off accounts, not another student's payments or receipts.
+    const cancelled = await owe(mine, b1, "50.00")
+    await q(`UPDATE invoice SET status = 'cancelled' WHERE id = $1`, [cancelled])
+    const waived = await owe(mine, b1, "60.00")
+    await q(`UPDATE invoice SET status = 'waived' WHERE id = $1`, [waived])
+    const closed = await id(`INSERT INTO bank_account (branch_id, bank_name, account_name, account_number, is_active) VALUES ($1,'Closed Bank','Institute','111000111',false)`, [b1])
+    const otherPayment = await payments.submitPayment({ studentId: stranger, branchId: b1, paymentMethodId: method, bankAccountId: account, amount: "700.00", paidOn: "2026-12-01", referenceNo: "PB-OTHER", submittedBy: otherUser, slipFileId: await slip(await plainCookie(otherUser), "/student") })
+    await payments.verifyPayment({ paymentId: otherPayment.id, verifiedBy: root })
+    const listed = (await get("/student/billing", me)).json
+    eq([listed.invoices.length, listed.outstanding, listed.payments.length, listed.receipts.length], [2, "600.00", 3, 1])
+    eq(listed.accounts.some((a: any) => a.id === closed), false)
+
+    // A slip from a rejected payment can be sent again.
+    const rejected = (await q(`SELECT id, slip_file_id FROM payment WHERE reference_no = 'PB-REF-2'`))[0]!
+    await payments.rejectPayment({ paymentId: String(rejected.id), rejectedBy: root, reason: "Unclear" })
+    const byParent = `/parent/children/${mine}/payments`
+    eq((await post(byParent, { ...pay, amount: "50.00", referenceNo: "PB-REF-5", slipFileId: String(rejected.slip_file_id) }, parent)).status, 201)
+
+    // An unknown account, and transfers switched off.
+    const spare = await slip(me, "/student")
+    const nowhere = "00000000-0000-4000-8000-000000000000"
+    eq((await why("/student/payments", { ...pay, bankAccountId: nowhere, referenceNo: "PB-REF-6", slipFileId: spare }, me))[1], "This bank account is not available.")
+    await q(`UPDATE payment_method SET is_active = false WHERE id = $1`, [method])
+    const off = (await get("/student/billing", me)).json
+    eq([off.transfersOn, off.accounts.length, off.canSubmit], [false, 0, false])
+    eq((await why("/student/payments", { ...pay, referenceNo: "PB-REF-6", slipFileId: spare }, me))[1], "Bank transfers are not being accepted.")
+    await q(`UPDATE payment_method SET is_active = true WHERE id = $1`, [method])
+
+    // A verifier of the payment's own branch sees its slip.
+    const colomboUser = await newUser()
+    await acl.assignRole({ userId: colomboUser, roleName: "pb_verify", branchId: b1, actor: root })
+    eq((await get(`/admin/payments/${paymentId}/slip`, await staffCookie(colomboUser))).status, 200)
+
+    // Slips that are uploaded and never sent are capped.
+    for (;;) {
+      const started = await post("/student/uploads", { purpose: "payment_slip", type: "application/pdf", size: pdf.length }, me)
+      if (started.status !== 200) {
+        eq(started.json.error.message, "Too many slips were uploaded without being sent. Try again tomorrow.")
+        break
+      }
+      await fetch(started.json.url, { method: "PUT", headers: { "content-type": "application/pdf" }, body: pdf as BodyInit })
+      await post("/student/uploads/complete", { token: started.json.token }, me)
+    }
+    eq(Number((await q(`SELECT count(*)::int AS n FROM file f LEFT JOIN payment p ON p.slip_file_id = f.id WHERE f.uploaded_by = $1 AND p.id IS NULL`, [studentUser]))[0]!.n), 10)
+    await q(`UPDATE file SET created_at = now() - interval '25 hours' WHERE uploaded_by = $1`, [studentUser])
+    eq((await post("/student/uploads", { purpose: "payment_slip", type: "application/pdf", size: pdf.length }, me)).status, 200)
   })
 })

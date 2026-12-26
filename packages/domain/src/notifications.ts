@@ -332,12 +332,15 @@ export function createNotificationService(db: Db, opts: { now?: () => Date; prov
       if (kept.length === 0) throw new Error("lease nearly over; message not sent");
     }
 
-    /** Takes the record back when no provider was called after all, so the attempt does not read as a send that was started. */
+    /**
+     * Takes the record back when no provider was called after all, so the attempt does not read as a send that was started. The row may already have
+     * been moved to `unconfirmed` by another run that saw the lease end; a later attempt is left alone.
+     */
     async function forget() {
       await tx
         .update(notification)
         .set({ attemptedAt: null, attemptedTo: null, attemptedSubject: null, attemptedBody: null })
-        .where(and(eq(notification.id, row.id), eq(notification.status, "sending"), eq(notification.attempts, row.attempts)));
+        .where(and(eq(notification.id, row.id), inArray(notification.status, ["sending", "unconfirmed"]), eq(notification.attempts, row.attempts)));
     }
 
     /** `record`, then the lease check again: the write itself takes time. */

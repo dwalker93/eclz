@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   auditLog,
@@ -20,7 +20,7 @@ import { refreshInvoiceCaches } from "./invoices";
 import { isCalendarDay } from "./dates";
 import { loadOrganization, lockStudent, sqlCount, todayFor } from "./lookups";
 import { fromCents, toCents } from "@workspace/db/money";
-import { issueReceipt, type IssueReceiptOptions, type ReceiptSigner } from "./receipts";
+import { issueReceipt, verifyReceipt, type IssueReceiptOptions, type ReceiptSigner } from "./receipts";
 import { ServiceError } from "./errors";
 import { type Db, type Tx } from "./types";
 
@@ -65,6 +65,11 @@ export interface SubmitPaymentInput {
   paidOn?: string | null;
   referenceNo?: string | null;
   submittedBy: string;
+  /**
+   * Set for a payment sent in from a portal: at most this many of the student's payments may wait at once, a slip is used once, and the
+   * amount is no more than the student owes in the branch (advance payments are not allowed, so more could never be verified).
+   */
+  limits?: { maxPending: number };
 }
 
 /** Either explicit item lines, or the invoices to fill (default split), or neither (every open invoice of the student and branch). */
@@ -303,6 +308,30 @@ async function verifyInTx(
   return event;
 }
 
+/** Holds the student's row, so two submissions at once cannot both pass these checks. */
+async function checkPortalLimits(tx: Tx, input: SubmitPaymentInput, cents: number, maxPending: number): Promise<void> {
+  await lockStudent(tx, input.studentId);
+  const [waiting] = await tx
+    .select({ n: sqlCount })
+    .from(payment)
+    .where(and(eq(payment.studentId, input.studentId), eq(payment.status, "pending_verification")));
+  if (waiting!.n >= maxPending) {
+    throw new ServiceError("invalid_input", `${maxPending} payments are already waiting to be checked. Wait for one to be verified before sending another.`);
+  }
+  if (input.slipFileId) {
+    const [used] = await tx.select({ id: payment.id }).from(payment).where(and(eq(payment.slipFileId, input.slipFileId), ne(payment.status, "rejected"))).limit(1);
+    if (used) throw new ServiceError("invalid_input", "This slip was already sent with a payment.");
+  }
+  const owed = await tx
+    .select({ total: invoice.total, paid: invoice.amountPaid })
+    .from(invoice)
+    .where(and(eq(invoice.studentId, input.studentId), eq(invoice.branchId, input.branchId), inArray(invoice.status, [...OPEN_INVOICE_STATUSES])));
+  const due = owed.reduce((sum, i) => sum + toCents(i.total) - toCents(i.paid), 0);
+  if (cents > due) {
+    throw new ServiceError("invalid_input", due > 0 ? `The amount is more than the ${fromCents(due)} still to pay in this branch.` : "There is nothing to pay in this branch.");
+  }
+}
+
 /** The payment an earlier attempt of the same cash collection made, as the event it returned. Refuses an id that was used for something else. */
 async function earlierCash(tx: Tx, input: RecordCashInput, amountCents: number): Promise<VerifiedEvent | null> {
   if (!input.operationId) return null;
@@ -322,6 +351,9 @@ export function createPaymentService(db: Db, opts: PaymentServiceOptions) {
 
   return {
     ...createPaymentReads(db),
+
+    /** Whether a receipt still matches what was signed when it was issued. */
+    checkReceipt: (verificationCode: string) => verifyReceipt(db, verificationCode, opts.signer),
 
     /** A student or staff member submits a bank transfer (or starts a gateway payment). It waits for verification. */
     async submitPayment(input: SubmitPaymentInput): Promise<PaymentRow> {
@@ -349,6 +381,7 @@ export function createPaymentService(db: Db, opts: PaymentServiceOptions) {
             throw new ServiceError("slip_required", "Upload the payment slip as proof.");
           }
         }
+        if (input.limits) await checkPortalLimits(tx, input, cents, input.limits.maxPending);
         try {
           const [row] = await tx
             .insert(payment)
@@ -566,10 +599,10 @@ function createPaymentReads(db: Db) {
 
   return {
     /** The register: filtered, paged, newest submission first, with per-status counts that ignore the status filter. `scope` is the caller's payments.verify branches (I2). */
-    async list(input: { scope: Scope; status?: PaymentStatusName; search?: string; branchId?: string; methodId?: string; from?: string; to?: string; limit?: number; offset?: number }) {
+    async list(input: { scope: Scope; status?: PaymentStatusName; search?: string; branchId?: string; methodId?: string; from?: string; to?: string; limit?: number; offset?: number }, within?: Tx) {
       if (hasNoBranch(input.scope)) return { payments: [], total: 0, counts: zeroCounts() };
       for (const d of [input.from, input.to]) if (d !== undefined && !(DAY.test(d) && isCalendarDay(d))) throw new ServiceError("invalid_input", "Dates are written YYYY-MM-DD.");
-      return db.transaction(async (tx) => {
+      const read = async (tx: Tx) => {
         const tz = (await loadOrganization(tx)).timezone;
         const base: SQL[] = [];
         if (input.scope !== "all") base.push(inArray(payment.branchId, input.scope));
@@ -607,7 +640,9 @@ function createPaymentReads(db: Db) {
           .limit(limit)
           .offset(offset);
         return { payments: rows as PaymentListRow[], total, counts };
-      }, SNAPSHOT);
+      };
+      // A caller that already holds a snapshot passes it, and the register is read inside it.
+      return within ? read(within) : db.transaction(read, SNAPSHOT);
     },
 
     /** One payment with its allocations, receipts and slip details. The caller has already checked the permission in `branchId`. */

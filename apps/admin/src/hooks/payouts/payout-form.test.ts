@@ -38,3 +38,13 @@ describe("marking as paid", () => {
 test("discarding sends a reason only when there is one", () => {
   expect([discardBody("  "), discardBody(" wrong period ")]).toEqual([{}, { reason: "wrong period" }])
 })
+
+test("proof of payment is optional, checked, and sent by id", () => {
+  const form = { reference: "T1", paidOn: "2026-12-23" }
+  const pdf = new File(["%PDF-"], "slip.pdf", { type: "application/pdf" })
+  const video = new File(["x"], "a.mp4", { type: "video/mp4" })
+  expect(validatePaid({ ...form, proof: pdf }, "2026-12-23")).toEqual({})
+  expect(validatePaid({ ...form, proof: video }, "2026-12-23").proof).toBeDefined()
+  expect(paidBody(form, "f1")).toEqual({ paymentReference: "T1", paidOn: "2026-12-23", proofFileId: "f1" })
+  expect("proofFileId" in paidBody(form)).toBe(false)
+})

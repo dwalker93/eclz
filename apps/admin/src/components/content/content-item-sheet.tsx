@@ -28,7 +28,8 @@ import {
   ContentKindBadge,
   ContentStatusBadge,
 } from "@/components/content/content-status-badge"
-import { attachableCourses, fileSizeText, statusMove } from "@/hooks/content/content-view"
+import { OpenFileButton } from "@/components/files/open-file-button"
+import { attachableCourses, fileSizeText, fileTypeLabel, statusMove } from "@/hooks/content/content-view"
 import type { ContentDetail, ContentOptions } from "@/hooks/content/types"
 import {
   useAddContentBranch,
@@ -179,10 +180,13 @@ function Body({
         </p>
       ) : null}
       {item.fileType ? (
-        <p className="text-muted-foreground">
-          File: {item.fileType}
-          {item.fileSize !== null ? `, ${fileSizeText(item.fileSize)}` : ""}
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-muted-foreground">
+            File: {fileTypeLabel(item.fileType)}
+            {item.fileSize !== null ? `, ${fileSizeText(item.fileSize)}` : ""}
+          </p>
+          <OpenFileButton path={`/admin/content/items/${item.id}/file`} label="Open file" />
+        </div>
       ) : null}
 
       {item.canManage ? (

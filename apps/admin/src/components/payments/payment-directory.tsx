@@ -4,7 +4,7 @@ import { useEffect, useState } from "react"
 import type { KeyboardEvent, ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
-import { Button } from "@workspace/ui/components/button"
+import { Button, buttonVariants } from "@workspace/ui/components/button"
 import {
   Card,
   CardDescription,
@@ -55,6 +55,7 @@ import {
   SearchIcon,
   TriangleAlertIcon,
   WalletIcon,
+  PrinterIcon,
   XIcon,
 } from "lucide-react"
 
@@ -66,6 +67,7 @@ import {
 import { PaymentDetailSheet } from "@/components/payments/payment-detail-sheet"
 import { PaymentMethodLabel } from "@/components/payments/payment-method-label"
 import { PaymentStatusBadge } from "@/components/payments/payment-status-badge"
+import { printHref } from "@/hooks/receipts/receipt-view"
 import { useOrganization } from "@/hooks/organization/use-organization"
 import {
   ALL,
@@ -118,7 +120,8 @@ export function PaymentDirectory() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [action, setAction] = useState<Action | null>(null)
   const [cashOpen, setCashOpen] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ message: string; receiptPaymentId?: string } | null>(null)
+  const done = (message: string, receiptPaymentId?: string) => setNotice({ message, receiptPaymentId })
 
   // Wait for a pause in typing before asking the server, and go back to the first page for a new search.
   useEffect(() => {
@@ -244,7 +247,20 @@ export function PaymentDirectory() {
                 className="mt-0.5 size-4 shrink-0 text-muted-foreground"
                 aria-hidden="true"
               />
-              <span>{notice}</span>
+              <span>
+                {notice.message}
+                {notice.receiptPaymentId ? (
+                  <a
+                    href={printHref({ paymentId: notice.receiptPaymentId })}
+                    target="_blank"
+                    rel="noopener"
+                    className={buttonVariants({ variant: "outline", size: "sm", className: "ml-3" })}
+                  >
+                    <PrinterIcon data-icon="inline-start" />
+                    Print receipt
+                  </a>
+                ) : null}
+              </span>
             </div>
             <Button
               variant="ghost"
@@ -714,7 +730,7 @@ export function PaymentDirectory() {
         onOpenChange={(open) => {
           if (!open) setAction(null)
         }}
-        onDone={setNotice}
+        onDone={done}
       />
       <ReasonDialog
         kind={action?.kind === "void" ? "void" : "reject"}
@@ -727,12 +743,12 @@ export function PaymentDirectory() {
         onOpenChange={(open) => {
           if (!open) setAction(null)
         }}
-        onDone={setNotice}
+        onDone={done}
       />
       <CashPaymentDialog
         open={cashOpen}
         onOpenChange={setCashOpen}
-        onDone={setNotice}
+        onDone={done}
       />
     </main>
   )

@@ -40,6 +40,25 @@ test.describe.serial("purchases", () => {
     await expect(sheet.getByRole("button", { name: "Cancel purchase" })).toBeVisible();
     await expect(sheet.getByRole("button", { name: "Hand over" })).toHaveCount(0);
 
+    // Opened again, the sheet offers nothing from the copy it kept: it waits for the purchase to be read once more.
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const oneDetail = /content\/purchases\/[0-9a-f-]{36}$/;
+    await page.route(oneDetail, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.getByRole("button", { name: "Open Probe workbook for Purchase Probe" }).click();
+    const reading = page.getByRole("dialog");
+    await expect(reading).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(reading.getByRole("button", { name: "Cancel purchase" })).toHaveCount(0);
+    release();
+    await expect(sheet.getByRole("button", { name: "Cancel purchase" })).toBeVisible();
+    await page.unroute(oneDetail);
+
     // The money is taken on the Payments screen, against the invoice the sale made.
     await root.goto("/payments");
     await root.getByRole("button", { name: "Record cash" }).click();

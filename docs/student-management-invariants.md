@@ -1572,7 +1572,7 @@ The 2026-12-17 UI slice above was not in this repository: `/teacher-payouts` was
 - **Kinds.** The screen creates recordings and physical books. Files cannot be added: there is no upload or storage yet. Sections cannot be renamed, reordered or deleted, items cannot be deleted and branches cannot be removed.
 - **Reads (new).** `GET /admin/content/items`, `/items/:id`, `/options` (`content-admin.ts`). Staff with `content.manage` in every branch see everything; a branch manager sees items listed in their branches and may change one only if they hold all of them. The file storage key is never returned.
 - **Link.** `PATCH /items/:id` also takes `externalUrl`, for recordings only, `http`/`https`.
-- **Module switch (fix, K).** `content_store` off now stops only what is sold: buying, cancelling, handing over, and any action on a paid item. Paid items and purchases are hidden from lists until it is on again. Recordings and notes that are not paid keep working. Before, every content action was refused.
+- **Module switch (fix, K).** `content_store` off now stops only what is sold: buying, cancelling, handing over, and any action on a paid item. Paid items are hidden from the content lists and purchases from the student's own list until it is on again; the admin purchase list still shows purchases, read only. Recordings and notes that are not paid keep working. Before, every content action was refused.
 - **Audit.** `content.create`, `update`, `publish`, `archive`, `branches`, `attach`, `detach` and `section_create` are written, with the actor.
 - **Still mock.** Purchases (so `lib/content-data.ts` stays). No migration. **Deploy** `apps/admin` and `apps/web`.
 
@@ -1607,3 +1607,76 @@ payments, collections and recent payments `payments.verify`; overdue `invoices.r
 Collections go by the paid day, falling back to the submitted day in the organization's time zone, and leave out voided payments.
 
 The menu's made-up counts are gone; Payments shows the number waiting for verification to people who can verify. No migration.
+
+## 2026-12-25 — Receipts on real data, and the profile menu
+
+`GET /admin/receipts`, `/receipts/:id`, `/receipts/by-payment/:paymentId` and `/receipts/:id/check` (`receipts-admin.ts`), all read only and all under
+`payments.verify` in the receipt's branch. A receipt is still issued only by verifying a payment or recording cash, and voided only with its payment.
+The check runs the existing signature verification (`verifyReceipt`).
+
+`/receipts/print` is a page without the app frame, for paper or "Save as PDF"; a void receipt is marked VOID. Cash, verification and the payment sheet
+link to it. It shows the verification code; there is no public page to check it on yet.
+
+`GET /admin/account` gives the signed-in person's own name and contacts for the profile menu, which now holds only Logout. The language menu, which
+changed nothing, is gone. No migration. **Deploy** `apps/admin` and `apps/web`.
+
+## 2026-12-26: review fixes 15 (CodeRabbit)
+
+No migration. Server code shared by `apps/admin`, `apps/web` and the jobs changed, so deploy them together.
+
+- **Desk sales follow student scope.** A sale at the desk needs `content.handover` for that student: staff of one of the student's branches, or all-branch staff (the only ones for a student with no branch). The rule is the sale search's, now enforced on the sale itself.
+- **Commission left on voided payments** (a void made by an older release, during a rollback) is reversed before a payout of that lecturer is created, refreshed or approved. The payment's allocations are locked so two payouts take turns. It does not add commission for payments verified while rolled back, and it only acts once this code is running.
+- **Dashboard:** recent payments are read in the same snapshot as the totals; a branch id may be written in capitals; old figures are not shown under a period or branch that is still loading.
+- **Content:** the detail's manage and remove actions follow the rules of the writes, also for branch staff who own the item as lecturer; saving an untouched description no longer trims it.
+- **Purchases:** the detail is read again on every opening before any action is offered.
+- **Messages:** a failed "mark as unread" resumes marking what arrived meanwhile as read.
+- **Teacher payouts:** each payout's Refresh stays disabled until its own call ends.
+- **Notifications:** a send skipped before reaching a provider is not left recorded as started, also when another run had already marked it unconfirmed.
+
+## 2026-12-26: Payment Methods on real data
+
+`GET /admin/payment-settings`, `PATCH /admin/payment-methods/:id`, `POST /admin/bank-accounts`, `PATCH /admin/bank-accounts/:id` and
+`GET /admin/bank-accounts/:id/number` (`payment-settings.ts`). No migration. **Deploy** `apps/admin` and `apps/web`.
+
+- **Methods** (cash, bank transfer) are organization-wide and need `organization.update`: rename, switch on or off. Gateway methods are not listed;
+  they wait for Integrations. The default flag is not offered, since nothing reads it.
+- **Bank accounts** need `branches.manage` in their branch. Lists carry the last four digits; the whole number is read one account at a time.
+  A new or changed number is 5 to 30 digits, stored without spaces or hyphens, and unique in its branch and bank whatever the letter case.
+- **Once any payment refers to an account**, its bank and number cannot change (deactivate it and add another). The update locks the account row, so
+  it waits for a payment being recorded against it. Accounts and methods are never deleted.
+- Each change is audited (`payment_method.update`, `bank_account.create`, `bank_account.update`) with account numbers masked.
+- Bank transfers still cannot be entered anywhere in the apps: admin records cash only, and the portal's submit form is a sample.
+
+## 2026-12-26: file uploads (Cloudflare R2)
+
+No migration. New dependency `aws4fetch` (run `bun install`). **Deploy** `apps/admin` and `apps/web`.
+
+- **Storage is one private R2 bucket.** Nothing is public. A link to read a file works for 5 minutes and is given only through the record the file
+  is attached to, under that screen's permission: `GET /admin/content/items/:id/file`, `/admin/payouts/:id/proof`, `/admin/questions/:id/image`.
+- **Two steps.** `POST /admin/uploads` gives a 10-minute link to `tmp/`; `POST /admin/uploads/complete` copies the file to `files/<purpose>/`,
+  checks the copy's size and first bytes, and only then writes the `file` row.
+- **A file id in a request must be the sender's own upload for that purpose** (content item, payout proof, question image). Without this, any stored
+  file could be attached to a record and read through it. A question keeps the image it has whoever edits it.
+- **Limits:** content 50 MB (PDF, Word, PowerPoint, PNG, JPEG, WebP); payout proof 5 MB (PDF or image); question image 5 MB (image). Word and
+  PowerPoint are checked as a ZIP with a `word/` or `ppt/` folder. Files are not scanned for viruses, replaced or deleted.
+- **Settings (admin app):** `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`. Without them uploads say storage is not set up.
+  `R2_ENDPOINT` is for tests only.
+- **Bucket rules:** CORS allows `PUT` with `content-type` from the admin origin; a lifecycle rule deletes `tmp/` after 1 day.
+- Not yet: payment slips (with portal payments) and student downloads (with the portals).
+
+## 2026-12-26: portal payments (bank transfer with a slip)
+
+No migration. **Deploy** `apps/admin` and `apps/web`.
+
+- **The student and parent billing pages and parent receipts are real** and need a sign-in. `GET /student/billing` and
+  `/parent/children/:id/billing` give invoices, balances, payments, receipts and the accounts to pay into (only those of branches where something
+  is owed, and none while bank transfers are off). `GET .../receipts/:receiptId` answers "not found" for another student's receipt.
+- **Submitting** (`POST /student/payments`, `/parent/children/:id/payments`) needs the sender's own uploaded slip, a bank reference and a date
+  paid that is not in the future. The payment waits for staff; it does not reduce the balance until verified.
+- **Limits**, checked under the student's lock: at most 3 payments waiting per student, no more than is owed in that branch, and a slip is used
+  once unless that payment was rejected. One person may have 10 uploaded, unsent slips in 24 hours.
+- **Staff** see a slip through `GET /admin/payments/:id/slip`, which needs `payments.verify` in the payment's branch.
+- **Settings (portal app):** the same four `R2_` values as the admin app. Without them billing still loads and says slips cannot be uploaded.
+  Add the portal origin to the bucket's CORS `AllowedOrigins`.
+- Other portal pages still show sample data. There is no card payment and no message when a payment is verified or rejected.
+- **Open:** a parent's first sign-in needs only the phone number until a password is set. Add an SMS code there before inviting parents.
