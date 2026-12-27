@@ -1,6 +1,6 @@
 # Browser run (Playwright)
 
-Runs the real admin app (production build) against a throwaway PostgreSQL database in Asia/Colombo time. It signs in the way a person does
+Runs the real admin and portal apps (production builds, ports 3001 and 3000) against a throwaway PostgreSQL database in Asia/Colombo time. It signs in the way a person does
 (password, then the authenticator code) and checks every screen and the write flows against the database.
 
 ## Run it
@@ -31,6 +31,8 @@ Needs `psql`, `bun`, and Chromium (`PLAYWRIGHT_BROWSERS_PATH`, or run `npx playw
 | `lib/auth.ts` | Enrols each account's authenticator on the first run and signs in with a fresh code afterwards |
 | `tests/00-smoke.spec.ts` | Every screen: loads, console and API quiet, seeded rows shown, screenshots at 1366 and 390 px, no sideways scroll |
 | `tests/flows-*.spec.ts` | Payments, invoices, attendance, exams, question bank, results, users and roles, account guard, each checked against the database |
+
+File storage is a local stand-in on port 3902 (`lib/fake-r2-cli.ts`), so no Cloudflare account is needed and nothing leaves the machine. The run refuses to start if the portal port is taken.
 
 Reports, screenshots and the saved sessions go to `e2e/report/` and `e2e/.auth/` (both ignored by git).
 

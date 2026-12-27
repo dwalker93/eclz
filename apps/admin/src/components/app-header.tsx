@@ -1,10 +1,6 @@
 "use client"
 
-import {
-  Avatar,
-  AvatarFallback,
-  AvatarImage,
-} from "@workspace/ui/components/avatar"
+import { Avatar, AvatarFallback } from "@workspace/ui/components/avatar"
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -16,15 +12,17 @@ import {
 import { Button } from "@workspace/ui/components/button"
 import { Separator } from "@workspace/ui/components/separator"
 import { SidebarTrigger } from "@workspace/ui/components/sidebar"
-import { LanguagesIcon } from "lucide-react"
+import { UserIcon } from "lucide-react"
 import { usePathname } from "next/navigation"
 
-import LanguageDropdown from "@/components/blocks/dropdown-language"
 import ProfileDropdown from "@/components/blocks/dropdown-profile"
+import { accountView } from "@/hooks/receipts/receipt-view"
+import { useAccount } from "@/hooks/receipts/use-receipts"
 import { sidebarNav } from "@/lib/navigation"
 
 export function AppHeader() {
   const pathname = usePathname()
+  const { initials } = accountView(useAccount().data)
   const currentPage = sidebarNav
     .flatMap((group) => group.items)
     .find((item) => item.url === pathname)
@@ -59,23 +57,12 @@ export function AppHeader() {
           </Breadcrumb>
         </div>
         <div className="flex items-center gap-1.5">
-          <LanguageDropdown
-            trigger={
-              <Button variant="ghost" size="icon-lg">
-                <LanguagesIcon />
-              </Button>
-            }
-          />
           <ProfileDropdown
             trigger={
-              <Button variant="ghost" size="icon-lg">
+              <Button variant="ghost" size="icon-lg" aria-label="Your account">
                 <Avatar className="size-[inherit] rounded-[inherit] after:rounded-[inherit]">
-                  <AvatarImage
-                    src="https://cdn.shadcnstudio.com/ss-assets/avatar/avatar-1.png"
-                    className="rounded-[inherit]"
-                  />
                   <AvatarFallback className="rounded-[inherit]">
-                    JD
+                    {initials || <UserIcon className="size-4" aria-hidden="true" />}
                   </AvatarFallback>
                 </Avatar>
               </Button>

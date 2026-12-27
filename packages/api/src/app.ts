@@ -2,6 +2,7 @@ import type { AuthService } from "@workspace/auth";
 import type { AccessAdminService, ExamAdminService, GuardianAdminService, InvoiceAdminService, AccessControlService, AttendanceService, BranchService, OrganizationService, CommissionRuleService, ContentService, Db, EnrollmentService, ExamService, FeeExceptionService, GradeLevelService, GuardianService, NoticeService, NoticeAdminService, NotificationAdminService, MessageService, PaymentService, ReportService, PayoutService, PromotionService, StudentService, SubjectService, LecturerService, CourseService, TermService, IntakeService, FeeStructureService, ScheduleSlotService } from "@workspace/domain";
 import { Hono } from "hono";
 import { createAdminRoutes } from "./admin";
+import type { Storage } from "./admin-files";
 import { createAuthRoutes } from "./auth-routes";
 import { createContentRoutes } from "./content-routes";
 import { createExamRoutes } from "./exam-routes";
@@ -20,6 +21,8 @@ export interface ApiConfig extends Partial<SessionConfig> {
 
 export interface ApiDeps {
   db: Db;
+  /** Where uploaded files are kept, when set up. */
+  storage?: Storage;
   auth: AuthService;
   acl: AccessControlService;
   payments: PaymentService;

@@ -168,6 +168,18 @@ describe("the dashboard", () => {
     eq([narrowed.sessions!.total, narrowed.recent!.submitted, narrowed.recent!.collected, narrowed.trend![2]!.collected], [1, 1, "0.00", "32000.00"]);
   });
 
+  test("a branch written in capitals is the same branch", async () => {
+    eq(await see(cashier, { branchId: b1.toUpperCase() }), await see(cashier, { branchId: b1 }));
+    eq((await see(cashier, { branchId: b2.toUpperCase() })).students, null);
+  });
+
+  test("recent payments are read in the same snapshot as the totals", async () => {
+    const seen: unknown[] = [];
+    const spied = createDashboardService(db, { now, payments: { ...payments, list: (input, within) => (seen.push(within), payments.list(input, within)) } });
+    await spied.overview({ actor: root, period: "30d" });
+    eq([seen.length, seen[0] !== undefined], [1, true]);
+  });
+
   test("teaching in another branch does not open that branch's courses", async () => {
     const both = await staff("payment_handler");
     await q(`INSERT INTO lecturer (user_id, full_name) VALUES ($1, 'Also teaches')`, [both]);

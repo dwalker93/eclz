@@ -4,6 +4,7 @@ import { branchScope, createContentAdminService, createPurchaseAdminService, req
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
+import { requireOwnUpload } from "./files";
 import { jsonBody } from "./http";
 import { requirePortalOf, requireReady, withPrincipal, type Env, type SessionConfig } from "./session";
 
@@ -63,6 +64,7 @@ export function createContentRoutes({ db, auth, content, session }: ContentRoute
     // A lecturer needs the lecturer role's content.manage even for an unlisted item: otherwise they could create what the resource guard then stops them editing.
     if (portal === "lecturer") await requireLecturerPermission(db, p.userId, "content.manage");
     await checkBranches(c, b.branchIds ?? []);
+    if (b.fileId) await requireOwnUpload(db, p.userId, b.fileId, "content");
     const { lecturerId: _drop, ...rest } = b;
     return c.json({ item: await content.createItem({ ...rest, lecturerId, actor: p.userId }) }, 201);
   });
@@ -171,7 +173,7 @@ export function createContentRoutes({ db, auth, content, session }: ContentRoute
       const user = c.get("principal").userId;
       const b = await jsonBody(c, z.object({ studentId: uuid, contentId: uuid, branchId: uuid }));
       await requirePermission(db, user, "content.handover", { branchId: b.branchId });
-      const r = await content.purchase({ ...b, actor: user });
+      const r = await content.purchase({ ...b, actor: user, atDesk: true });
       // A purchase the student already had waiting is returned as it is, which may be in a branch this person does not work in.
       if (r.existing) await requirePermission(db, user, "content.handover", { branchId: r.purchase.branchId });
       return c.json({ purchaseId: r.purchase.id, existing: r.existing }, r.existing ? 200 : 201);

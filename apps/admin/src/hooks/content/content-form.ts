@@ -5,13 +5,13 @@ import type {
   CreateContentBody,
   UpdateContentBody,
 } from "./types"
+import { fileProblem } from "@/lib/upload"
 
 export const TITLE_MAX = 200
 export const DESCRIPTION_MAX = 2000
 export const LINK_MAX = 500
 
-/** Files cannot be chosen: the app has nowhere to upload them yet. */
-export const creatableKinds: ContentKind[] = ["recording", "physical_book"]
+export const creatableKinds: ContentKind[] = ["recording", "file", "physical_book"]
 
 /** A book is always sold; nothing is sold while the content store is off. */
 export function accessChoices(kind: ContentKind, storeOn: boolean): ContentAccess[] {
@@ -25,6 +25,8 @@ export type ContentForm = {
   title: string
   description: string
   link: string
+  /** The file of a new file item, sent when the form is saved. An existing item keeps its file. */
+  file: File | null
   accessType: ContentAccess
   price: string
   branchIds: string[]
@@ -38,6 +40,7 @@ export const newContentForm: ContentForm = {
   title: "",
   description: "",
   link: "",
+  file: null,
   accessType: "course",
   price: "",
   branchIds: [],
@@ -49,6 +52,7 @@ export const editForm = (d: ContentDetail): ContentForm => ({
   title: d.title,
   description: d.description ?? "",
   link: d.externalUrl ?? "",
+  file: null,
   accessType: d.accessType,
   price: d.price ?? "",
   branchIds: d.branches.map((b) => b.id),
@@ -93,6 +97,10 @@ export function validateContent(
     if (e) errors.price = e
   }
   if (mode === "create") {
+    if (form.kind === "file") {
+      const e = form.file ? fileProblem("content", form.file) : "Choose the file."
+      if (e) errors.file = e
+    }
     if (!form.lecturerId) errors.lecturerId = "Choose a lecturer."
     if (form.branchIds.length === 0 && (form.accessType !== "course" || needsBranch))
       errors.branchIds = "Choose at least one branch."
@@ -100,7 +108,7 @@ export function validateContent(
   return errors
 }
 
-export function createContentBody(form: ContentForm): CreateContentBody {
+export function createContentBody(form: ContentForm, fileId?: string): CreateContentBody {
   const description = form.description.trim()
   return {
     lecturerId: form.lecturerId,
@@ -110,6 +118,7 @@ export function createContentBody(form: ContentForm): CreateContentBody {
     branchIds: form.branchIds,
     ...(description ? { description } : {}),
     ...(form.kind === "recording" ? { externalUrl: form.link.trim() } : {}),
+    ...(form.kind === "file" && fileId ? { fileId } : {}),
     ...(form.accessType === "paid" ? { price: form.price.trim() } : {}),
   }
 }
@@ -119,8 +128,11 @@ export function updateContentBody(form: ContentForm, was: ContentDetail): Update
   const body: UpdateContentBody = {}
   const title = form.title.trim()
   if (title !== was.title) body.title = title
-  const description = form.description.trim()
-  if (description !== (was.description ?? "")) body.description = description || null
+  // Compared as typed: stored text may have spaces at its ends, and opening the form is not an edit.
+  if (form.description !== (was.description ?? "")) {
+    const description = form.description.trim()
+    if (description !== (was.description ?? "")) body.description = description || null
+  }
   if (was.kind === "recording" && form.link.trim() !== (was.externalUrl ?? ""))
     body.externalUrl = form.link.trim()
   if (was.accessType === "paid" && Number(form.price) !== Number(was.price)) body.price = form.price.trim()

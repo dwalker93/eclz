@@ -257,6 +257,51 @@ describe("Approving payouts", () => {
   });
 });
 
+describe("Payments voided by a release that did not reverse commission", () => {
+  // A payment service without the commission hooks stands for the older writer after a rollback.
+  const older = createPaymentService(db, { signer: hmacSigner("s"), now });
+  const voidOld = (paymentId: string) => older.voidPayment({ paymentId, voidedBy: staff, reason: "bounced" });
+
+  test("a new payout leaves their commission out", async () => {
+    const lec = await lecturerWithRule();
+    const p1 = await payIt(await scenario([{ lec, share: 100 }]), "10000");
+    await payIt(await scenario([{ lec, share: 100 }]), "5000");
+    await voidOld(p1);
+    eq((await myEntries(lec)).map((x) => x.status), ["accrued", "accrued"]);
+    const r = await payouts.createPayout({ lecturerId: lec, periodEnd, createdBy: staff });
+    if (r.status !== "created") throw new Error("expected created");
+    eq([r.payout.netPayable, r.entryIds.length], ["4500.00", 1]);
+    eq((await myEntries(lec)).map((x) => x.status), ["void", "settled"]);
+  });
+
+  test("approving and refreshing a draft reverse it first", async () => {
+    for (const act of ["approve", "refresh"] as const) {
+      const lec = await lecturerWithRule();
+      const p1 = await payIt(await scenario([{ lec, share: 100 }]), "10000");
+      await payIt(await scenario([{ lec, share: 100 }]), "5000");
+      const r = await payouts.createPayout({ lecturerId: lec, periodEnd, createdBy: staff });
+      if (r.status !== "created") throw new Error("expected created");
+      await voidOld(p1);
+      const out = act === "approve" ? await payouts.approvePayout({ payoutId: r.payout.id, approvedBy: staff }) : await payouts.refreshDraft({ payoutId: r.payout.id });
+      eq([out.payout.netPayable, out.pulledReversals], ["4500.00", 1], act);
+      eq((await myEntries(lec)).map((x) => x.entry_type).sort(), ["accrual", "accrual", "reversal"], act);
+    }
+  });
+
+  test("an amount already approved stays, and the reversal comes off the next payout once", async () => {
+    const lec = await lecturerWithRule();
+    const p1 = await payIt(await scenario([{ lec, share: 100 }]), "10000");
+    const r = await payouts.createPayout({ lecturerId: lec, periodEnd, createdBy: staff });
+    if (r.status !== "created") throw new Error("expected created");
+    await payouts.approvePayout({ payoutId: r.payout.id, approvedBy: staff });
+    await voidOld(p1);
+    const first = await payouts.createPayout({ lecturerId: lec, periodEnd: "2027-03-11", createdBy: staff });
+    eq(first.status, "carried_forward");
+    await payouts.createPayout({ lecturerId: lec, periodEnd: "2027-03-11", createdBy: staff });
+    eq((await myEntries(lec)).map((x) => [x.entry_type, x.status]), [["accrual", "settled"], ["reversal", "accrued"]]);
+  });
+});
+
 describe("Paying payouts", () => {
   test("H8, J3: mark paid needs an approved payout, a reference and a sane date; then it is immutable", async () => {
     const lec = await lecturerWithRule();

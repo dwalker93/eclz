@@ -4,7 +4,7 @@ import { useRef } from "react"
 import type { ReactNode } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
-import { Button } from "@workspace/ui/components/button"
+import { Button, buttonVariants } from "@workspace/ui/components/button"
 import {
   Sheet,
   SheetContent,
@@ -19,11 +19,14 @@ import {
   ReceiptIcon,
   UserRoundIcon,
   WalletIcon,
+  PrinterIcon,
   XIcon,
 } from "lucide-react"
 
+import { OpenFileButton } from "@/components/files/open-file-button"
 import { PaymentMethodLabel } from "@/components/payments/payment-method-label"
 import { PaymentStatusBadge } from "@/components/payments/payment-status-badge"
+import { printHref } from "@/hooks/receipts/receipt-view"
 import { useOrganization } from "@/hooks/organization/use-organization"
 import {
   bankText,
@@ -116,9 +119,14 @@ export function PaymentDetailSheet({
                   <Item
                     label="Payment slip"
                     value={
-                      shown.hasSlip
-                        ? "Uploaded (viewing slips is not available yet)"
-                        : "None"
+                      shown.hasSlip ? (
+                        <OpenFileButton
+                          path={`/admin/payments/${shown.id}/slip`}
+                          label="View slip"
+                        />
+                      ) : (
+                        "None"
+                      )
                     }
                   />
                 </dl>
@@ -137,6 +145,17 @@ export function PaymentDetailSheet({
                     />
                     <Item label="Receipt" value={shown.receiptNo ?? "—"} />
                   </dl>
+                  {shown.receiptNo ? (
+                    <a
+                      href={printHref({ paymentId: shown.id })}
+                      target="_blank"
+                      rel="noopener"
+                      className={buttonVariants({ variant: "outline", size: "sm", className: "self-start" })}
+                    >
+                      <PrinterIcon data-icon="inline-start" />
+                      Print receipt
+                    </a>
+                  ) : null}
                 </Section>
               ) : null}
 

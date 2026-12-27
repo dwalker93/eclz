@@ -183,3 +183,25 @@ describe("from sale to handover", () => {
     await store(true);
   });
 });
+
+describe("who may be sold to at the desk", () => {
+  test("only students the seller can reach, checked before anything is written or told back", async () => {
+    const loose = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('ST-900','No Branch','2014-05-01')`);
+    // A student of the desk's branch with one purchase waiting, made here.
+    const dina = await mkStudent("Dina Desk", "ST-800", b1);
+    await content.purchase({ actor: desk, studentId: dina, contentId: book, branchId: b1 });
+    const count = async () => Number((await q(`SELECT count(*)::int AS n FROM content_purchase`))[0]!.n);
+    const before = await count();
+    const sell = (actor: string, studentId: string) => content.purchase({ actor, studentId, contentId: book, branchId: b1, atDesk: true });
+    await fails("forbidden", () => sell(desk, bimal));
+    await fails("forbidden", () => sell(desk, loose));
+    // Bimal's earlier purchase is not revealed either.
+    await fails("forbidden", () => content.purchase({ actor: desk, studentId: bimal, contentId: kandyBook, branchId: b1, atDesk: true }));
+    await fails("forbidden", () => sell(cashier, dina));
+    eq(await count(), before);
+    eq((await sell(desk, dina)).existing, true);
+    const sold = await sell(root, loose);
+    eq(sold.existing, false);
+    await content.cancelPurchase({ actor: root, purchaseId: sold.purchase.id });
+  });
+});

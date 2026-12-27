@@ -16,6 +16,7 @@ import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
 import { Textarea } from "@workspace/ui/components/textarea"
 
+import { FileField } from "@/components/files/file-field"
 import { OrganizationDayGate } from "@/components/organization/organization-day-gate"
 import { useDaySubmitBlocked } from "@/hooks/organization/use-organization-day"
 import {
@@ -28,6 +29,7 @@ import {
   type PaidForm,
 } from "@/hooks/payouts/payout-form"
 import { money } from "@/hooks/payouts/payout-view"
+import { rememberingUploader } from "@/lib/upload"
 import type { PayoutRow } from "@/hooks/payouts/types"
 import {
   useApprovePayout,
@@ -227,6 +229,7 @@ function PaidBody({
   const [form, setForm] = useState<PaidForm>({ reference: "", paidOn: today })
   const [errors, setErrors] = useState<PaidErrors>({})
   const paid = useMarkPayoutPaid()
+  const [upload] = useState(() => rememberingUploader("payout_proof"))
   const dayBlocked = useDaySubmitBlocked()
   const { error, save } = useSave(onSaving)
 
@@ -242,7 +245,10 @@ function PaidBody({
         setErrors(found)
         if (Object.keys(found).length > 0) return
         void save(
-          () => paid.mutateAsync({ id: payout.id, ...paidBody(form) }),
+          async () => {
+            const proofFileId = form.proof ? await upload(form.proof) : undefined
+            return paid.mutateAsync({ id: payout.id, ...paidBody(form, proofFileId) })
+          },
           () => onDone(`Payout to ${payout.lecturerName} marked as paid.`, "paid")
         )
       }}
@@ -277,6 +283,14 @@ function PaidBody({
           <p className="text-xs text-destructive">{errors.paidOn}</p>
         ) : null}
       </div>
+      <FileField
+        id="payout-proof"
+        label="Proof of payment (optional)"
+        purpose="payout_proof"
+        disabled={saving}
+        error={errors.proof}
+        onChange={(proof) => setForm((p) => ({ ...p, proof }))}
+      />
     </Actions>
   )
 }

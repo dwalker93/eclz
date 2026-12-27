@@ -1,6 +1,8 @@
 import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, lte, sql } from "drizzle-orm";
 import { commissionEntry, course, enrollment, file, invoiceItem, lecturer, payment, paymentAllocation, student, teacherPayout, user } from "@workspace/db/schema";
 import { writeAudit } from "./audit";
+import { createCommissionService } from "./commissions";
+import type { VoidedEvent } from "./payments";
 import { addDays, isCalendarDay, localDate } from "./dates";
 import { loadOrganization, todayFor } from "./lookups";
 import { fromCents, toCents } from "@workspace/db/money";
@@ -117,6 +119,27 @@ async function entriesOf(tx: Tx, payoutId: string): Promise<EntryRow[]> {
   return tx.select().from(commissionEntry).where(eq(commissionEntry.payoutId, payoutId)).orderBy(asc(commissionEntry.createdAt), asc(commissionEntry.id));
 }
 
+/**
+ * Reverses commission still standing on voided payments of this lecturer. A void does this itself; this is for a payment voided by an older release
+ * that did not (a rollback), so that such money is not paid out. The allocations are locked, so two payouts cannot reverse the same one at once.
+ */
+async function reverseVoidedCommission(tx: Tx, lecturerId: string, commissions: ReturnType<typeof createCommissionService>) {
+  const standing = await tx
+    .select({ id: paymentAllocation.id })
+    .from(paymentAllocation)
+    .innerJoin(payment, eq(payment.id, paymentAllocation.paymentId))
+    .where(
+      and(
+        eq(payment.status, "voided"),
+        sql`EXISTS (SELECT 1 FROM ${commissionEntry} AS a WHERE a.payment_allocation_id = ${paymentAllocation.id} AND a.lecturer_id = ${lecturerId}
+          AND a.entry_type = 'accrual' AND a.status <> 'void' AND NOT EXISTS (SELECT 1 FROM ${commissionEntry} AS r WHERE r.reverses_entry_id = a.id))`,
+      ),
+    )
+    .orderBy(asc(paymentAllocation.id))
+    .for("update", { of: paymentAllocation });
+  await commissions.reverse(tx, { reversedAllocations: standing as VoidedEvent["reversedAllocations"] });
+}
+
 async function lockPayout(tx: Tx, payoutId: string): Promise<PayoutRow> {
   const [p] = await tx.select().from(teacherPayout).where(eq(teacherPayout.id, payoutId)).for("update");
   if (!p) throw new ServiceError("not_found", "Payout not found.");
@@ -136,7 +159,8 @@ async function assertTotalsMatch(tx: Tx, payoutId: string) {
  * Takes the negative reversals of a draft payout's own entries into the payout, then rebuilds its totals from its entries (H7, H8).
  * Throws payout_nothing_to_pay when what remains cannot be paid, which rolls the transaction back and leaves the draft as it was.
  */
-async function refreshDraftTotals(tx: Tx, payout: PayoutRow): Promise<{ payout: PayoutRow; pulledReversals: number }> {
+async function refreshDraftTotals(tx: Tx, payout: PayoutRow, commissions: ReturnType<typeof createCommissionService>): Promise<{ payout: PayoutRow; pulledReversals: number }> {
+  await reverseVoidedCommission(tx, payout.lecturerId, commissions);
   const own = await entriesOf(tx, payout.id);
   const accrualIds = own.filter((e) => e.entryType === "accrual").map((e) => e.id);
   let pulled = 0;
@@ -179,6 +203,7 @@ async function refreshDraftTotals(tx: Tx, payout: PayoutRow): Promise<{ payout: 
 
 export function createPayoutService(db: Db, opts: { now?: () => Date } = {}) {
   const now = () => (opts.now ?? (() => new Date()))();
+  const commissions = createCommissionService(opts);
 
   return {
     /**
@@ -215,6 +240,7 @@ export function createPayoutService(db: Db, opts: { now?: () => Date } = {}) {
         const [lec] = await tx.select({ id: lecturer.id }).from(lecturer).where(eq(lecturer.id, input.lecturerId)).for("update");
         if (!lec) throw new ServiceError("not_found", "Lecturer not found.");
 
+        await reverseVoidedCommission(tx, input.lecturerId, commissions);
         const rows = await tx
           .select()
           .from(commissionEntry)
@@ -281,7 +307,7 @@ export function createPayoutService(db: Db, opts: { now?: () => Date } = {}) {
         await requireCommissions(tx);
         const p = await lockPayout(tx, input.payoutId);
         if (p.status !== "draft") throw new ServiceError("payout_not_draft", "Only a draft payout can be refreshed.");
-        return refreshDraftTotals(tx, p);
+        return refreshDraftTotals(tx, p, commissions);
       });
     },
 
@@ -294,7 +320,7 @@ export function createPayoutService(db: Db, opts: { now?: () => Date } = {}) {
         await requireCommissions(tx);
         const p = await lockPayout(tx, input.payoutId);
         if (p.status !== "draft") throw new ServiceError("payout_not_draft", "Only a draft payout can be approved.");
-        const { payout: fresh, pulledReversals } = await refreshDraftTotals(tx, p);
+        const { payout: fresh, pulledReversals } = await refreshDraftTotals(tx, p, commissions);
         // The approver agreed to an amount. If the rebuilt one differs, nothing is approved; the new totals are kept so they can be seen and agreed to.
         if (input.expectedNet !== undefined && toCents(fresh.netPayable) !== toCents(input.expectedNet)) {
           return { status: "changed" as const, payout: fresh, pulledReversals };

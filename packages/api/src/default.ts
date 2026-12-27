@@ -7,6 +7,7 @@ import {
 } from "@workspace/domain";
 import { createApi, type ApiConfig } from "./app";
 import type { JobServices } from "./jobs";
+import { createR2Store, type R2Settings } from "./storage";
 
 export const MIN_SECRET_LENGTH = 32;
 
@@ -27,6 +28,8 @@ export interface DefaultApiOptions {
   jobs?: { services: JobServices; secret: string };
   /** Whether the jobs have an SMS provider; the Notifications screen offers the SMS switch only then. */
   smsConfigured?: boolean;
+  /** The bucket for uploaded files; without it nothing can be uploaded or downloaded. */
+  storage?: R2Settings;
   now?: () => Date;
 }
 
@@ -92,6 +95,8 @@ export function createDefaultApi(o: DefaultApiOptions) {
     examReads: createExamAdminService(db),
     guardianAdmin: createGuardianAdminService(db),
     accessAdmin: createAccessAdminService(db),
+    // The bucket's secret also signs the upload tickets, so there is no further setting.
+    ...(o.storage ? { storage: { store: createR2Store(o.storage), key: o.storage.secretAccessKey } } : {}),
     ...(o.jobs ? { jobs: o.jobs.services } : {}),
     config,
   });

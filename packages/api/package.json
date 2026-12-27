@@ -22,6 +22,7 @@
     "@workspace/auth": "workspace:*",
     "@workspace/db": "workspace:*",
     "@workspace/domain": "workspace:*",
+    "aws4fetch": "^1.0.20",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.9.0",
     "server-only": "^0.0.1",

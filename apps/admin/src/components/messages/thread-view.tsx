@@ -32,6 +32,8 @@ export function ThreadView({ id, accountId, draft, onDraft, onSent, onBack }: Th
   const listRef = useRef<HTMLDivElement>(null)
   const marked = useRef<string | null>(null)
   const leaving = useRef(false)
+  // Counts failed attempts to mark unread, so that reading resumes for what arrived while one was tried.
+  const [resumed, setResumed] = useState(0)
   const thread = query.data
   const newest = thread?.messages.at(-1)?.id ?? null
 
@@ -46,7 +48,7 @@ export function ThreadView({ id, accountId, draft, onDraft, onSent, onBack }: Th
       markRead.mutate({ id, upTo: newest })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, newest, accountId])
+  }, [id, newest, accountId, resumed])
 
   async function submit() {
     const body = draft.trim()
@@ -111,7 +113,13 @@ export function ThreadView({ id, accountId, draft, onDraft, onSent, onBack }: Th
             onClick={() => {
               // Nothing more is marked read from here, or a message arriving meanwhile would undo this.
               leaving.current = true
-              markUnread.mutate(id, { onSuccess: onBack, onError: () => (leaving.current = false) })
+              markUnread.mutate(id, {
+                onSuccess: onBack,
+                onError: () => {
+                  leaving.current = false
+                  setResumed((n) => n + 1)
+                },
+              })
             }}
           >
             <MailIcon data-icon="inline-start" />

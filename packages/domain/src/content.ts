@@ -22,7 +22,7 @@ import { isConstraintError, writeAudit } from "./audit";
 import { addDays } from "./dates";
 import { insertInvoice } from "./invoicing";
 import { todayFor, todayForBilling } from "./lookups";
-import { gateModule, isModuleOn, requireContentWide, requireModule } from "./authorization";
+import { gateModule, isModuleOn, requireContentWide, requireModule, requireStudent } from "./authorization";
 import { ServiceError } from "./errors";
 import { type VerifiedEvent, type VoidedEvent } from "./payments";
 import { type Db, type Tx } from "./types";
@@ -381,13 +381,16 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
      * branch if listed, else the only listed branch). A student with a pending purchase of the same item gets that one back; with a paid one, `already_purchased` (F5).
      * Pay it like any invoice; the purchase turns `paid` when the invoice is fully paid (see `hooks`).
      */
-    async purchase(input: { actor?: string; contentId: string; studentId: string; branchId?: string; dueAfterDays?: number }) {
+    /** `atDesk` is a sale by staff: `actor` must be able to reach the student with content.handover, the rule of the sale search. */
+    async purchase(input: { actor?: string; contentId: string; studentId: string; branchId?: string; dueAfterDays?: number; atDesk?: boolean }) {
       try {
         return await db.transaction(async (tx) => {
           const item = await loadItem(tx, input.contentId, true);
           if (item.accessType !== "paid" || item.status !== "published") throw new ServiceError("content_invalid", "This item is not on sale.");
           const [stu] = await tx.select().from(student).where(eq(student.id, input.studentId));
           if (!stu) throw new ServiceError("not_found", "Student not found.");
+          // Before anything about the student or an earlier purchase is told back.
+          if (input.atDesk) await requireStudent(tx, input.actor!, "content.handover", stu.id);
           if (stu.status !== "active") throw new ServiceError("student_not_eligible", "The student is not active.");
 
           const [existing] = await tx.select().from(contentPurchase).where(and(eq(contentPurchase.contentId, item.id), eq(contentPurchase.studentId, stu.id), inArray(contentPurchase.status, ["pending", "paid"])));

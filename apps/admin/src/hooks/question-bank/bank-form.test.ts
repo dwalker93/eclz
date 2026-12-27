@@ -136,6 +136,7 @@ describe("editing a saved question", () => {
       defaultMarks: "2.00",
       options: [{ body: "Paris", isCorrect: true }, { body: "Rome", isCorrect: false }],
       imageFileId: "img-1",
+      image: null,
     })
     expect(validateQuestion(d, false).body?.imageFileId).toBe("img-1")
   })
@@ -154,5 +155,16 @@ describe("editing a saved question", () => {
     expect(draftChanged(start, { ...start, options: setCorrect(start.options, 1) })).toBe(true)
     expect(draftChanged(start, { ...start, options: setOptionBody(start.options, 0, "Lyon") })).toBe(true)
     expect(draftChanged(start, { ...start, options: addOption(start.options) })).toBe(true)
+  })
+})
+
+describe("a question's image", () => {
+  const png = new File(["x"], "a.png", { type: "image/png" })
+
+  test("only a picture is taken, and choosing one is a change", () => {
+    expect(validateQuestion(good({ image: png }), false).errors).toBeNull()
+    expect(validateQuestion(good({ image: new File(["x"], "a.pdf", { type: "application/pdf" }) }), false).errors?.image).toBeDefined()
+    expect(draftChanged(good(), good({ image: png }))).toBe(true)
+    expect(draftChanged(good(), good())).toBe(false)
   })
 })

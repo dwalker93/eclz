@@ -91,7 +91,8 @@ export function DashboardOverview() {
           </div>
         ) : null}
 
-        {!data ? (
+        {/* While another period or branch loads, the old figures would sit under the new label. */}
+        {!data || query.isPlaceholderData ? (
           query.error ? null : (
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" role="status" aria-label="Loading the dashboard">
               {[0, 1, 2, 3].map((i) => (

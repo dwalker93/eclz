@@ -679,6 +679,27 @@ describe("dispatcher", () => {
       eq(kept.every((x) => /lease nearly over/.test(String(x.error))), true);
     });
 
+    test("a skipped send leaves no details when another run has already marked the row unconfirmed", async () => {
+      await drain();
+      await setModules({ email: true });
+      await setChannel("email", true);
+      const p = await person();
+      await queued(p, "2027-03-11");
+      let clock = new Date("2027-03-10T10:00:00Z");
+      const calls: string[] = [];
+      // The trigger stands for the other run: by the time the attempt is recorded, the lease has ended and the row has been moved on.
+      await q(`CREATE FUNCTION reaped() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.attempted_at IS NOT NULL AND OLD.attempted_at IS NULL THEN NEW.status := 'unconfirmed'; NEW.claimed_until := NULL; NEW.error := 'dispatcher stopped'; END IF; RETURN NEW; END $$`);
+      await q(`CREATE TRIGGER reaped BEFORE UPDATE ON notification FOR EACH ROW EXECUTE FUNCTION reaped()`);
+      const logged = drizzle(pg, { schema, logger: { logQuery: (t: string) => { if (/^update "notification" set "attempted_at"/.test(t)) clock = new Date(clock.getTime() + 59_000); } } }) as unknown as typeof db;
+      const late = createNotificationService(logged, { now: () => clock, providerTimeoutMs: 5_000, providers: { email: async () => void calls.push("email") } });
+      const r = await late.dispatchQueued();
+      await q(`DROP TRIGGER reaped ON notification`);
+      await q(`DROP FUNCTION reaped()`);
+      const kept = (await q(`SELECT status, attempted_at, attempted_to, attempted_subject, attempted_body FROM notification WHERE user_id = $1 AND channel = 'email'`, [p.userId]))[0]!;
+      eq([calls, r.lost, kept.status, kept.attempted_at, kept.attempted_to, kept.attempted_subject, kept.attempted_body], [[], 1, "unconfirmed", null, null, null, null]);
+    });
+
     test("push with no device tried records no send", async () => {
       await drain();
       await setModules({ web_push: true });

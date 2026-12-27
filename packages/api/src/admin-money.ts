@@ -3,6 +3,7 @@ import { branchScope, createPromotionAdminService, FEE_EXCEPTION_STATUSES, isCal
 import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { z } from "zod";
+import { requireOwnUpload } from "./files";
 import { jsonBody } from "./http";
 import type { Env } from "./session";
 
@@ -243,6 +244,7 @@ export function addMoneyRoutes(app: Hono<Env>, { db, feeExceptions, promotion, p
   app.post("/payouts/:id/paid", async (c) => {
     await orgWide(c, "payouts.manage");
     const b = await jsonBody(c, z.object({ paymentReference: z.string().trim().min(1).max(100), paidOn: day.nullish(), proofFileId: uuid.nullish() }));
+    if (b.proofFileId) await requireOwnUpload(db, c.get("principal").userId, b.proofFileId, "payout_proof");
     return c.json({ payout: await payouts.markPaid({ payoutId: uuid.parse(c.req.param("id")), paidBy: c.get("principal").userId, ...b }) });
   });
 

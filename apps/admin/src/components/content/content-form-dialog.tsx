@@ -38,9 +38,11 @@ import {
   type ContentErrors,
   type ContentForm,
 } from "@/hooks/content/content-form"
+import { FileField } from "@/components/files/file-field"
 import { accessLabels, kindLabels } from "@/hooks/content/content-view"
 import type { ContentDetail, ContentKind, ContentOptions } from "@/hooks/content/types"
 import { useCreateContent, useUpdateContent } from "@/hooks/content/use-content"
+import { rememberingUploader } from "@/lib/upload"
 
 type Props = {
   open: boolean
@@ -139,6 +141,7 @@ function Fields({
   const [form, setForm] = useState<ContentForm>(() => (was ? editForm(was) : newContentForm))
   const [tried, setTried] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
+  const [upload] = useState(() => rememberingUploader("content"))
   const create = useCreateContent()
   const update = useUpdateContent()
   const mode = was ? "edit" : "create"
@@ -169,7 +172,8 @@ function Fields({
         if (Object.keys(body).length > 0) await update.mutateAsync({ id: was.id, body })
         onSaved("Changes saved.", was.id)
       } else {
-        const { item: made } = await create.mutateAsync(createContentBody(form))
+        const fileId = form.kind === "file" && form.file ? await upload(form.file) : undefined
+        const { item: made } = await create.mutateAsync(createContentBody(form, fileId))
         onSaved(`“${made.title}” added as a draft.`, made.id)
       }
       onSaving(false)
@@ -214,9 +218,6 @@ function Fields({
                 onChange={(v) => set("accessType", v as ContentForm["accessType"])}
               />
             </div>
-            <p className="text-xs text-muted-foreground">
-              Files can’t be added yet, because the app has nowhere to upload them.
-            </p>
           </>
         )}
 
@@ -258,6 +259,17 @@ function Fields({
             />
             <FieldError text={shown.link} />
           </div>
+        ) : null}
+
+        {!was && form.kind === "file" ? (
+          <FileField
+            id="content-file"
+            label="File"
+            purpose="content"
+            disabled={saving}
+            error={shown.file}
+            onChange={(file) => set("file", file)}
+          />
         ) : null}
 
         {form.accessType === "paid" ? (

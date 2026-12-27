@@ -1,6 +1,7 @@
 export * from "./app";
 export { createDefaultApi, MIN_SECRET_LENGTH, type DefaultApiOptions } from "./default";
 export { HttpError, onError } from "./http";
+export { r2FromEnv } from "./storage";
 export { requireTrustedOrigin, trustedCors } from "./origin";
 export { withPeerAddress } from "./session";
 export type { SessionConfig } from "./session";

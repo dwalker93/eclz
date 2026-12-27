@@ -1,11 +1,7 @@
-import { Fragment, useState } from "react"
+import { useState } from "react"
 import type { ReactElement } from "react"
 
-import {
-  Avatar,
-  AvatarFallback,
-  AvatarImage,
-} from "@workspace/ui/components/avatar"
+import { Avatar, AvatarFallback } from "@workspace/ui/components/avatar"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,17 +11,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
-import {
-  CirclePlusIcon,
-  CreditCardIcon,
-  LogOutIcon,
-  SettingsIcon,
-  SquarePenIcon,
-  UserIcon,
-  UsersIcon,
-  type LucideIcon,
-} from "lucide-react"
+import { LogOutIcon, UserIcon } from "lucide-react"
 
+import { accountView } from "@/hooks/receipts/receipt-view"
+import { useAccount } from "@/hooks/receipts/use-receipts"
 import { api, ApiError } from "@/lib/api-client"
 
 type Props = {
@@ -33,36 +22,6 @@ type Props = {
   defaultOpen?: boolean
   align?: "start" | "center" | "end"
 }
-
-type ProfileMenuItem = {
-  icon: LucideIcon
-  label: string
-  variant?: "destructive"
-  action?: "sign-out"
-}
-
-const profileMenuSections: { id: string; items: ProfileMenuItem[] }[] = [
-  {
-    id: "account",
-    items: [
-      { icon: UserIcon, label: "My account" },
-      { icon: SettingsIcon, label: "Settings" },
-      { icon: CreditCardIcon, label: "Billing" },
-    ],
-  },
-  {
-    id: "team",
-    items: [
-      { icon: UsersIcon, label: "Manage team" },
-      { icon: SquarePenIcon, label: "Customization" },
-      { icon: CirclePlusIcon, label: "Add team account" },
-    ],
-  },
-  {
-    id: "session",
-    items: [{ icon: LogOutIcon, label: "Logout", variant: "destructive", action: "sign-out" }],
-  },
-]
 
 /**
  * Ends the session on the server and goes to the sign-in page only once the server confirmed it. If the call failed the session may still be valid
@@ -84,59 +43,35 @@ const ProfileDropdown = ({
   align = "end",
 }: Props) => {
   const [signOutError, setSignOutError] = useState<string | null>(null)
+  const { name, contact, initials } = accountView(useAccount().data)
   return (
     <DropdownMenu defaultOpen={defaultOpen}>
       <DropdownMenuTrigger render={trigger} />
-      <DropdownMenuContent className="w-80" align={align}>
+      <DropdownMenuContent className="w-72" align={align}>
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="flex items-center gap-4 px-4 py-2.5 font-normal">
-            <div className="relative">
-              <Avatar size="lg">
-                <AvatarImage
-                  src="https://cdn.shadcnstudio.com/ss-assets/avatar/avatar-1.png"
-                  alt="John Doe"
-                />
-                <AvatarFallback>JD</AvatarFallback>
-              </Avatar>
-              <span className="absolute right-0 bottom-0 block size-2 rounded-full bg-green-600 ring-2 ring-card" />
-            </div>
-            <div className="flex flex-1 flex-col items-start">
-              <span className="text-lg font-semibold text-foreground">
-                John Doe
-              </span>
-              <span className="text-base text-muted-foreground">
-                john.doe@example.com
-              </span>
+          <DropdownMenuLabel className="flex items-center gap-3 px-4 py-2.5 font-normal">
+            <Avatar size="lg">
+              <AvatarFallback>{initials || <UserIcon className="size-4" aria-hidden="true" />}</AvatarFallback>
+            </Avatar>
+            <div className="flex min-w-0 flex-1 flex-col items-start">
+              <span className="max-w-full truncate text-base font-semibold text-foreground">{name}</span>
+              {contact ? <span className="max-w-full truncate text-sm text-muted-foreground">{contact}</span> : null}
             </div>
           </DropdownMenuLabel>
         </DropdownMenuGroup>
-
-        {profileMenuSections.map((section) => (
-          <Fragment key={section.id}>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              {section.items.map(({ icon: Icon, label, variant, action }) => (
-                <DropdownMenuItem
-                  key={label}
-                  variant={variant}
-                  className="gap-2 px-4 py-2.5 text-base"
-                  // Stay open after a click on Logout, so a failure can be shown here and tried again.
-                  closeOnClick={action === "sign-out" ? false : undefined}
-                  onClick={action === "sign-out" ? async () => setSignOutError(await signOut()) : undefined}
-                >
-                  <Icon
-                    className={
-                      variant === "destructive"
-                        ? "size-5"
-                        : "size-5 text-foreground"
-                    }
-                  />
-                  <span>{label}</span>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuGroup>
-          </Fragment>
-        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          {/* Stays open after a click, so a failure can be shown here and tried again. */}
+          <DropdownMenuItem
+            variant="destructive"
+            className="gap-2 px-4 py-2.5 text-base"
+            closeOnClick={false}
+            onClick={async () => setSignOutError(await signOut())}
+          >
+            <LogOutIcon className="size-5" />
+            <span>Logout</span>
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
         {signOutError ? (
           <p role="alert" className="px-4 py-2 text-sm text-destructive">
             {signOutError}

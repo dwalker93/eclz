@@ -37,6 +37,27 @@ test.describe.serial("dashboard", () => {
     await context.close();
   });
 
+  test("shows no old figures under a period that is still loading", async ({ browser }) => {
+    const context = await browser.newContext({ storageState: stateFile("root") });
+    const page = await context.newPage();
+    await page.goto("/");
+    await expect(page.getByTestId("kpi-students")).toBeVisible();
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route(/dashboard\?.*period=7d/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.getByRole("combobox", { name: "Payment period" }).click();
+    await page.getByRole("option", { name: "Last 7 days" }).click();
+    await expect(page.getByRole("status", { name: "Loading the dashboard" })).toBeVisible();
+    await expect(page.getByTestId("kpi-students")).toHaveCount(0);
+    await expect(page.getByText(/submitted, .*collected/)).toHaveCount(0);
+    release();
+    await expect(page.getByText(/^Last 7 days: \d+ submitted/)).toBeVisible();
+    await context.close();
+  });
+
   test("a counselor sees no money received", async ({ browser }) => {
     const context = await browser.newContext({ storageState: stateFile("counselor") });
     const page = await context.newPage();

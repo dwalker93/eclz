@@ -9,6 +9,8 @@ import { Input } from "@workspace/ui/components/input"
 import { Textarea } from "@workspace/ui/components/textarea"
 import { ArrowDownIcon, ArrowUpIcon, CircleHelpIcon, PlusIcon, TriangleAlertIcon, XIcon } from "lucide-react"
 
+import { FileField } from "@/components/files/file-field"
+import { StoredImage } from "@/components/files/stored-image"
 import { Field, SelectField, ServerError } from "@/components/fee-structures/fee-structure-form-dialog"
 import {
   BODY_MAX,
@@ -31,6 +33,7 @@ import type { BankDetail } from "@/hooks/question-bank/types"
 import { useCreateQuestion, useUpdateQuestion } from "@/hooks/question-bank/use-bank-mutations"
 import { useLecturers } from "@/hooks/lecturers/use-lecturers"
 import { ApiError } from "@/lib/api-client"
+import { rememberingUploader } from "@/lib/upload"
 
 /** Adds a question to a lecturer's bank, or (with `detail`) replaces an existing one's text, options, marks and explanation. */
 export function QuestionFormDialog({
@@ -85,12 +88,15 @@ function QuestionForm({ detail, onSaving, onCancel, onDone }: { detail: BankDeta
   const create = useCreateQuestion()
   const update = useUpdateQuestion()
   const lecturers = useLecturers()
+  const [upload] = useState(() => rememberingUploader("question_image"))
+  // Covers the upload, which happens before either request below starts.
+  const [sending, setSending] = useState(false)
   const [start] = useState<QuestionDraft>(() => (detail ? draftFromDetail(detail) : emptyQuestionDraft()))
   const [draft, setDraft] = useState<QuestionDraft>(start)
   const [errors, setErrors] = useState<QuestionErrors>({})
   const [serverError, setServerError] = useState<string | null>(null)
   const editing = detail !== null
-  const saving = create.isPending || update.isPending
+  const saving = sending || create.isPending || update.isPending
   const changed = !editing || draftChanged(start, draft)
   const inDrafts = detail ? detail.exams.filter((e) => e.status === "draft").length : 0
   const frozen = detail ? detail.exams.filter((e) => e.status !== "draft").length : 0
@@ -111,7 +117,7 @@ function QuestionForm({ detail, onSaving, onCancel, onDone }: { detail: BankDeta
     change({ options }, ["options", "optionBodies"])
   }
 
-  function submit(event: FormEvent) {
+  async function submit(event: FormEvent) {
     event.preventDefault()
     if (saving) return
     const checked = validateQuestion(draft, !editing)
@@ -123,9 +129,22 @@ function QuestionForm({ detail, onSaving, onCancel, onDone }: { detail: BankDeta
     setServerError(null)
     onSaving(true)
     const fail = (e: unknown) => setServerError(e instanceof ApiError ? e.message : "Could not save the question.")
+    const input = { ...checked.body }
+    if (draft.image) {
+      setSending(true)
+      try {
+        input.imageFileId = await upload(draft.image)
+      } catch (e) {
+        fail(e)
+        onSaving(false)
+        return
+      } finally {
+        setSending(false)
+      }
+    }
     if (detail) {
       update.mutate(
-        { id: detail.question.id, input: checked.body },
+        { id: detail.question.id, input },
         {
           onSuccess: () => onDone("Question saved. Draft exams that hold it show the new text; published exams keep their frozen copy."),
           onError: fail,
@@ -133,7 +152,7 @@ function QuestionForm({ detail, onSaving, onCancel, onDone }: { detail: BankDeta
         }
       )
     } else {
-      create.mutate(checked.body, {
+      create.mutate(input, {
         onSuccess: () => onDone("Question added to the bank."),
         onError: fail,
         onSettled: () => onSaving(false),
@@ -176,6 +195,12 @@ function QuestionForm({ detail, onSaving, onCancel, onDone }: { detail: BankDeta
           aria-describedby={errors.body ? "question-body-error" : undefined}
         />
       </Field>
+
+      {detail?.question.imageFileId ? (
+        <StoredImage path={`/admin/questions/${detail.question.id}/image`} alt="Image of this question" />
+      ) : (
+        <FileField id="question-image" label="Image (optional)" purpose="question_image" disabled={saving} error={errors.image} onChange={(image) => change({ image }, ["image"])} />
+      )}
 
       <fieldset className="flex flex-col gap-2" aria-describedby={errors.options ? "question-options-error" : undefined}>
         <legend className="mb-1 text-sm font-medium">

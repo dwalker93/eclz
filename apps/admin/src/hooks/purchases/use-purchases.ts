@@ -33,6 +33,8 @@ export function usePurchaseDetail(id: string | null) {
   return useQuery({
     queryKey: purchaseKeys.detail(id ?? ""),
     queryFn: ({ signal }) => api<PurchaseDetail>(`/admin/content/purchases/${id}`, { signal }),
+    // Read again on every opening: what may be done with it changes as payments are taken elsewhere.
+    staleTime: 0,
     enabled: id !== null,
   })
 }

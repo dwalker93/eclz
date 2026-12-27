@@ -34,6 +34,7 @@ import {
   allocationCheck,
   buildCashBody,
   cashDoneMessage,
+  receiptInForce,
   cashOperation,
   cashSignature,
   leavesCashUnresolved,
@@ -189,7 +190,8 @@ function AllocationEditor({
   )
 }
 
-type DoneHandler = (message: string) => void
+/** `receiptPaymentId` is set when the action left a receipt in force, so it can be printed straight away. */
+type DoneHandler = (message: string, receiptPaymentId?: string) => void
 
 /** Verify: allocate the payment to what the student owes, issue the receipt. Starts from the split the server would make. */
 export function VerifyPaymentDialog({
@@ -237,9 +239,9 @@ export function VerifyPaymentDialog({
             payment={payment}
             verify={verify}
             onCancel={() => onOpenChange(false)}
-            onDone={(message) => {
+            onDone={(message, paymentId) => {
               onOpenChange(false)
-              onDone(message)
+              onDone(message, paymentId)
             }}
           />
         ) : null}
@@ -343,7 +345,7 @@ function VerifyForm({
       { id: payment.id, allocations: check.lines },
       {
         onSuccess: (result) =>
-          onDone(`Payment verified. Receipt ${result.receiptNo} issued.`),
+          onDone(`Payment verified. Receipt ${result.receiptNo} issued.`, payment.id),
         onError: (e) =>
           setServerError(errorText(e, "Could not verify the payment.")),
       }
@@ -638,9 +640,9 @@ export function CashPaymentDialog({
                 today={today}
                 onSaving={setSaving}
                 onCancel={() => onOpenChange(false)}
-                onDone={(message) => {
+                onDone={(message, paymentId) => {
                   onOpenChange(false)
-                  onDone(message)
+                  onDone(message, paymentId)
                 }}
               />
             )}
@@ -757,7 +759,7 @@ function CashForm({
     record.mutate({ ...body, operationId: id }, {
       onSuccess: (r) => {
         unresolved.current = null
-        onDone(cashDoneMessage(r))
+        onDone(cashDoneMessage(r), receiptInForce(r))
       },
       onError: (e) => {
         if (!leavesCashUnresolved(e instanceof ApiError ? e.status : null)) unresolved.current = null
