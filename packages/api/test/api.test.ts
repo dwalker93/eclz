@@ -8546,6 +8546,11 @@ describe("uploaded files", () => {
     const proof = await upload(owner, "payout_proof", "application/pdf", body)
     eq((await post(`/admin/payouts/${payout}/paid`, { ...pay, proofFileId: proof }, owner)).status, 200)
     eq((await get(`/admin/payouts/${payout}/proof`, owner)).status, 200)
+    // As the other payout reads: nothing while commissions are switched off.
+    const modulesOn = (await q(`SELECT enabled_modules::text AS m FROM organization`))[0]!.m
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"commissions": false}'::jsonb`)
+    eq((await get(`/admin/payouts/${payout}/proof`, owner)).status, 403)
+    await q(`UPDATE organization SET enabled_modules = $1::jsonb`, [modulesOn])
     eq((await get(`/admin/payouts/${payout}/proof`, none)).status, 403)
 
     // Without a bucket, uploading and opening say so.
@@ -8610,7 +8615,7 @@ describe("portal billing", () => {
     eq((await post("/admin/uploads", { purpose: "payment_slip", type: "application/pdf", size: 5 }, await staffCookie(root))).status, 400)
 
     const first = await slip(me, "/student")
-    const pay = { bankAccountId: account, amount: "400.00", paidOn: "2026-12-01", referenceNo: "PB-REF-1", slipFileId: first }
+    const pay = { bankAccountId: account, bankName: "Portal Bank", accountNumber: "555000111", amount: "400.00", paidOn: "2026-12-01", referenceNo: "PB-REF-1", slipFileId: first }
     const why = async (path: string, body: unknown, cookie: string) => {
       const r = await post(path, body, cookie)
       return [r.status, r.json?.error?.message ?? ""] as const
@@ -8619,7 +8624,11 @@ describe("portal billing", () => {
     eq((await why("/student/payments", { ...pay, referenceNo: "  " }, me))[0], 400)
     eq((await why("/student/payments", { ...pay, slipFileId: undefined }, me))[0], 400)
     eq((await why("/student/payments", { ...pay, amount: "1000.01" }, me))[1], "The amount is more than the 1000.00 still to pay in this branch.")
-    eq((await why("/student/payments", { ...pay, bankAccountId: elsewhere }, me))[1], "There is nothing to pay in this branch.")
+    eq((await why("/student/payments", { ...pay, bankAccountId: elsewhere, bankName: "Kandy Bank", accountNumber: "999000111" }, me))[1], "There is nothing to pay in this branch.")
+    // The details were corrected after the page was read: nothing is recorded against an account the payer was not shown.
+    const changed = "These bank details have changed. Reload the page and check them. If you already paid into the old account, contact the office."
+    eq(await why("/student/payments", { ...pay, accountNumber: "555000999" }, me), [422, changed])
+    eq((await why("/student/payments", { ...pay, bankName: "Old Bank" }, me))[1], changed)
     eq((await why("/student/payments", { ...pay, studentId: stranger }, me))[0], 400)
     eq((await why(`/parent/children/${mine}/payments`, pay, parent))[1], "Upload the file again.", "another person's slip")
     eq((await why(`/parent/children/${stranger}/payments`, { ...pay, slipFileId: await slip(parent, "/parent") }, parent))[0], 403)

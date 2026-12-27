@@ -119,11 +119,15 @@ export function createPortalBillingService(db: Db, opts: { now?: () => Date } = 
     },
 
     /** The account a portal payment goes into, with the method that makes it a bank transfer. */
-    async destination(bankAccountId: string): Promise<{ branchId: string; paymentMethodId: string }> {
-      const [account] = await db.select({ branchId: bankAccount.branchId }).from(bankAccount).where(eq(bankAccount.id, bankAccountId));
+    async destination(bankAccountId: string, shown: { bankName: string; accountNumber: string }): Promise<{ branchId: string; paymentMethodId: string }> {
+      const [account] = await db.select({ branchId: bankAccount.branchId, bankName: bankAccount.bankName, accountNumber: bankAccount.accountNumber }).from(bankAccount).where(eq(bankAccount.id, bankAccountId));
       const [transfer] = await db.select({ id: paymentMethod.id }).from(paymentMethod).where(and(eq(paymentMethod.type, "bank_transfer"), eq(paymentMethod.isActive, true))).limit(1);
       if (!transfer) throw new ServiceError("payment_method_invalid", "Bank transfers are not being accepted.");
       if (!account) throw new ServiceError("bank_account_invalid", "This bank account is not available.");
+      // The details can be corrected until a first payment uses the account, so the payer may have paid what the page showed before that.
+      if (account.bankName !== shown.bankName || account.accountNumber !== shown.accountNumber) {
+        throw new ServiceError("bank_account_invalid", "These bank details have changed. Reload the page and check them. If you already paid into the old account, contact the office.");
+      }
       return { branchId: account.branchId, paymentMethodId: transfer.id };
     },
 

@@ -36,6 +36,31 @@ test.describe.serial("payment methods", () => {
     await row.getByRole("button", { name: /^Hide the number/ }).click();
     await expect(row).not.toContainText("445566778899");
 
+    // Two presses on a slow answer ask once, and an answer still on its way when the account is saved shows nothing.
+    let asked = 0;
+    let release = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    await page.route("**/bank-accounts/*/number", async (route) => {
+      asked++;
+      await held;
+      await route.continue();
+    });
+    await row.getByRole("button", { name: /^Show the number/ }).click();
+    await row.getByRole("button", { name: /^Show the number/ }).click();
+    await row.getByRole("button", { name: /^Deactivate/ }).click();
+    await page.getByRole("alertdialog").or(page.getByRole("dialog")).getByRole("button", { name: "Deactivate" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "deactivated" })).toBeVisible();
+    const answered = page.waitForResponse((r) => r.url().endsWith("/number"));
+    release();
+    await answered;
+    await page.waitForTimeout(500);
+    await expect(row).not.toContainText("445566778899");
+    expect(asked).toBe(1);
+    await page.unroute("**/bank-accounts/*/number");
+    await row.getByRole("button", { name: /^Activate/ }).click();
+    await page.getByRole("alertdialog").or(page.getByRole("dialog")).getByRole("button", { name: "Activate" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "activated" })).toBeVisible();
+
     // The same number again is refused, and the dialog stays with what was typed.
     await page.getByRole("button", { name: "Add bank account" }).click();
     await add.getByLabel("Branch", { exact: true }).click();

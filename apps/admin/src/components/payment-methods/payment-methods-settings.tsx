@@ -17,6 +17,7 @@ import { RefreshFailedNotice } from "@/components/refresh-failed-notice"
 import type { BankAccountRow, PaymentMethodRow } from "@/hooks/payment-settings/types"
 import { usePaymentSettings } from "@/hooks/payment-settings/use-payment-settings"
 import { api } from "@/lib/api-client"
+import { createRequestGate } from "@/lib/request-gate"
 
 const descriptions = {
   cash: "Taken at the front desk and verified at once.",
@@ -55,7 +56,11 @@ export function PaymentMethodsSettings() {
   // Full numbers are read one at a time, when asked for, and kept only while the page is open.
   const [numbers, setNumbers] = useState<Record<string, string>>({})
 
+  // So that a slow answer cannot show a number again after it was hidden or the page was saved.
+  const [reveals] = useState(createRequestGate)
+
   function saved(message: string) {
+    reveals.clear()
     setRenaming(null)
     setAsking(null)
     setEditing(null)
@@ -64,12 +69,17 @@ export function PaymentMethodsSettings() {
   }
 
   async function toggleNumber(id: string) {
-    if (numbers[id]) return setNumbers(({ [id]: _hidden, ...rest }) => rest)
+    if (numbers[id]) {
+      reveals.cancel(id)
+      return setNumbers(({ [id]: _hidden, ...rest }) => rest)
+    }
+    const request = reveals.begin(id)
+    if (request === null) return
     try {
       const { accountNumber } = await api<{ accountNumber: string }>(`/admin/bank-accounts/${id}/number`)
-      setNumbers((previous) => ({ ...previous, [id]: accountNumber }))
+      if (reveals.take(id, request)) setNumbers((previous) => ({ ...previous, [id]: accountNumber }))
     } catch (e) {
-      setNotice(e instanceof Error ? e.message : "Could not read the account number.")
+      if (reveals.take(id, request)) setNotice(e instanceof Error ? e.message : "Could not read the account number.")
     }
   }
 

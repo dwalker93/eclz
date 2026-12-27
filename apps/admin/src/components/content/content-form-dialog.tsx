@@ -156,7 +156,8 @@ function Fields({
   function setKind(kind: ContentKind) {
     setForm((p) => {
       const choices = accessChoices(kind, options.storeOn)
-      return { ...p, kind, accessType: choices.includes(p.accessType) ? p.accessType : (choices[0] ?? p.accessType) }
+      // The file input is emptied when it is hidden, so a chosen file is dropped with it.
+      return { ...p, kind, file: kind === p.kind ? p.file : null, accessType: choices.includes(p.accessType) ? p.accessType : (choices[0] ?? p.accessType) }
     })
     setServerError(null)
   }

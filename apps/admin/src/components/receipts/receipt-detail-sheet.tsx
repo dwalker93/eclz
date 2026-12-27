@@ -24,7 +24,8 @@ import { useCheckReceipt, useReceipt } from "@/hooks/receipts/use-receipts"
 export function ReceiptDetailSheet({ receiptId, onClose }: { receiptId: string | null; onClose: () => void }) {
   const headerRef = useRef<HTMLDivElement>(null)
   const query = useReceipt(receiptId ? `/admin/receipts/${receiptId}` : null)
-  const receipt = query.data
+  // Only what was read since this receipt was opened: a kept copy may be from before it was voided.
+  const receipt = query.isFetchedAfterMount && !query.isError ? query.data : undefined
 
   return (
     <Sheet open={receiptId !== null} onOpenChange={(next) => (next ? undefined : onClose())}>
@@ -48,8 +49,8 @@ export function ReceiptDetailSheet({ receiptId, onClose }: { receiptId: string |
           </div>
         ) : null}
         {receipt ? (
-          // Keyed so that a signature result never carries to another receipt.
-          <Body key={receipt.id} receipt={receipt} />
+          // Keyed so that a signature result never carries to another receipt, or past a change of status.
+          <Body key={`${receipt.id}:${receipt.status}`} receipt={receipt} />
         ) : query.isError ? null : (
           <div className="p-6">
             <Skeleton className="h-32 w-full" />

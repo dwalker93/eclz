@@ -70,17 +70,21 @@ export function createUploads({ db, store, key, now = () => Date.now() }: { db: 
     if (!(await PURPOSES[purpose].allowed(db, user))) throw new ServiceError("forbidden", "You may not upload this file.");
   }
 
+  /** How many slips this person has uploaded in the last day and not sent with a payment. */
+  async function unsentSlips(q: Pick<Db, "select">, user: string): Promise<number> {
+    const [row] = await q
+      .select({ n: sql<number>`count(*)::int` })
+      .from(file)
+      .leftJoin(payment, eq(payment.slipFileId, file.id))
+      .where(and(eq(file.uploadedBy, user), like(file.storageKey, "files/payment\\_slip/%"), isNull(payment.id), gt(file.createdAt, new Date(now() - 24 * 60 * 60 * 1000))));
+    return row!.n;
+  }
+  const tooMany = () => new ServiceError("invalid_input", "Too many slips were uploaded without being sent. Try again tomorrow.");
+
   return {
     async start(input: { user: string; purpose: Purpose; type: string; size: number }) {
       await need(input.user, input.purpose);
-      if (input.purpose === "payment_slip") {
-        const [unsent] = await db
-          .select({ n: sql<number>`count(*)::int` })
-          .from(file)
-          .leftJoin(payment, eq(payment.slipFileId, file.id))
-          .where(and(eq(file.uploadedBy, input.user), like(file.storageKey, "files/payment\\_slip/%"), isNull(payment.id), gt(file.createdAt, new Date(now() - 24 * 60 * 60 * 1000))));
-        if (unsent!.n >= MAX_UNSENT_SLIPS) throw new ServiceError("invalid_input", "Too many slips were uploaded without being sent. Try again tomorrow.");
-      }
+      if (input.purpose === "payment_slip" && (await unsentSlips(db, input.user)) >= MAX_UNSENT_SLIPS) throw tooMany();
       const rule = PURPOSES[input.purpose];
       if (!Object.hasOwn(rule.types, input.type)) throw new ServiceError("invalid_input", "This type of file cannot be uploaded here.");
       if (!Number.isInteger(input.size) || input.size < 1 || input.size > rule.max) throw new ServiceError("invalid_input", `The file must be at most ${rule.max / MB} MB and not empty.`);
@@ -95,23 +99,33 @@ export function createUploads({ db, store, key, now = () => Date.now() }: { db: 
       if (ticket.expires < now()) throw new ServiceError("invalid_input", "This upload has expired. Choose the file again.");
       await need(input.user, ticket.purpose);
       const storageKey = kept(ticket);
-      const recorded = async () => (await db.select({ id: file.id }).from(file).where(eq(file.storageKey, storageKey)))[0];
-      // Asked again after it succeeded (a lost answer): the same file, without touching storage.
-      const earlier = await recorded();
-      if (earlier) return { fileId: earlier.id };
+      // One completion of a ticket at a time, on every instance: after the file is recorded nothing may copy over it or remove it.
+      const fileId = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(7030, hashtext(${storageKey}))`);
+        const recorded = async () => (await tx.select({ id: file.id }).from(file).where(eq(file.storageKey, storageKey)))[0];
+        // Asked again after it succeeded (a lost answer): the same file, without touching storage.
+        const earlier = await recorded();
+        if (earlier) return earlier.id;
 
-      if (!(await store.copy(temporary(ticket), storageKey))) throw new ServiceError("invalid_input", "The file did not arrive. Upload it again.");
-      const size = await store.size(storageKey);
-      const good = size === ticket.size && looksLike(ticket.type, await store.read(storageKey, "bytes=0-15"), ticket.type in OFFICE ? await store.read(storageKey, "bytes=-262144") : new Uint8Array());
-      if (!good) {
-        await store.remove(storageKey);
-        await store.remove(temporary(ticket));
-        throw new ServiceError("invalid_input", "The file is not what it was said to be, so it was not kept.");
-      }
-      await db.insert(file).values({ uploadedBy: input.user, storageKey, mimeType: ticket.type, sizeBytes: ticket.size }).onConflictDoNothing();
+        // Several links can be handed out before any file arrives, so the limit is checked again where the file is kept.
+        if (ticket.purpose === "payment_slip") {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(7031, hashtext(${input.user}))`);
+          if ((await unsentSlips(tx, input.user)) >= MAX_UNSENT_SLIPS) throw tooMany();
+        }
+        if (!(await store.copy(temporary(ticket), storageKey))) throw new ServiceError("invalid_input", "The file did not arrive. Upload it again.");
+        const size = await store.size(storageKey);
+        const good = size === ticket.size && looksLike(ticket.type, await store.read(storageKey, "bytes=0-15"), ticket.type in OFFICE ? await store.read(storageKey, "bytes=-262144") : new Uint8Array());
+        if (!good) {
+          await store.remove(storageKey);
+          await store.remove(temporary(ticket));
+          throw new ServiceError("invalid_input", "The file is not what it was said to be, so it was not kept.");
+        }
+        await tx.insert(file).values({ uploadedBy: input.user, storageKey, mimeType: ticket.type, sizeBytes: ticket.size }).onConflictDoNothing();
+        return (await recorded())!.id;
+      });
       // A leftover temporary copy is cleared by the bucket's own rule, so failing to remove it does not fail the upload.
       await store.remove(temporary(ticket)).catch(() => undefined);
-      return { fileId: (await recorded())!.id };
+      return { fileId };
     },
   };
 }

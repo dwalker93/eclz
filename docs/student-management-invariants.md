@@ -1680,3 +1680,19 @@ No migration. **Deploy** `apps/admin` and `apps/web`.
   Add the portal origin to the bucket's CORS `AllowedOrigins`.
 - Other portal pages still show sample data. There is no card payment and no message when a payment is verified or rejected.
 - **Open:** a parent's first sign-in needs only the phone number until a password is set. Add an SMS code there before inviting parents.
+
+## 2026-12-27: review fixes (uploads, portal payments, receipts, payment settings)
+
+No migration. **Deploy** `apps/admin` and `apps/web`.
+
+- **Uploads:** completing a ticket is done one at a time across instances, so a recorded file is never copied over or removed. The 10-slip limit
+  is checked again where the slip is kept.
+- **Slips:** two students' payments sent at once cannot both use one slip.
+- **Bank details:** the portal sends the bank and number it showed. If they were corrected meanwhile, the payment is refused.
+- **Receipts:** printing (admin and portal) reads the receipt again first, so a voided one prints as VOID and nothing prints when the read fails.
+  The admin panel shows only what was read since it was opened.
+- **Admin screens:** changing the content kind drops the chosen file; a late account-number answer is ignored.
+- **Payout proof** answers `module_disabled` while commissions are off, like the other payout reads.
+- **Still open:** the SMS code on a parent's first sign-in. Upload links handed out but never completed leave temporary objects until the bucket's
+  one-day rule removes them.
+

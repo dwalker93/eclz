@@ -52,6 +52,7 @@ export function addFileRoutes(app: Hono<Env>, { db, storage }: { db: Db; storage
   });
   app.get("/payouts/:id/proof", async (c) => {
     await requirePermission(db, actor(c), "payouts.manage");
+    await requireModule(db, "commissions");
     const [payout] = await db.select({ fileId: teacherPayout.proofFileId }).from(teacherPayout).where(eq(teacherPayout.id, uuid.parse(c.req.param("id"))));
     return link(c, payout?.fileId);
   });

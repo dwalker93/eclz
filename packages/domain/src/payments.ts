@@ -319,6 +319,8 @@ async function checkPortalLimits(tx: Tx, input: SubmitPaymentInput, cents: numbe
     throw new ServiceError("invalid_input", `${maxPending} payments are already waiting to be checked. Wait for one to be verified before sending another.`);
   }
   if (input.slipFileId) {
+    // The student lock does not stop two students sending one slip at once; this does.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(7032, hashtext(${input.slipFileId.toLowerCase()}))`);
     const [used] = await tx.select({ id: payment.id }).from(payment).where(and(eq(payment.slipFileId, input.slipFileId), ne(payment.status, "rejected"))).limit(1);
     if (used) throw new ServiceError("invalid_input", "This slip was already sent with a payment.");
   }

@@ -66,6 +66,9 @@ import { studentNav, type PortalNavGroup } from "@/lib/student-navigation"
 
 export type PortalRole = "student" | "lecturer" | "parent"
 
+/** The pages that show the signed-in person's real records. The shell shows nothing made up around them. */
+const LIVE_PAGES = new Set(["/portal/student/billing", "/portal/parent/billing", "/portal/parent/receipts"])
+
 type PortalShellConfig = {
   role: PortalRole
   roleLabel: string
@@ -214,7 +217,7 @@ function PortalSidebar({ config }: { config: PortalShellConfig }) {
       </SidebarContent>
 
       <SidebarFooter className="border-t">
-        <div className="rounded-lg border bg-muted/30 p-3">
+        <div className={cn("rounded-lg border bg-muted/30 p-3", LIVE_PAGES.has(pathname) && "hidden")}>
           <p className="flex items-center gap-1.5 text-xs font-medium">
             <SparklesIcon className="size-3.5" aria-hidden="true" />
             Demo preview
@@ -228,8 +231,11 @@ function PortalSidebar({ config }: { config: PortalShellConfig }) {
   )
 }
 
-function PortalHeader({ config }: { config: PortalShellConfig }) {
+function PortalHeader({ config: sample }: { config: PortalShellConfig }) {
   const pathname = usePathname()
+  const live = LIVE_PAGES.has(pathname)
+  // A live page must not sit under the sample person's name.
+  const config = live ? { ...sample, identity: { fullName: "My account", initials: "ME", meta: "" } } : sample
   const { resolvedTheme, setTheme } = useTheme()
   const [mounted, setMounted] = useState(false)
 
@@ -280,7 +286,7 @@ function PortalHeader({ config }: { config: PortalShellConfig }) {
               </BreadcrumbItem>
             </BreadcrumbList>
           </Breadcrumb>
-          {config.role === "parent" ? (
+          {config.role === "parent" && !live ? (
             <div className="hidden md:block">
               <ParentChildSwitcher />
             </div>
@@ -289,7 +295,7 @@ function PortalHeader({ config }: { config: PortalShellConfig }) {
             variant="outline"
             className={cn(
               "hidden rounded-full",
-              config.role === "parent" ? "xl:inline-flex" : "md:inline-flex"
+              live ? "" : config.role === "parent" ? "xl:inline-flex" : "md:inline-flex"
             )}
           >
             Demo preview
@@ -300,7 +306,7 @@ function PortalHeader({ config }: { config: PortalShellConfig }) {
           <a
             href={config.notificationsHref}
             aria-label={config.notificationsLabel}
-            className="relative inline-flex size-10 items-center justify-center rounded-md text-sm font-medium transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+            className={cn("relative size-10 items-center justify-center rounded-md text-sm font-medium transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50", live ? "hidden" : "inline-flex")}
           >
             <BellIcon className="size-5" aria-hidden="true" />
             <span className="absolute top-2 right-2.5 size-2 rounded-full bg-primary ring-2 ring-card" />
@@ -382,7 +388,7 @@ function PortalHeader({ config }: { config: PortalShellConfig }) {
           </DropdownMenu>
         </div>
       </div>
-      {config.role === "parent" ? (
+      {config.role === "parent" && !live ? (
         <div className="border-t px-4 py-2 sm:px-6 md:hidden">
           <ParentChildSwitcher variant="bar" />
         </div>

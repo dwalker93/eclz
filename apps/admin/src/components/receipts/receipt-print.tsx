@@ -1,5 +1,7 @@
 "use client"
 
+import { useEffect, useState } from "react"
+
 import { Button } from "@workspace/ui/components/button"
 import { PrinterIcon } from "lucide-react"
 
@@ -15,6 +17,18 @@ import { paymentMethodLabels } from "@/lib/payments-data"
 export function ReceiptPrint({ path }: { path: string | null }) {
   const query = useReceipt(path)
   const receipt = query.data
+  // Set to the time of a fresh read; the print starts after that read is on the screen.
+  const [printing, setPrinting] = useState(0)
+
+  useEffect(() => {
+    if (printing) window.print()
+  }, [printing])
+
+  // Read again first: it may have been voided since the page was opened. A failed read shows the error instead, and nothing is printed.
+  async function print() {
+    const fresh = await query.refetch()
+    if (!fresh.isError) setPrinting(fresh.dataUpdatedAt)
+  }
 
   if (!path) return <p role="alert" className="p-6 text-sm">No receipt was asked for.</p>
   if (query.isError)
@@ -39,7 +53,7 @@ export function ReceiptPrint({ path }: { path: string | null }) {
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 p-4 print:max-w-none print:p-0">
       <div className="flex justify-end print:hidden">
-        <Button onClick={() => window.print()}>
+        <Button onClick={() => void print()} disabled={query.isFetching}>
           <PrinterIcon data-icon="inline-start" />
           Print or save as PDF
         </Button>

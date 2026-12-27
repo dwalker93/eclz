@@ -117,6 +117,11 @@ describe("detail and options", () => {
     eq(await flags(), [true, [true, true]]);
     await q(`UPDATE lecturer SET portal_enabled = false WHERE id = $1`, [silva]);
     eq(await flags(), [false, [true, false]]);
+    // A course someone else teaches is not theirs, even as an owner of the item.
+    await q(`UPDATE lecturer SET portal_enabled = true WHERE id = $1`, [silva]);
+    await q(`UPDATE course_lecturer SET lecturer_id = $2 WHERE course_id = $1`, [c2, perera]);
+    eq(await flags(), [true, [true, false]]);
+    await q(`UPDATE lecturer SET portal_enabled = false WHERE id = $1`, [silva]);
     await q(`DELETE FROM course_lecturer WHERE course_id = $1`, [c2]);
     await q(`UPDATE lecturer SET user_id = NULL WHERE id = $1`, [silva]);
     await store(true);

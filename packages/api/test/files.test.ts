@@ -130,3 +130,27 @@ describe("uploading", () => {
     expect([looksLike(docx, zip, bytes("..ppt/x")), looksLike(pptx, zip, bytes("..word/x")), looksLike(docx, PDF, bytes("word/"))]).toEqual([false, false, false]);
   });
 });
+
+describe("completions that overlap", () => {
+  test("one ticket is copied and recorded once, however often it is completed at the same time", async () => {
+    let copies = 0
+    const counted = createUploads({ db, store: { ...store, copy: (from, to) => (copies++, store.copy(from, to)) }, key: "secret", now: () => clock })
+    const started = await upload()
+    const done = await Promise.all([1, 2, 3].map(() => counted.finish({ user: root, token: started.token })))
+    expect(new Set(done.map((d) => d.fileId)).size).toBe(1)
+    expect(copies).toBe(1)
+  })
+
+  test("slip links handed out early cannot take a person past the limit, and a finished one can still be asked for again", async () => {
+    const pupilUser = await user("slips@example.com")
+    await id(`INSERT INTO student (student_no, full_name, date_of_birth, user_id) VALUES ('SL-1','Slip Pupil','2010-01-01',$1)`, [pupilUser])
+    clock = Date.now()
+    const tickets: Awaited<ReturnType<typeof upload>>[] = []
+    for (let i = 0; i < 11; i++) tickets.push(await upload(PDF, { user: pupilUser, purpose: "payment_slip" }))
+    const ids = []
+    for (const t of tickets.slice(0, 10)) ids.push((await uploads.finish({ user: pupilUser, token: t.token })).fileId)
+    expect(await code(() => uploads.finish({ user: pupilUser, token: tickets[10]!.token }))).toBe("invalid_input")
+    expect((await uploads.finish({ user: pupilUser, token: tickets[0]!.token })).fileId).toBe(ids[0]!)
+    expect((await q(`SELECT count(*)::int AS n FROM file WHERE uploaded_by = $1`, [pupilUser]))[0]!.n).toBe(10)
+  })
+})
