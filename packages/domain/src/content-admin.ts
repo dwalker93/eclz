@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import { branch, contentBranch, contentItem, course, courseContent, courseSection, file, lecturer } from "@workspace/db/schema";
-import { authorizeResource, branchScope, isModuleOn, requireContentWide } from "./authorization";
+import { authorizedCourses, authorizeResource, branchScope, isModuleOn, requireContentWide } from "./authorization";
 import { ServiceError } from "./errors";
 import { sqlCount } from "./lookups";
 import { type Db, type Tx } from "./types";
@@ -120,8 +120,8 @@ export function createContentAdminService(db: Db) {
           },
         );
         const onItem = await authorizeResource(tx, actor, "content.manage", { type: "content", id: row.id });
-        const placements = [];
-        for (const p of placed) placements.push({ ...p, canRemove: onItem && (await authorizeResource(tx, actor, "content.manage", { type: "course", id: p.courseId })) });
+        const onCourses = onItem ? await authorizedCourses(tx, actor, "content.manage", placed.map((p) => p.courseId)) : new Set<string>();
+        const placements = placed.map((p) => ({ ...p, canRemove: onCourses.has(p.courseId) }));
         return { ...row, branches, canManage, placements };
       }, SNAPSHOT);
     },

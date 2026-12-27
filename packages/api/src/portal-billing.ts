@@ -46,12 +46,13 @@ export function addBillingRoutes(
     const studentId = await studentOf(c);
     const b = await jsonBody(
       c,
-      z.object({ bankAccountId: uuid, amount: z.string().max(20), paidOn: day, referenceNo: z.string().trim().min(1).max(100), slipFileId: uuid }).strict(),
+      z.object({ bankAccountId: uuid, bankName: z.string().max(200), accountNumber: z.string().max(100), amount: z.string().max(20), paidOn: day, referenceNo: z.string().trim().min(1).max(100), slipFileId: uuid }).strict(),
     );
     await requireOwnUpload(db, user(c), b.slipFileId, "payment_slip");
     await billing.requireNotFuture(b.paidOn);
-    const to = await billing.destination(b.bankAccountId);
-    const sent = await payments.submitPayment({ ...b, ...to, studentId, submittedBy: user(c), limits: { maxPending: MAX_PENDING_PORTAL_PAYMENTS } });
+    const { bankName, accountNumber, ...payment } = b;
+    const to = await billing.destination(b.bankAccountId, { bankName, accountNumber });
+    const sent = await payments.submitPayment({ ...payment, ...to, studentId, submittedBy: user(c), limits: { maxPending: MAX_PENDING_PORTAL_PAYMENTS } });
     return c.json({ paymentId: sent.id }, 201);
   });
 

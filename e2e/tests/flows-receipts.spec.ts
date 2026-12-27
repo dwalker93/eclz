@@ -47,6 +47,17 @@ test.describe.serial("receipts", () => {
     await expect(printed.locator("[data-sidebar=sidebar]")).toHaveCount(0);
     await expect(printed.getByRole("button", { name: "Your account" })).toHaveCount(0);
     await printed.screenshot({ path: process.env.RECEIPT_PRINT_SHOT ?? "report/receipt-print.png" });
+    // Printing reads the receipt again first. Stand in for the print dialog and note what was on the page when it opened.
+    await printed.evaluate(() => {
+      const w = window as unknown as { prints: boolean[] };
+      w.prints = [];
+      window.print = () => void w.prints.push(document.body.innerText.includes("VOID"));
+    });
+    const prints = () => printed.evaluate(() => (window as unknown as { prints: boolean[] }).prints);
+    const again = printed.waitForResponse((r) => r.url().includes("/api/v1/admin/receipts/"));
+    await printed.getByRole("button", { name: "Print or save as PDF" }).click();
+    await again;
+    await expect.poll(prints).toEqual([false]);
     await printed.emulateMedia({ media: "print" });
     await expect(printed.getByRole("button", { name: "Print or save as PDF" })).toBeHidden();
     await printed.close();
@@ -67,6 +78,14 @@ test.describe.serial("receipts", () => {
     const payment = (await first<{ id: string }>("SELECT id FROM payment WHERE reference_no = 'E2E-RECEIPT'"))!.id;
     const voided = await page.request.post(`/api/v1/admin/payments/${payment}/void`, { headers, data: { reason: "Entered twice" } });
     expect(voided.status(), await voided.text()).toBe(200);
+    // A sheet that cannot read the receipt again shows no kept copy of it.
+    await page.route(`**/api/v1/admin/receipts/${receipt.id}`, (route) => route.abort());
+    await page.getByRole("button", { name: `Open ${receipt.receipt_no}` }).click();
+    const unread = page.getByRole("dialog", { name: "Receipt", exact: true });
+    await expect(unread.getByRole("button", { name: "Try again" })).toBeVisible();
+    await expect(unread).not.toContainText("Probe fee");
+    await page.unroute(`**/api/v1/admin/receipts/${receipt.id}`);
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Refresh" }).click();
     await expect(page.getByRole("row").nth(1)).toContainText("Void");
     await page.getByRole("button", { name: `Open ${receipt.receipt_no}` }).click();
@@ -77,6 +96,17 @@ test.describe.serial("receipts", () => {
     await page.goto(`/receipts/print?payment=${payment}`);
     await expect(page.getByText("VOID. This receipt is not proof of payment.", { exact: false })).toBeVisible();
     await page.screenshot({ path: process.env.RECEIPT_VOID_SHOT ?? "report/receipt-void.png" });
+    await page.evaluate(() => {
+      const w = window as unknown as { prints: number };
+      w.prints = 0;
+      window.print = () => void w.prints++;
+    });
+    await page.route("**/api/v1/admin/receipts/**", (route) => route.abort());
+    await page.getByRole("button", { name: "Print or save as PDF" }).click();
+    await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { prints: number }).prints)).toBe(0);
+    await page.unroute("**/api/v1/admin/receipts/**");
+
     await page.goto("/receipts/print");
     await expect(page.getByText("No receipt was asked for.")).toBeVisible();
   });

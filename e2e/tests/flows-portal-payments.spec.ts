@@ -73,6 +73,18 @@ test.describe.serial("portal payments", () => {
     await expect(receipt.getByRole("heading", { name: "Payment receipt" })).toBeVisible();
     await expect(receipt.getByText("LKR 500.00").first()).toBeVisible();
     await receipt.screenshot({ path: "report/portal-receipt.png" });
+    await receipt.evaluate(() => {
+      const w = window as unknown as { prints: number };
+      w.prints = 0;
+      window.print = () => void w.prints++;
+    });
+    const prints = () => receipt.evaluate(() => (window as unknown as { prints: number }).prints);
+    await receipt.getByRole("button", { name: "Print or save as PDF" }).click();
+    await expect.poll(prints).toBe(1);
+    await receipt.route("**/receipts/**", (route) => route.abort());
+    await receipt.getByRole("button", { name: "Print or save as PDF" }).click();
+    await expect(receipt.getByRole("alert").filter({ hasText: /\S/ }).first()).toBeVisible();
+    expect(await prints()).toBe(1);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/portal/parent/billing");

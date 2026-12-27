@@ -39,6 +39,15 @@ test.describe.serial("uploaded files", () => {
     await expect(form.getByRole("alert")).toContainText("not what it was said to be");
     expect((await first<{ n: string }>("SELECT count(*) AS n FROM content_item WHERE title = 'Upload probe notes'"))!.n).toBe("0");
 
+    // Changing the kind empties the file box, so the form must not go on holding the file.
+    await form.locator("#content-file").setInputFiles(pdf);
+    await form.getByLabel("Kind").click();
+    await page.getByRole("option", { name: "Recording" }).click();
+    await form.getByLabel("Kind").click();
+    await page.getByRole("option", { name: "File" }).click();
+    await form.getByRole("button", { name: "Add draft" }).click();
+    await expect(form.getByText("Choose the file.")).toBeVisible();
+
     await form.locator("#content-file").setInputFiles(pdf);
     await form.getByRole("button", { name: "Add draft" }).click();
     await expect(form).toBeHidden();

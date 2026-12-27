@@ -1,4 +1,4 @@
-import { createDefaultApi, MIN_SECRET_LENGTH } from "@workspace/api"
+import { createDefaultApi, MIN_SECRET_LENGTH, r2FromEnv } from "@workspace/api"
 import { SESSION_COOKIE } from "@/lib/session-cookie"
 import { getDb } from "@/server/db"
 
@@ -12,6 +12,8 @@ export const API_BASE_PATH = "/api/v1"
  *   RECEIPT_SECRET   signs receipts, 32 characters or more; keep it, a new one fails earlier receipts
  *   APP_ORIGIN       the address(es) this app is opened at, comma separated, e.g. https://admin.example.com (default http://localhost:3000 outside production)
  *   TRUST_PROXY      "1" on Vercel, so the sign-in limiter sees the visitor's address from X-Forwarded-For (never without a proxy you control)
+ *   R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY   the same private bucket as the admin app, for payment slips; without all four, uploading is off
+ *   R2_ENDPOINT      only for testing against a local stand-in
  * Missing or short settings throw an error that names the setting, never its value.
  */
 export function createAppApi(env: Record<string, string | undefined> = process.env) {
@@ -28,6 +30,7 @@ export function createAppApi(env: Record<string, string | undefined> = process.e
   if (origins.length === 0) missing.push("APP_ORIGIN")
   if (!env.DATABASE_URL) missing.push("DATABASE_URL")
   if (missing.length > 0) throw new Error(`Not configured: ${missing.join(", ")}`)
+  const storage = r2FromEnv(env)
   return createDefaultApi({
     db: getDb(env.DATABASE_URL),
     authSecret,
@@ -37,6 +40,7 @@ export function createAppApi(env: Record<string, string | undefined> = process.e
     // Its own cookie, so signing in here on localhost does not replace the admin app's session (cookies are shared across ports).
     cookieName: SESSION_COOKIE,
     trustProxy: env.TRUST_PROXY === "1",
+    ...(storage ? { storage } : {}),
   })
 }
 

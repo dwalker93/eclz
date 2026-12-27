@@ -224,6 +224,21 @@ export async function requireResource(q: Q, userId: string, code: PermissionCode
   if (!(await authorizeResource(q, userId, code, resource))) throw new ServiceError("forbidden", `You may not do this (${code}).`);
 }
 
+/** `authorizeResource` for many courses at once: the actor is read once, and the courses in two queries. */
+export async function authorizedCourses(q: Q, userId: string, code: PermissionCode, courseIds: string[]): Promise<Set<string>> {
+  if (courseIds.length === 0 || !(await isActive(q, userId))) return new Set();
+  const staff = await assignmentsWith(q, userId, code, false);
+  const rows = await q.select({ id: course.id, branchId: course.branchId }).from(course).where(inArray(course.id, courseIds));
+  const allowed = new Set(rows.filter((c) => staff.some((a) => a.branchId === null || a.branchId === c.branchId)).map((c) => c.id));
+  const rest = rows.filter((c) => !allowed.has(c.id)).map((c) => c.id);
+  if (rest.length === 0) return allowed;
+  const lec = await activeLecturerOf(q, userId);
+  if (!lec || !(await assignmentsWith(q, userId, code, true)).some((a) => a.roleName === LECTURER_ROLE)) return allowed;
+  const taught = await q.select({ id: courseLecturer.courseId }).from(courseLecturer).where(and(eq(courseLecturer.lecturerId, lec.id), inArray(courseLecturer.courseId, rest)));
+  for (const t of taught) allowed.add(t.id);
+  return allowed;
+}
+
 /**
  * Which branches' results of an exam the user may see or change with `code`: "all" for all-branches staff and for the lecturer who owns the
  * exam (with the lecturer role's permission and an open portal); otherwise the branches of the user's staff assignments, which the caller
