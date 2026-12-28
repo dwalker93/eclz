@@ -37,19 +37,27 @@ export function ReceiptSheet({ path }: { path: string | null }) {
   const [reread, setReread] = useState<{ path: string; data: Receipt } | null>(null)
   const [printError, setPrintError] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
+  // True from a fresh read until that print is over. Without it the receipt is left off the paper: the copy on screen may be out of date.
+  const [printable, setPrintable] = useState(false)
   const receipt = reread && reread.path === path ? reread.data : opened
 
   // Runs once the newly read receipt is on the screen.
   useEffect(() => {
-    if (reread) window.print()
-  }, [reread])
+    if (!printable) return
+    const over = () => setPrintable(false)
+    window.addEventListener("afterprint", over)
+    window.print()
+    return () => window.removeEventListener("afterprint", over)
+  }, [printable])
 
   // Read again first: it may have been voided since the page was opened. Nothing is printed when the read fails.
   async function print(from: string) {
     setReading(true)
     setPrintError(null)
+    setPrintable(false)
     try {
       setReread({ path: from, data: await api<Receipt>(from) })
+      setPrintable(true)
     } catch (e) {
       setPrintError(e instanceof Error ? e.message : "Could not load this.")
     } finally {
@@ -83,7 +91,8 @@ export function ReceiptSheet({ path }: { path: string | null }) {
         ) : null}
         <Button disabled={reading} onClick={() => void print(path)}>Print or save as PDF</Button>
       </div>
-      <article className="relative overflow-hidden rounded-lg border border-neutral-300 bg-white p-6 text-sm text-black sm:p-8 print:border-0 print:p-0">
+      {printable ? null : <p className="hidden print:block">To print this receipt, use the “Print or save as PDF” button on the page.</p>}
+      <article className={`relative overflow-hidden rounded-lg border border-neutral-300 bg-white p-6 text-sm text-black sm:p-8 print:border-0 print:p-0 ${printable ? "" : "print:hidden"}`}>
         {receipt.status === "void" ? (
           <span
             aria-hidden="true"

@@ -29,8 +29,15 @@ export function createAuthRoutes(auth: AuthService, cfg: SessionConfig) {
     return c.json(summary(r.principal));
   });
 
-  app.post("/first-login", async (c) => {
+  // Answers the same for every number; the code goes by SMS to a parent who has no password yet.
+  app.post("/first-login/code", async (c) => {
     const b = await jsonBody(c, z.object({ phone: z.string().min(5).max(30) }));
+    await auth.requestFirstCode({ ...b, ip: meta(c).ip });
+    return c.json({ ok: true });
+  });
+
+  app.post("/first-login", async (c) => {
+    const b = await jsonBody(c, z.object({ phone: z.string().min(5).max(30), code }));
     const r = await auth.firstLogin({ ...b, ...meta(c) });
     setSessionCookie(c, cfg, r.token, r.expiresAt);
     return c.json(summary(r.principal));

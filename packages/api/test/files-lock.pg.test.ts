@@ -1,6 +1,6 @@
 /**
- * The upload locks (7030 per ticket, 7031 per person's slips), on a real PostgreSQL server: PGlite runs one transaction at a time, so it cannot
- * show that two instances of the app completing uploads wait for each other. Runs only when TEST_DATABASE_URL is set.
+ * Completions that overlap, on a real PostgreSQL server: PGlite runs one transaction at a time, so it cannot show two instances of the app
+ * completing one ticket, or one person's slips (lock 7031), at the same moment. Runs only when TEST_DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -44,28 +44,41 @@ describe.skipIf(!url)("upload completions that overlap (real PostgreSQL)", () =>
   });
 
   const pdf = new TextEncoder().encode("%PDF-1.7 x");
-  /** Storage that always has the file, and takes a moment over each copy so that completions overlap. */
-  let copies = 0;
+  /** Storage that always has the file, takes a moment over each copy so that completions overlap, and notes which copies exist. */
+  const kept = new Set<string>();
   const store: FileStore = {
     putUrl: async () => "put",
     getUrl: async () => "get",
-    copy: async () => {
-      copies++;
+    copy: async (_from, to) => {
       await Bun.sleep(100);
+      kept.add(to);
       return true;
     },
     size: async () => pdf.length,
     read: async () => pdf,
-    remove: async () => {},
+    remove: async (key) => void kept.delete(key),
   };
 
-  test("one ticket completed at once is copied once and gives one file", async () => {
+  test("one ticket completed at once gives one file, and only its object is kept", async () => {
     const uploads = createUploads({ db, store, key: "secret" });
     const { token } = await uploads.start({ user: root, purpose: "content", type: "application/pdf", size: pdf.length });
-    copies = 0;
+    kept.clear();
     const done = await Promise.all([1, 2, 3, 4].map(() => uploads.finish({ user: root, token })));
     expect(new Set(done.map((d) => d.fileId)).size).toBe(1);
-    expect(copies).toBe(1);
+    const rows = await sql`SELECT storage_key FROM file WHERE id = ${done[0]!.fileId}`;
+    expect([...kept]).toEqual([rows[0]!.storage_key]);
+  });
+
+  test("the last slip completed twice at once is not refused to one of the two", async () => {
+    const uploads = createUploads({ db, store, key: "secret" });
+    const [u] = await sql`INSERT INTO "user" (email, status) VALUES ('tenth@example.com', 'active') RETURNING id`;
+    const user = u!.id as string;
+    await sql`INSERT INTO student (student_no, full_name, date_of_birth, user_id) VALUES ('UL-2', 'Pupil', '2010-01-01', ${user})`;
+    const start = () => uploads.start({ user, purpose: "payment_slip", type: "application/pdf", size: pdf.length });
+    for (let i = 0; i < 9; i++) await uploads.finish({ user, token: (await start()).token });
+    const { token } = await start();
+    const [a, b] = await Promise.all([uploads.finish({ user, token }), uploads.finish({ user, token })]);
+    expect(a.fileId).toBe(b.fileId);
   });
 
   test("slips completed at once stop at the limit", async () => {

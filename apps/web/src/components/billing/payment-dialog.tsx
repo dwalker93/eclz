@@ -9,7 +9,7 @@ import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
 
 import { api } from "@/lib/api-client"
-import { money, SLIP_ACCEPT, SLIP_HINT, todayIn, uploadSlip, validatePayment, type Billing, type PaymentErrors, type PaymentForm } from "@/lib/billing"
+import { money, SLIP_ACCEPT, SLIP_HINT, staleDraft, todayIn, uploadSlip, validatePayment, type Account, type Billing, type PaymentErrors, type PaymentForm } from "@/lib/billing"
 
 export function PaymentDialog({
   billing,
@@ -102,7 +102,11 @@ function Fields({
   const [failure, setFailure] = useState<string | null>(null)
   // The last slip uploaded, so sending again after a refused payment does not upload it twice.
   const [uploaded, setUploaded] = useState<{ file: File; id: string } | null>(null)
+  // Who and where the money is for, as shown when it was chosen. What is sent is this, not what a later reload says.
+  const [studentId] = useState(billing.student.id)
+  const [chosen, setChosen] = useState<Account | undefined>(() => billing.accounts.find((a) => a.id === form.bankAccountId))
   const account = billing.accounts.find((a) => a.id === form.bankAccountId)
+  const stale = staleDraft(billing, studentId, chosen)
 
   function set<K extends keyof PaymentForm>(key: K, value: PaymentForm[K]) {
     setForm((p) => ({ ...p, [key]: value }))
@@ -112,7 +116,7 @@ function Fields({
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (sending) return
+    if (sending || stale) return
     const found = validatePayment(form, billing, today)
     setErrors(found)
     if (Object.keys(found).length > 0 || !form.slip) return
@@ -126,8 +130,8 @@ function Fields({
       }
       await api(`${base}/payments`, {
         method: "POST",
-        // The bank and number as shown, so that a change made meanwhile is noticed.
-        body: { bankAccountId: form.bankAccountId, bankName: account!.bankName, accountNumber: account!.accountNumber, amount: form.amount.trim(), paidOn: form.paidOn, referenceNo: form.referenceNo.trim(), slipFileId },
+        // The student, bank and number as shown, so that a change made meanwhile is noticed.
+        body: { studentId, bankAccountId: chosen!.id, bankName: chosen!.bankName, accountNumber: chosen!.accountNumber, amount: form.amount.trim(), paidOn: form.paidOn, referenceNo: form.referenceNo.trim(), slipFileId },
       })
       onSending(false)
       onDone()
@@ -141,12 +145,15 @@ function Fields({
 
   return (
     <form onSubmit={submit} noValidate className="flex flex-col gap-4">
-      <fieldset disabled={sending} className="contents">
+      <fieldset disabled={sending || !!stale} className="contents">
         <Field id="payment-account" label="Paid into" error={errors.bankAccountId}>
           <select
             id="payment-account"
             value={form.bankAccountId}
-            onChange={(e) => set("bankAccountId", e.target.value)}
+            onChange={(e) => {
+              set("bankAccountId", e.target.value)
+              setChosen(billing.accounts.find((a) => a.id === e.target.value))
+            }}
             className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             <option value="">Choose an account</option>
@@ -186,16 +193,16 @@ function Fields({
         </Field>
       </fieldset>
 
-      {failure ? (
+      {stale || failure ? (
         <p role="alert" className="text-sm text-destructive">
-          {failure}
+          {stale ?? failure}
         </p>
       ) : null}
       <DialogFooter className="gap-2">
         <Button type="button" variant="outline" onClick={onCancel} disabled={sending}>
           Cancel
         </Button>
-        <Button type="submit" disabled={sending}>
+        <Button type="submit" disabled={sending || !!stale}>
           {sending ? "Sending…" : "Send payment"}
         </Button>
       </DialogFooter>

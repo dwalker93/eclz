@@ -1,5 +1,5 @@
 /**
- * The payment slip lock (7032), on a real PostgreSQL server (PGlite has one connection and cannot race). Runs only when TEST_DATABASE_URL is set.
+ * The locks of a submitted payment (the slip lock 7032, and the shared lock on the bank account), on a real PostgreSQL server (PGlite has one connection and cannot race). Runs only when TEST_DATABASE_URL is set.
  *
  * Portal payments are serialised per student, so two children's payments carrying the same slip would both pass the "already sent" check.
  */
@@ -74,5 +74,37 @@ describe.skipIf(!url)("one payment slip, sent twice at once (real PostgreSQL)", 
       expect(sent.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
       expect((sent.find((r) => r.status === "rejected") as PromiseRejectedResult).reason).toBeInstanceOf(ServiceError);
     }
+  });
+
+  test("a payment waits for a correction of the account that is under way, and is refused for the old details", async () => {
+    const payments = createPaymentService(db, { signer: { sign: () => "s", verify: () => true } as never });
+    const [branch] = await sql`SELECT id FROM branch WHERE is_default`;
+    const [method] = await sql`UPDATE payment_method SET is_active = true WHERE type = 'bank_transfer' RETURNING id`;
+    const [account] = await sql`INSERT INTO bank_account (branch_id, bank_name, account_name, account_number) VALUES (${branch!.id}, 'Bank', 'Institute', '900') RETURNING id`;
+    const [slip] = await sql`INSERT INTO file (uploaded_by, storage_key, mime_type, size_bytes) VALUES (${root}, 'corrected', 'application/pdf', 1) RETURNING id`;
+    const [student] = await sql`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('CORR-1', 'Child', '2010-01-01') RETURNING id`;
+    await sql`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES (${student!.id}, ${branch!.id}, true)`;
+    const send = () =>
+      payments.submitPayment({
+        studentId: student!.id as string,
+        branchId: branch!.id as string,
+        paymentMethodId: method!.id as string,
+        bankAccountId: account!.id as string,
+        amount: "50.00",
+        referenceNo: "CORR",
+        slipFileId: slip!.id as string,
+        submittedBy: root,
+        shownAccount: { bankName: "Bank", accountNumber: "900" },
+      });
+    let sent: Promise<unknown> | undefined;
+    await sql.begin(async (edit) => {
+      await edit`UPDATE bank_account SET account_number = '901' WHERE id = ${account!.id}`;
+      sent = send().then(
+        () => "taken",
+        (e: unknown) => (e as ServiceError).code,
+      );
+      await Bun.sleep(300);
+    });
+    expect(await sent).toBe("bank_account_invalid");
   });
 });

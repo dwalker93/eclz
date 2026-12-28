@@ -17,17 +17,23 @@ import { paymentMethodLabels } from "@/lib/payments-data"
 export function ReceiptPrint({ path }: { path: string | null }) {
   const query = useReceipt(path)
   const receipt = query.data
-  // Set to the time of a fresh read; the print starts after that read is on the screen.
-  const [printing, setPrinting] = useState(0)
+  // True from a fresh read until that print is over. Without it the receipt is left off the paper: the copy on screen may be out of date.
+  const [printable, setPrintable] = useState(false)
 
+  // Runs once the newly read receipt is on the screen.
   useEffect(() => {
-    if (printing) window.print()
-  }, [printing])
+    if (!printable) return
+    const over = () => setPrintable(false)
+    window.addEventListener("afterprint", over)
+    window.print()
+    return () => window.removeEventListener("afterprint", over)
+  }, [printable])
 
   // Read again first: it may have been voided since the page was opened. A failed read shows the error instead, and nothing is printed.
   async function print() {
+    setPrintable(false)
     const fresh = await query.refetch()
-    if (!fresh.isError) setPrinting(fresh.dataUpdatedAt)
+    if (!fresh.isError) setPrintable(true)
   }
 
   if (!path) return <p role="alert" className="p-6 text-sm">No receipt was asked for.</p>
@@ -59,7 +65,8 @@ export function ReceiptPrint({ path }: { path: string | null }) {
         </Button>
       </div>
 
-      <article className="relative overflow-hidden rounded-lg border border-neutral-300 bg-white p-8 text-sm text-black print:border-0 print:p-0">
+      {printable ? null : <p className="hidden print:block">To print this receipt, use the “Print or save as PDF” button on the page.</p>}
+      <article className={`relative overflow-hidden rounded-lg border border-neutral-300 bg-white p-8 text-sm text-black print:border-0 print:p-0 ${printable ? "" : "print:hidden"}`}>
         {receipt.status === "void" ? (
           <span
             aria-hidden="true"

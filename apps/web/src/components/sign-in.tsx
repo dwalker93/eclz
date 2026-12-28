@@ -33,12 +33,12 @@ type Restriction = "set_password" | "mfa_setup" | null
 type Summary = { restriction: Restriction; portals: Record<string, boolean> }
 /** Sign-in gives a session, or (for an account with an authenticator) only a challenge that the code turns into a session. */
 type SignedIn = Summary | { mfaRequired: true }
-type Step = "credentials" | "set_password" | "mfa"
+type Step = "credentials" | "first_code" | "set_password" | "mfa"
 
 export function SignIn() {
   const params = useSearchParams()
   const [step, setStep] = useState<Step>("credentials")
-  // A parent's first sign-in is by phone number alone; after that it is the phone (or username) and the password.
+  // A parent's first sign-in is the phone number and a code sent to it; after that it is the phone (or username) and the password.
   const [firstTime, setFirstTime] = useState(false)
   const [identifier, setIdentifier] = useState("")
   const [phone, setPhone] = useState("")
@@ -48,6 +48,7 @@ export function SignIn() {
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
   // Counts sign-ins started on this page, so a session check that began earlier cannot send the visitor away after a newer sign-in has begun.
   const attempts = useRef(0)
 
@@ -95,6 +96,23 @@ export function SignIn() {
     window.location.assign(to)
   }
 
+  /** Asks for a code. The server answers the same for any number, so this says no more than that. */
+  async function sendCode() {
+    await api("/auth/first-login/code", { method: "POST", body: { phone } })
+    setCode("")
+    setNotice("If this number is registered, we've sent a code by SMS. It works for 10 minutes.")
+    setStep("first_code")
+  }
+
+  function sendAgain() {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    void sendCode()
+      .catch((e) => setError(e instanceof ApiError ? e.message : "Something went wrong. Try again."))
+      .finally(() => setBusy(false))
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     attempts.current++
@@ -103,7 +121,9 @@ export function SignIn() {
     void (async () => {
       try {
         if (step === "credentials" && firstTime) {
-          await proceed(await api<Summary>("/auth/first-login", { method: "POST", body: { phone } }))
+          await sendCode()
+        } else if (step === "first_code") {
+          await proceed(await api<Summary>("/auth/first-login", { method: "POST", body: { phone, code: code.trim() } }))
         } else if (step === "credentials") {
           const s = await api<SignedIn>("/auth/sign-in", { method: "POST", body: { identifier: identifier.trim(), password } })
           setPassword("")
@@ -178,7 +198,7 @@ export function SignIn() {
                   <div className="flex flex-col gap-2">
                     <Label htmlFor="sign-in-phone">Phone number</Label>
                     <Input id="sign-in-phone" name="phone" type="tel" autoComplete="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="077 123 4567" required />
-                    <p className="text-xs text-muted-foreground">Use the phone number your institute has for you. You will then choose a password.</p>
+                    <p className="text-xs text-muted-foreground">Use the phone number your institute has for you. We send a code to it, then you choose a password.</p>
                   </div>
                 ) : null}
 
@@ -198,6 +218,17 @@ export function SignIn() {
                       </div>
                     </div>
                   </>
+                ) : null}
+
+                {step === "first_code" ? (
+                  <div className="flex flex-col gap-2">
+                    <p role="status" className="text-sm text-muted-foreground">{notice}</p>
+                    <Label htmlFor="sign-in-sms-code">Code from the SMS</Label>
+                    <Input id="sign-in-sms-code" name="sms-code" inputMode="numeric" autoComplete="one-time-code" maxLength={20} value={code} onChange={(e) => setCode(e.target.value)} required />
+                    <Button type="button" variant="link" size="xs" className="self-start px-0" disabled={busy} onClick={sendAgain}>
+                      Send a new code
+                    </Button>
+                  </div>
                 ) : null}
 
                 {step === "set_password" ? (
@@ -225,7 +256,7 @@ export function SignIn() {
 
                 <Button type="submit" className="w-full" disabled={busy}>
                   <LogInIcon data-icon="inline-start" aria-hidden="true" />
-                  {busy ? "Please wait…" : step === "credentials" ? "Sign in" : "Continue"}
+                  {busy ? "Please wait…" : step === "credentials" ? (firstTime ? "Send code" : "Sign in") : "Continue"}
                 </Button>
               </form>
             </CardContent>
@@ -236,7 +267,7 @@ export function SignIn() {
                   {firstTime ? "I already have a password" : "First time here? Parents sign in with a phone number"}
                 </Button>
               ) : (
-                <Button type="button" variant="link" size="xs" onClick={() => { setStep("credentials"); setError(null); setCode("") }}>
+                <Button type="button" variant="link" size="xs" onClick={() => { setStep("credentials"); setError(null); setNotice(null); setCode("") }}>
                   Start again
                 </Button>
               )}

@@ -35,7 +35,7 @@ export async function api<T>(
   if (!res.ok) {
     // A session that has ended or never existed: back to the sign-in page (the sign-in calls themselves report their own 401).
     if (res.status === 401 && !path.startsWith("/auth/") && typeof window !== "undefined") {
-      window.location.assign(`/sign-in?next=${encodeURIComponent(window.location.pathname)}`)
+      window.location.assign(`/sign-in?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)
     }
     throw new ApiError(res.status, data?.error?.code ?? "error", data?.error?.message ?? "Something went wrong. Try again.")
   }

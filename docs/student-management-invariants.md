@@ -1696,3 +1696,52 @@ No migration. **Deploy** `apps/admin` and `apps/web`.
 - **Still open:** the SMS code on a parent's first sign-in. Upload links handed out but never completed leave temporary objects until the bucket's
   one-day rule removes them.
 
+
+## 2026-12-27: second round of review fixes (portal payments, receipts, uploads)
+
+No migration. **Deploy** `apps/admin` and `apps/web` together: a portal payment must now say which student and bank details it showed.
+
+- **Uploads** no longer hold a database transaction while storage works (this replaces the per-ticket lock of the entry above). Each completion
+  writes its own object, the file's id is the ticket's, and one of them is recorded; the others remove their copy.
+- **Payments:** refused when the student, bank or account number differ from what the form showed. The account is read under a shared lock, so
+  a correction under way is waited for. The open form stops instead of pairing its slip with the new details.
+- **Receipts** (admin and portal) go on paper only after the print button has read them again; the browser's own print gives a note instead.
+- **Sign-in** returns to the receipt that was asked for.
+- A process that stops between copying a file and recording it can leave one unused object under `files/`; nothing cleans these up.
+
+## 2026-12-27: SMS code on a parent's first sign-in
+
+A parent's first sign-in, and the one after staff reset the password, needs the phone number **and** a 6-digit code sent to it by SMS. This replaces "first login by phone" wherever it is described above. No migration: codes use the `verification` table.
+
+- `POST /auth/first-login/code {phone}` answers the same for every number. Only an active parent with the portal on, no password and no authenticator is sent a code.
+- `POST /auth/first-login {phone, code}` gives the session that can only set a password.
+- A code works once, for 10 minutes and 5 tries, and a new one ends the old one. It is stored as an HMAC with `AUTH_SECRET`, bound to the account and the phone number.
+- Limits: 3 codes an hour and 5 a day for a number (registered or not), 20 an hour for an address, 10 sign-in tries in 15 minutes for a number.
+- The SMS is sent after the answer (Next's `after`). A failed send is logged without the number or code, and the visitor is told nothing different.
+- Without `TEXT_LK_API_TOKEN` and `TEXT_LK_SENDER_ID` first sign-in is off; it never falls back to the phone number alone. With `NODE_ENV=development` the message is printed in the server log. `TEXT_LK_URL` is only for testing against a stand-in.
+- Both apps serve these routes, so both need the two settings, and they must be deployed together.
+- Known limit: someone who knows a parent's number can use up that number's codes for the day.
+- Out of scope: codes for staff, lecturers or students, self-service "forgot password", Sinhala or Tamil message text. A real text.lk send has not been tried from here.
+
+## 2026-12-28: student and parent portals: home, courses, timetable, attendance
+
+The student and parent home, courses, timetable and attendance pages, and the parent's My Children page, read real records. No migration, no new settings.
+
+- `GET /student/{home,courses,timetable,attendance/log}` and the same under `/parent/children/:id`. A parent reaches only linked children.
+- A dated class is the student's when the enrolment covers its date and its intake. A dropped or completed enrolment keeps only the past classes before its access end date. A fee restriction leaves classes on the timetable.
+- The online link is sent only to the student's own portal, only for a class from today on that is not cancelled, with open access to the course, and only if it is an `http(s)` address. It is never sent to a parent.
+- A week with no dated classes shows the usual weekly times of current active courses, labelled as such; a past week shows none.
+- Attendance totals are of exactly the classes listed. Staff notes on a mark are not sent.
+- The chosen child is remembered for the browser tab. Children are listed by name.
+- Out of scope: QR check-in (its sample card is removed), leave requests, calendar export, lecturer pages. Notices, messages, exams, results, materials, notifications and profile pages still show sample data.
+
+## 2026-12-28: student and parent portals: notices and notifications
+
+Notices and each person's own alerts in the student and parent portals. No migration, no new settings.
+
+- `GET /student/notices` and `/parent/notices` return `{timeZone, notices}` with only id, title, body and dates. The author, branch and audience are no longer sent, since an audience can name other people's children. A parent also gets `children`: the names of their own children each notice is for.
+- Who sees a notice is unchanged. Posting one still sends nothing; it only appears in the portal.
+- `GET /notifications`, `GET /notifications/unread`, `POST /notifications/read {ids}` and `POST /notifications/read-all {upTo}` under `/student` and `/parent` work on the signed-in user's own in-app rows only. Nothing about delivery is sent. The list shows the newest 50; the unread count is of all of them.
+- "Mark all as read" marks everything up to the newest alert shown, so one that arrives unseen stays unread.
+- The dashboard shows the 3 newest notices. The header bell shows the unread count on the student and parent portals, read again on each page change and after marking.
+- Out of scope: lecturer pages, attachments, notice read receipts, push, and messages between families and staff.

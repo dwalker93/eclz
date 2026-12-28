@@ -29,8 +29,7 @@ export type StudentNavGroup = {
 
 /**
  * Planned student portal destinations from the public portal guide.
- * The dashboard, My Courses, Timetable, Attendance and Learning Materials are
- * implemented. All other items are intentionally shown as disabled placeholders.
+ * Items without a page are shown as disabled placeholders.
  */
 export const studentNav: StudentNavGroup[] = [
   {
@@ -90,7 +89,7 @@ export const studentNav: StudentNavGroup[] = [
         icon: MessagesSquareIcon,
         url: "/portal/student/messages",
       },
-      { title: "Notifications", icon: BellIcon, disabled: true },
+      { title: "Notifications", icon: BellIcon, url: "/portal/student/notifications" },
     ],
   },
   {

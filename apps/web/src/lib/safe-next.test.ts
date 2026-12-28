@@ -38,4 +38,10 @@ describe("afterSignIn", () => {
     for (const next of ["/admin", "/", "//evil.example", "/\\evil.example", "https://evil.example", "/\t/evil.example"]) expect(afterSignIn(next, p)).toBe("/portal/parent")
     expect(safeNext("//x")).toBe("/")
   })
+
+  test("a receipt asked for before signing in is returned to, with its parameters; nothing that only looks like it is", () => {
+    const p = { ...none, parent: true }
+    expect(afterSignIn("/receipt?id=abc&child=def", p)).toBe("/receipt?id=abc&child=def")
+    for (const next of ["/receipts", "/receipt/../admin", "/receiptx?id=1", "//receipt"]) expect(afterSignIn(next, p)).toBe("/portal/parent")
+  })
 })

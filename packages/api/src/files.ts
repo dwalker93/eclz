@@ -48,7 +48,8 @@ export function looksLike(type: string, head: Uint8Array, tail: Uint8Array): boo
 type Ticket = { id: string; purpose: Purpose; user: string; type: string; size: number; expires: number };
 
 const temporary = (t: Ticket) => `tmp/${t.id}`;
-const kept = (t: Ticket) => `files/${t.purpose}/${t.id}.${(PURPOSES[t.purpose].types as Record<string, string>)[t.type]}`;
+/** A key of its own for each completion, so that no completion can ever write over, or remove, what another one recorded. */
+const kept = (t: Ticket) => `files/${t.purpose}/${t.id}-${randomUUID()}.${(PURPOSES[t.purpose].types as Record<string, string>)[t.type]}`;
 
 /**
  * Uploading in two steps. `start` hands out a link to PUT the file into a temporary place; `finish` copies it to its own place, checks that
@@ -98,34 +99,54 @@ export function createUploads({ db, store, key, now = () => Date.now() }: { db: 
       if (ticket.user !== input.user) throw new ServiceError("forbidden", "This upload belongs to someone else.");
       if (ticket.expires < now()) throw new ServiceError("invalid_input", "This upload has expired. Choose the file again.");
       await need(input.user, ticket.purpose);
-      const storageKey = kept(ticket);
-      // One completion of a ticket at a time, on every instance: after the file is recorded nothing may copy over it or remove it.
-      const fileId = await db.transaction(async (tx) => {
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(7030, hashtext(${storageKey}))`);
-        const recorded = async () => (await tx.select({ id: file.id }).from(file).where(eq(file.storageKey, storageKey)))[0];
-        // Asked again after it succeeded (a lost answer): the same file, without touching storage.
-        const earlier = await recorded();
-        if (earlier) return earlier.id;
+      // The file's id is the ticket's, so a ticket gives one file however often, and on however many instances, it is completed.
+      const recorded = async (q: Pick<Db, "select">) => (await q.select({ id: file.id }).from(file).where(eq(file.id, ticket.id)))[0];
+      // Asked again after it succeeded (a lost answer): the same file, without touching storage.
+      if (await recorded(db)) return { fileId: ticket.id };
 
-        // Several links can be handed out before any file arrives, so the limit is checked again where the file is kept.
-        if (ticket.purpose === "payment_slip") {
-          await tx.execute(sql`SELECT pg_advisory_xact_lock(7031, hashtext(${input.user}))`);
-          if ((await unsentSlips(tx, input.user)) >= MAX_UNSENT_SLIPS) throw tooMany();
-        }
-        if (!(await store.copy(temporary(ticket), storageKey))) throw new ServiceError("invalid_input", "The file did not arrive. Upload it again.");
+      // Storage is worked on outside any transaction: a slow storage service must not hold database connections.
+      const storageKey = kept(ticket);
+      const discard = () => store.remove(storageKey).catch(() => undefined);
+      if (!(await store.copy(temporary(ticket), storageKey))) {
+        // Another completion of this ticket may have just recorded the file and cleared the temporary copy.
+        if (await recorded(db)) return { fileId: ticket.id };
+        throw new ServiceError("invalid_input", "The file did not arrive. Upload it again.");
+      }
+      try {
         const size = await store.size(storageKey);
         const good = size === ticket.size && looksLike(ticket.type, await store.read(storageKey, "bytes=0-15"), ticket.type in OFFICE ? await store.read(storageKey, "bytes=-262144") : new Uint8Array());
         if (!good) {
-          await store.remove(storageKey);
           await store.remove(temporary(ticket));
           throw new ServiceError("invalid_input", "The file is not what it was said to be, so it was not kept.");
         }
-        await tx.insert(file).values({ uploadedBy: input.user, storageKey, mimeType: ticket.type, sizeBytes: ticket.size }).onConflictDoNothing();
-        return (await recorded())!.id;
-      });
+      } catch (e) {
+        await discard();
+        throw e;
+      }
+
+      const row = { id: ticket.id, uploadedBy: input.user, storageKey, mimeType: ticket.type, sizeBytes: ticket.size };
+      const add = async (q: Pick<Db, "insert">) => (await q.insert(file).values(row).onConflictDoNothing().returning({ id: file.id })).length > 0;
+      let ours: boolean;
+      try {
+        ours =
+          ticket.purpose !== "payment_slip"
+            ? await add(db)
+            : // Several links can be handed out before any file arrives, so the limit is checked again where the file is recorded.
+              await db.transaction(async (tx) => {
+                await tx.execute(sql`SELECT pg_advisory_xact_lock(7031, hashtext(${input.user}))`);
+                if (await recorded(tx)) return false;
+                if ((await unsentSlips(tx, input.user)) >= MAX_UNSENT_SLIPS) throw tooMany();
+                return add(tx);
+              });
+      } catch (e) {
+        // Only when it is certain nothing was recorded. After a lost answer from the database the copy may be the recorded one.
+        if (e instanceof ServiceError) await discard();
+        throw e;
+      }
+      if (!ours) await discard();
       // A leftover temporary copy is cleared by the bucket's own rule, so failing to remove it does not fail the upload.
       await store.remove(temporary(ticket)).catch(() => undefined);
-      return { fileId };
+      return { fileId: ticket.id };
     },
   };
 }

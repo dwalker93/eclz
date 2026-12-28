@@ -57,6 +57,7 @@ import {
 
 import { api, ApiError } from "@/lib/api-client"
 import { ParentChildSwitcher } from "@/components/parent-child-switcher"
+import { NotificationBell } from "@/components/school/notification-bell"
 import { lecturer } from "@/lib/lecturer-portal-data"
 import { lecturerNav } from "@/lib/lecturer-navigation"
 import { parent, parentChildren } from "@/lib/parent-portal-data"
@@ -67,7 +68,10 @@ import { studentNav, type PortalNavGroup } from "@/lib/student-navigation"
 export type PortalRole = "student" | "lecturer" | "parent"
 
 /** The pages that show the signed-in person's real records. The shell shows nothing made up around them. */
-const LIVE_PAGES = new Set(["/portal/student/billing", "/portal/parent/billing", "/portal/parent/receipts"])
+const LIVE_PAGES = new Set([
+  ...["", "/courses", "/timetable", "/attendance", "/billing", "/notices", "/notifications"].map((p) => `/portal/student${p}`),
+  ...["", "/children", "/courses", "/timetable", "/attendance", "/billing", "/receipts", "/notices", "/notifications"].map((p) => `/portal/parent${p}`),
+])
 
 type PortalShellConfig = {
   role: PortalRole
@@ -81,8 +85,6 @@ type PortalShellConfig = {
     /** Secondary line shown under the name, e.g. "STU-2024-0114 · Grade 8". */
     meta: string
   }
-  notificationsHref: string
-  notificationsLabel: string
   /** Role-specific My Profile page. */
   profileHref: string
   /** Shared account settings page, carrying the active role. */
@@ -102,8 +104,6 @@ const portalShellConfigs: Record<PortalRole, PortalShellConfig> = {
       initials: student.initials,
       meta: `${student.studentNo} · ${student.grade}`,
     },
-    notificationsHref: "/portal/student#recent-notifications",
-    notificationsLabel: "Go to recent notifications",
     profileHref: "/portal/student/profile",
     settingsHref: "/portal/account/settings?role=student",
     footerCopy:
@@ -120,8 +120,6 @@ const portalShellConfigs: Record<PortalRole, PortalShellConfig> = {
       initials: lecturer.initials,
       meta: `${lecturer.lecturerNo} · ${lecturer.designation}`,
     },
-    notificationsHref: "/portal/lecturer#recent-notices",
-    notificationsLabel: "Go to recent notices",
     profileHref: "/portal/lecturer/profile",
     settingsHref: "/portal/account/settings?role=lecturer",
     footerCopy:
@@ -138,8 +136,6 @@ const portalShellConfigs: Record<PortalRole, PortalShellConfig> = {
       initials: parent.initials,
       meta: `Guardian · ${parentChildren.length} linked children`,
     },
-    notificationsHref: "/portal/parent#latest-notice",
-    notificationsLabel: "Go to the latest notice",
     profileHref: "/portal/parent/profile",
     settingsHref: "/portal/account/settings?role=parent",
     footerCopy:
@@ -303,14 +299,18 @@ function PortalHeader({ config: sample }: { config: PortalShellConfig }) {
         </div>
 
         <div className="flex items-center gap-1.5">
-          <a
-            href={config.notificationsHref}
-            aria-label={config.notificationsLabel}
-            className={cn("relative size-10 items-center justify-center rounded-md text-sm font-medium transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50", live ? "hidden" : "inline-flex")}
-          >
-            <BellIcon className="size-5" aria-hidden="true" />
-            <span className="absolute top-2 right-2.5 size-2 rounded-full bg-primary ring-2 ring-card" />
-          </a>
+          {config.role === "lecturer" ? (
+            <a
+              href="/portal/lecturer#recent-notices"
+              aria-label="Go to recent notices"
+              className="relative inline-flex size-10 items-center justify-center rounded-md text-sm font-medium transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <BellIcon className="size-5" aria-hidden="true" />
+              <span className="absolute top-2 right-2.5 size-2 rounded-full bg-primary ring-2 ring-card" />
+            </a>
+          ) : (
+            <NotificationBell who={config.role} />
+          )}
 
           <Button
             variant="ghost"

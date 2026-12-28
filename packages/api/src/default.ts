@@ -1,8 +1,8 @@
-import { createBetterAuth, createAuthService } from "@workspace/auth";
+import { createBetterAuth, createAuthService, type BetterAuthOptions } from "@workspace/auth";
 import {
   combineHooks, createAccessService, createCommissionService,
   createAccessControlService, createAttendanceService, createBranchService, createOrganizationService, createCommissionRuleService, createContentService, createEnrollmentService, createExamService, createGradeLevelService,
-  createFeeExceptionService, createGuardianService, createNoticeService, createNoticeAdminService, createNotificationAdminService, createMessageService, createPaymentService, createInvoiceAdminService, createExamAdminService, createGuardianAdminService, createAccessAdminService, createPayoutService, createPromotionService,
+  createFeeExceptionService, createGuardianService, createNoticeService, createNotificationService, createNoticeAdminService, createNotificationAdminService, createMessageService, createPaymentService, createInvoiceAdminService, createExamAdminService, createGuardianAdminService, createAccessAdminService, createPayoutService, createPromotionService,
   createReportService, createStudentService, createSubjectService, createLecturerService, createCourseService, createTermService, createIntakeService, createFeeStructureService, createScheduleSlotService, hmacSigner, type Db,
 } from "@workspace/domain";
 import { createApi, type ApiConfig } from "./app";
@@ -28,6 +28,9 @@ export interface DefaultApiOptions {
   jobs?: { services: JobServices; secret: string };
   /** Whether the jobs have an SMS provider; the Notifications screen offers the SMS switch only then. */
   smsConfigured?: boolean;
+  /** Sends parents' first sign-in codes (see `firstCodeSms`); without it first sign-in is switched off. */
+  sendSms?: BetterAuthOptions["sendSms"];
+  defer?: BetterAuthOptions["defer"];
   /** The bucket for uploaded files; without it nothing can be uploaded or downloaded. */
   storage?: R2Settings;
   now?: () => Date;
@@ -47,6 +50,8 @@ export function createDefaultApi(o: DefaultApiOptions) {
     baseURL: o.trustedOrigins[0] ?? "http://localhost",
     trustedOrigins: o.trustedOrigins,
     ...(o.secureCookie === undefined ? {} : { secureCookie: o.secureCookie }),
+    ...(o.sendSms ? { sendSms: o.sendSms } : {}),
+    ...(o.defer ? { defer: o.defer } : {}),
     ...opts,
   });
   const auth = createAuthService(db, betterAuth, opts);
@@ -68,6 +73,7 @@ export function createDefaultApi(o: DefaultApiOptions) {
     payments: createPaymentService(db, { signer: hmacSigner(o.receiptSecret), hooks: paymentHooks, ...opts }),
     content,
     notices: createNoticeService(db, opts),
+    notifications: createNotificationService(db, opts),
     noticeReads: createNoticeAdminService(db, opts),
     notificationAdmin: createNotificationAdminService(db, { ...opts, smsConfigured: o.smsConfigured === true }),
     messages: createMessageService(db, opts),
