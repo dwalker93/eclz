@@ -4,7 +4,7 @@ import { APIError, createAuthEndpoint } from "better-auth/api"
 import { twoFactor, username } from "better-auth/plugins"
 import { setSessionCookie } from "better-auth/cookies"
 import { randomBytes } from "node:crypto"
-import { and, eq } from "drizzle-orm"
+import { and, eq, gt } from "drizzle-orm"
 import * as z from "zod"
 import {
   baAccount,
@@ -22,13 +22,25 @@ import {
   type Db,
 } from "@workspace/domain"
 import { clear, hit } from "./rate-limit"
+import {
+  FIRST_CODE_MINUTES,
+  firstCodeIdentifier,
+  firstCodeMac,
+  firstCodeMessage,
+  newFirstCode,
+} from "./first-code"
 
 type UserRow = typeof user.$inferSelect
 
 const MINUTE = 60_000
 const SIGN_IN_ID = { limit: 10, windowMs: 15 * MINUTE }
 const SIGN_IN_IP = { limit: 60, windowMs: 15 * MINUTE }
-const FIRST_PHONE = { limit: 5, windowMs: 15 * MINUTE }
+const FIRST_PHONE = { limit: 10, windowMs: 15 * MINUTE }
+/** SMS codes: what one number can be sent, which also bounds what an institute pays for. */
+const CODE_HOUR = { limit: 3, windowMs: 60 * MINUTE }
+const CODE_DAY = { limit: 5, windowMs: 24 * 60 * MINUTE }
+const CODE_IP = { limit: 20, windowMs: 60 * MINUTE }
+const CODE_GUESSES = { limit: 5, windowMs: FIRST_CODE_MINUTES * MINUTE }
 const FIRST_IP = { limit: 30, windowMs: 15 * MINUTE }
 const PHONE_LIKE = /^[\d\s+()-]{9,}$/
 /** How many password checks a failed sign-in costs: an identifier can name two accounts only when it looks like a phone number. */
@@ -61,6 +73,13 @@ export interface BetterAuthOptions {
   secureCookie?: boolean
   cookiePrefix?: string
   issuer?: string
+  /** Sends a parent's first sign-in code. Without it first sign-in is switched off: it never falls back to the phone number alone. */
+  sendSms?: (message: { to: string; body: string }) => Promise<void>
+  /**
+   * Runs the sending after the answer has gone out, so that how long the request took does not say whether the number is registered. It must keep the
+   * server alive until the work ends (Next's `after`). Without it the request waits for the send.
+   */
+  defer?: (work: () => Promise<void>) => void
   /** Session length for staff (admin portal). */
   staffSessionHours?: number
   /** Session length for everyone else. */
@@ -267,54 +286,157 @@ export function createBetterAuth(db: Db, o: BetterAuthOptions) {
 
   const acl = createAccessControlService(db)
 
+  const limited = async (fn: () => Promise<void>) => {
+    try {
+      await fn()
+    } catch (e) {
+      if (e instanceof ServiceError && e.code === "rate_limited")
+        throw new APIError("TOO_MANY_REQUESTS", {
+          code: "RATE_LIMITED",
+          message: "Too many attempts. Try again later.",
+        })
+      throw e
+    }
+  }
+  const phoneKey = (phone: string | null, raw: string) =>
+    phone ?? raw.replace(/\D/g, "").slice(0, 20)
+
   /**
-   * A parent's first sign-in with the phone number alone, possible only while the account has no password. The session it gives is restricted to "set a
-   * password" by the service (`restriction`), so it opens nothing else. The session is made under the user-row lock, after the lookup's conditions are
-   * checked again, because the lookup ran before the lock and a credential change or a phone change may have got in between.
+   * Sends a parent's first sign-in code. The answer is the same whether or not the number belongs to a parent who may sign in this way, and the limits
+   * are counted per number before the lookup, so neither tells anything about who is registered.
+   */
+  const firstCode = createAuthEndpoint(
+    "/sign-in/first-code",
+    { method: "POST", body: z.object({ phone: z.string() }) },
+    async (c) => {
+      const send = o.sendSms
+      if (!send)
+        throw new APIError("FORBIDDEN", {
+          code: "SMS_OFF",
+          message: "SMS is not set up.",
+        })
+      const ip = clientIp(c.headers)
+      const at = now()
+      const phone = normalizeSriLankaPhone(c.body.phone)
+      if (!phone)
+        throw new APIError("BAD_REQUEST", {
+          code: "INVALID_PHONE",
+          message: "That is not a phone number.",
+        })
+      if (ip) await limited(() => hit(db, `firstcode:ip:${ip}`, CODE_IP, at))
+      await limited(() => hit(db, `firstcode:hour:${phone}`, CODE_HOUR, at))
+      await limited(() => hit(db, `firstcode:day:${phone}`, CODE_DAY, at))
+      const found = await acl.findFirstLoginUser({ phone })
+      if (!found) return c.json({ ok: true })
+      const code = newFirstCode()
+      const stored = await db.transaction(async (tx) => {
+        const [u] = await tx
+          .select({ id: user.id })
+          .from(user)
+          .where(eq(user.id, found.userId))
+          .for("update")
+        if (!u || !(await firstLoginStillValidIn(tx, u.id, phone))) return false
+        // One live code per parent: a new one ends the one before.
+        await tx
+          .delete(baVerification)
+          .where(eq(baVerification.identifier, firstCodeIdentifier(u.id)))
+        await tx.insert(baVerification).values({
+          identifier: firstCodeIdentifier(u.id),
+          value: firstCodeMac(o.secret, u.id, phone, code),
+          expiresAt: new Date(at.getTime() + FIRST_CODE_MINUTES * MINUTE),
+        })
+        return true
+      })
+      if (stored) {
+        const work = async () => {
+          try {
+            await send({ to: phone, body: firstCodeMessage(code) })
+          } catch (e) {
+            // Failing the request would say that this number is registered. No number or code goes into the log.
+            const reason = e instanceof Error ? e.message : String(e)
+            console.error(
+              `first sign-in code was not sent: ${reason.replace(/\d{6,}/g, "…").slice(0, 200)}`
+            )
+          }
+        }
+        if (o.defer) o.defer(work)
+        else await work()
+      }
+      return c.json({ ok: true })
+    }
+  )
+
+  /**
+   * A parent's first sign-in: the phone number and the code sent to it, possible only while the account has no password. The session it gives is
+   * restricted to "set a password" by the service (`restriction`), so it opens nothing else. The session is made under the user-row lock, after the
+   * lookup's conditions are checked again, because the lookup ran before the lock and a credential change or a phone change may have got in between.
    */
   const firstLogin = createAuthEndpoint(
     "/sign-in/first-login",
-    { method: "POST", body: z.object({ phone: z.string() }) },
+    {
+      method: "POST",
+      body: z.object({ phone: z.string(), code: z.string() }),
+    },
     async (c) => {
       const ip = clientIp(c.headers)
       const at = now()
       const phone = normalizeSriLankaPhone(c.body.phone)
-      const limited = async (fn: () => Promise<void>) => {
-        try {
-          await fn()
-        } catch (e) {
-          if (e instanceof ServiceError && e.code === "rate_limited")
-            throw new APIError("TOO_MANY_REQUESTS", {
-              code: "RATE_LIMITED",
-              message: "Too many attempts. Try again later.",
-            })
-          throw e
-        }
-      }
+      // One answer for a wrong, old, used or never-sent code, and for a number that may not sign in this way.
+      const badCode = () =>
+        new APIError("UNAUTHORIZED", {
+          code: "INVALID_CODE",
+          message: "That code is wrong or has expired.",
+        })
       if (ip) await limited(() => hit(db, `first:ip:${ip}`, FIRST_IP, at))
       await limited(() =>
-        hit(
-          db,
-          `first:phone:${phone ?? c.body.phone.replace(/\D/g, "").slice(0, 20)}`,
-          FIRST_PHONE,
-          at
-        )
+        hit(db, `first:phone:${phoneKey(phone, c.body.phone)}`, FIRST_PHONE, at)
       )
       const found = await acl.findFirstLoginUser({ phone: c.body.phone })
-      if (!found || !phone) throw invalid()
+      if (!found || !phone) throw badCode()
+      const [sent] = await db
+        .select({ id: baVerification.id })
+        .from(baVerification)
+        .where(eq(baVerification.identifier, firstCodeIdentifier(found.userId)))
+      if (!sent) throw badCode()
+      try {
+        // Counted outside the transaction below, so a wrong guess stays counted.
+        await hit(db, `first:code:${sent.id}`, CODE_GUESSES, at)
+      } catch (e) {
+        if (!(e instanceof ServiceError && e.code === "rate_limited")) throw e
+        await db.delete(baVerification).where(eq(baVerification.id, sent.id))
+        throw badCode()
+      }
+      const mac = firstCodeMac(
+        o.secret,
+        found.userId,
+        phone,
+        c.body.code.replace(/\s+/g, "")
+      )
       const made = await db.transaction(async (tx) => {
         const [u] = await tx
           .select()
           .from(user)
           .where(eq(user.id, found.userId))
           .for("update")
-        if (!u || u.status !== "active") throw invalid()
+        if (!u || u.status !== "active") throw badCode()
         const identity = await resolveIdentity(tx, u.id)
         if (
           !identity?.active ||
           !(await firstLoginStillValidIn(tx, u.id, phone))
         )
-          throw invalid()
+          throw badCode()
+        // Deleting is the check: the code works once.
+        const used = await tx
+          .delete(baVerification)
+          .where(
+            and(
+              eq(baVerification.id, sent.id),
+              eq(baVerification.value, mac),
+              gt(baVerification.expiresAt, at)
+            )
+          )
+          .returning({ id: baVerification.id })
+        if (used.length === 0) throw badCode()
         const hours = identity.portals.admin
           ? (o.staffSessionHours ?? 12)
           : (o.sessionDays ?? 30) * 24
@@ -343,6 +465,7 @@ export function createBetterAuth(db: Db, o: BetterAuthOptions) {
     id: "sms-sign-in",
     endpoints: {
       signInIdentifier: identifierSignIn,
+      signInFirstCode: firstCode,
       signInFirstLogin: firstLogin,
     },
   } satisfies BetterAuthPlugin

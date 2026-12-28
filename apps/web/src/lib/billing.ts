@@ -112,6 +112,18 @@ export function blockedReason(b: Billing): string | null {
   return null
 }
 
+/**
+ * Why a payment form that has been open a while can no longer be sent, or null. `studentId` and `chosen` are what the form showed when they were
+ * taken, so that a slip and reference for one transfer are never sent with details that replaced them.
+ */
+export function staleDraft(b: Billing, studentId: string, chosen: Account | undefined): string | null {
+  if (b.student.id !== studentId) return "This page now shows a different student. Close this and start again."
+  if (!chosen) return null
+  const now = b.accounts.find((a) => a.id === chosen.id)
+  if (now && now.bankName === chosen.bankName && now.accountNumber === chosen.accountNumber) return null
+  return "The bank account you chose has changed. Close this, check the details and start again. If you already paid into the old account, contact the office."
+}
+
 export const SLIP_MAX = 5 * 1024 * 1024
 export const SLIP_TYPES: Record<string, string> = { pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" }
 export const SLIP_HINT = "PDF or photo, up to 5 MB."

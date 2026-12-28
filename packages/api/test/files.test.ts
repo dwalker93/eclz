@@ -50,7 +50,9 @@ describe("uploading", () => {
     const [row] = await q(`SELECT uploaded_by, storage_key, mime_type, size_bytes FROM file WHERE id = $1`, [fileId]);
     expect(row).toMatchObject({ uploaded_by: root, mime_type: "application/pdf", size_bytes: PDF.length });
     const key = row!.storage_key as string;
-    expect(key).toMatch(/^files\/content\/[0-9a-f-]{36}\.pdf$/);
+    // Named after the ticket, plus the attempt that made it.
+    expect(key).toMatch(/^files\/content\/[0-9a-f-]{36}-[0-9a-f-]{36}\.pdf$/);
+    expect(key.startsWith(`files/content/${fileId}-`)).toBe(true);
     expect([...fake.objects.keys()]).toEqual([key]);
     // Using the upload link again, then asking again, changes nothing that was checked.
     await put(started.url, "application/pdf", bytes("%PDF- something else"));
@@ -132,13 +134,63 @@ describe("uploading", () => {
 });
 
 describe("completions that overlap", () => {
-  test("one ticket is copied and recorded once, however often it is completed at the same time", async () => {
-    let copies = 0
-    const counted = createUploads({ db, store: { ...store, copy: (from, to) => (copies++, store.copy(from, to)) }, key: "secret", now: () => clock })
+  /** The fake storage, keeping note of which finished objects exist. Each call also asks the database something, as other requests would. */
+  function watched(change: Partial<typeof store> = {}) {
+    const kept = new Set<string>()
+    const counted = createUploads({
+      db,
+      store: {
+        ...store,
+        // This would never answer if a transaction were open around the storage work: PGlite has one connection.
+        copy: async (from, to) => {
+          await q(`SELECT 1`)
+          const done = await store.copy(from, to)
+          if (done) kept.add(to)
+          return done
+        },
+        remove: async (key) => {
+          kept.delete(key)
+          await store.remove(key)
+        },
+        ...change,
+      },
+      key: "secret",
+      now: () => clock,
+    })
+    return { kept, uploads: counted }
+  }
+  const keyOf = async (fileId: string) => (await q(`SELECT storage_key FROM file WHERE id = $1`, [fileId]))[0]!.storage_key as string
+
+  test("one ticket gives one file however often it is completed at once, and only that file's object is kept", async () => {
+    const { kept, uploads: counted } = watched()
     const started = await upload()
     const done = await Promise.all([1, 2, 3].map(() => counted.finish({ user: root, token: started.token })))
     expect(new Set(done.map((d) => d.fileId)).size).toBe(1)
-    expect(copies).toBe(1)
+    expect([...kept]).toEqual([await keyOf(done[0]!.fileId)])
+  })
+
+  test("a completion that finds the upload already cleared by another one gets that one's file", async () => {
+    const started = await upload()
+    let first = ""
+    const { uploads: late } = watched({
+      copy: async (from, to) => {
+        first = (await uploads.finish({ user: root, token: started.token })).fileId
+        return store.copy(from, to)
+      },
+    })
+    const second = await late.finish({ user: root, token: started.token })
+    expect(second.fileId).toBe(first)
+  })
+
+  test("a copy that could not be checked is not left behind", async () => {
+    const { kept, uploads: counted } = watched({
+      read: async () => {
+        throw new Error("storage is down")
+      },
+    })
+    const started = await upload()
+    await expect(counted.finish({ user: root, token: started.token })).rejects.toThrow("storage is down")
+    expect(kept.size).toBe(0)
   })
 
   test("slip links handed out early cannot take a person past the limit, and a finished one can still be asked for again", async () => {
@@ -149,7 +201,11 @@ describe("completions that overlap", () => {
     for (let i = 0; i < 11; i++) tickets.push(await upload(PDF, { user: pupilUser, purpose: "payment_slip" }))
     const ids = []
     for (const t of tickets.slice(0, 10)) ids.push((await uploads.finish({ user: pupilUser, token: t.token })).fileId)
+    const slips = () => [...fake.objects.keys()].filter((k) => k.startsWith("files/payment_slip/")).length
+    const before = slips()
     expect(await code(() => uploads.finish({ user: pupilUser, token: tickets[10]!.token }))).toBe("invalid_input")
+    // The refused copy is not left in storage.
+    expect(slips()).toBe(before)
     expect((await uploads.finish({ user: pupilUser, token: tickets[0]!.token })).fileId).toBe(ids[0]!)
     expect((await q(`SELECT count(*)::int AS n FROM file WHERE uploaded_by = $1`, [pupilUser]))[0]!.n).toBe(10)
   })

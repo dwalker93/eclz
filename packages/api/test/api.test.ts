@@ -57,16 +57,19 @@ await q(
 )
 // Better Auth checks authenticator codes against the real clock, so codes here are made for `new Date()`.
 // Auth runs on the real clock (the other services keep the fixed date above): Better Auth judges session expiry by real time, so a fixed date would expire every session once it passes.
+const smsSent: { to: string; body: string }[] = []
 const betterAuth = createBetterAuth(db, {
   secret: "s".repeat(40),
   baseURL: "https://admin.example.test",
   secureCookie: false,
+  sendSms: async (m) => void smsSent.push(m),
 })
 const auth = createAuthService(db, betterAuth)
 const authCtx = await betterAuth.$context
 const acl = createAccessControlService(db)
 const content = createContentService(db, { now })
 const notices = createNoticeService(db, { now })
+const notifications = createNotificationService(db, { now })
 const noticeReads = createNoticeAdminService(db, { now })
 const messages = createMessageService(db, { now })
 const notificationAdmin = createNotificationAdminService(db, { now, smsConfigured: true })
@@ -113,6 +116,7 @@ const app = createApi({
   notices,
   noticeReads,
   notificationAdmin,
+  notifications,
   messages,
   reports,
   guardians,
@@ -289,6 +293,7 @@ describe("guards and errors", () => {
         notices,
         noticeReads,
         notificationAdmin,
+        notifications,
         messages,
         reports,
         guardians,
@@ -1045,7 +1050,16 @@ describe("portals", () => {
       [stu, g]
     )
 
-    const first = await post("/auth/first-login", { phone: "077 123 9000" })
+    // The first half says nothing about who is registered; the code arrives by SMS.
+    const asked = await post("/auth/first-login/code", { phone: "077 123 9000" })
+    eq([asked.status, asked.json, smsSent.at(-1)!.to], [200, { ok: true }, "94771239000"])
+    const unknown = await post("/auth/first-login/code", { phone: "0770000999" })
+    eq([unknown.status, unknown.json, smsSent.at(-1)!.to], [200, { ok: true }, "94771239000"])
+    const smsCode = smsSent.at(-1)!.body.match(/\d{6}/)![0]
+    eq((await post("/auth/first-login", { phone: "077 123 9000" })).status, 400, "the phone number alone is not enough")
+    const guess = await post("/auth/first-login", { phone: "077 123 9000", code: smsCode === "111111" ? "222222" : "111111" })
+    eq([guess.status, guess.json.error.code], [400, "invalid_code"])
+    const first = await post("/auth/first-login", { phone: "077 123 9000", code: smsCode })
     eq([first.status, first.json.restriction], [200, "set_password"])
     const blocked = await get("/parent/children", first.cookie)
     eq(
@@ -1076,7 +1090,7 @@ describe("portals", () => {
     )
     eq([other.status, other.json.error.code], [403, "forbidden"])
     eq((await get("/admin/payments", first.cookie)).status, 403)
-    eq((await post("/auth/first-login", { phone: "0771239000" })).status, 401)
+    eq((await post("/auth/first-login", { phone: "0771239000", code: smsCode })).status, 400)
   })
 })
 
@@ -4516,7 +4530,8 @@ describe("notices", () => {
       `INSERT INTO student_guardian (student_id, guardian_id, relationship, is_primary) VALUES ($1,$2,'mother',true)`,
       [stu, g]
     )
-    const first = await post("/auth/first-login", { phone: "94771230001" })
+    await post("/auth/first-login/code", { phone: "94771230001" })
+    const first = await post("/auth/first-login", { phone: "94771230001", code: smsSent.at(-1)!.body.match(/\d{6}/)![0] })
     const pc =
       (
         await post(
@@ -4533,6 +4548,35 @@ describe("notices", () => {
     )
     eq((await get("/admin/notices", sc)).status, 403)
     eq((await get("/student/notices", pc)).status, 403)
+
+    // neither portal is told who else a notice was for; a parent is told which of their own children it concerns
+    const mineOnly = (await get("/student/notices", sc)).json.notices[0]
+    eq(Object.keys(mineOnly).sort(), ["body", "expiresAt", "id", "publishedAt", "title"])
+    const forKids = (await get("/parent/notices", pc)).json.notices
+    eq(
+      forKids.map((n: { children: string[] }) => n.children.length),
+      [1, 1, 1]
+    )
+
+    // alerts belong to the signed-in user, whichever portal they are read through
+    const alert = (userId: string) =>
+      id(
+        `INSERT INTO notification (user_id, channel, event, event_key, status, sent_at) VALUES ($1,'in_app','notice',gen_random_uuid()::text,'sent',now())`,
+        [userId]
+      )
+    const mine = await alert(su)
+    const hers = await alert(pu)
+    eq((await get("/student/notifications", sc)).json.notifications.map((n: { id: string }) => n.id), [mine])
+    eq((await get("/parent/notifications", pc)).json.notifications.map((n: { id: string }) => n.id), [hers])
+    eq((await get("/student/notifications", pc)).status, 403)
+    eq((await get("/parent/notifications/unread", sc)).status, 403)
+    eq((await post("/student/notifications/read", { ids: [hers] }, sc)).json.read, 0)
+    eq((await post("/student/notifications/read-all", { upTo: hers }, sc)).json.read, 0)
+    eq((await get("/parent/notifications/unread", pc)).json.unread, 1)
+    eq((await post("/student/notifications/read", { ids: [] }, sc)).status, 400)
+    eq((await post("/student/notifications/read", { ids: [mine] }, sc)).json.read, 1)
+    eq((await get("/student/notifications/unread", sc)).json.unread, 0)
+    eq((await post("/parent/notifications/read-all", { upTo: hers }, pc)).json.read, 1)
 
     // management lists and edits are branch-scoped
     eq(
@@ -7257,6 +7301,7 @@ const deps = {
   notices,
   noticeReads,
   notificationAdmin,
+  notifications,
   messages,
   reports,
   guardians,
@@ -8602,6 +8647,24 @@ describe("portal billing", () => {
     eq((await get("/student/billing", parent)).status, 403)
     eq((await get(`/parent/children/${mine}/billing`, me)).status, 403)
 
+    // Classes: the same rule for who sees whom, and the online link only in the student's own portal.
+    const subjectId = await id(`INSERT INTO subject (name) VALUES ('Portal Science')`)
+    const klass = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, delivery_mode) VALUES ($1,$2,'Portal Class','class','scheduled','online')`, [subjectId, b1])
+    await q(`INSERT INTO enrollment (course_id, student_id, access_starts_on) VALUES ($1,$2,'2020-01-01')`, [klass, mine])
+    await q(`INSERT INTO class_session (course_id, session_date, starts_at, ends_at, delivery_mode, meeting_provider, meeting_url) VALUES ($1,'2099-03-02','10:00','11:00','online','zoom','https://zoom.example/private')`, [klass])
+    for (const page of ["home", "courses", "timetable?day=2099-03-02", "attendance/log"]) {
+      const asStudent = await get(`/student/${page}`, me)
+      eq([page, asStudent.status, asStudent.cache], [page, 200, "no-store"])
+      eq([page, (await get(`/parent/children/${mine}/${page}`, parent)).status], [page, 200])
+      eq([page, (await get(`/parent/children/${stranger}/${page}`, parent)).status], [page, 403])
+      eq([page, (await get(`/student/${page}`)).status, (await get(`/student/${page}`, parent)).status, (await get(`/parent/children/${mine}/${page}`, me)).status], [page, 401, 403, 403])
+    }
+    eq((await get("/student/timetable?day=2099-03-02", me)).json.classes[0].meetingUrl, "https://zoom.example/private")
+    const childWeek = (await get(`/parent/children/${mine}/timetable?day=2099-03-02`, parent)).json
+    eq([childWeek.classes[0].courseName, childWeek.classes[0].meetingUrl], ["Portal Class", null])
+    eq((await get("/student/timetable?day=tomorrow", me)).status, 400)
+    eq((await get("/student/attendance/log?courseId=nonsense", me)).status, 400)
+
     const pdf = new TextEncoder().encode("%PDF-1.7 slip")
     const slip = async (cookie: string, base: string) => {
       const started = await post(`${base}/uploads`, { purpose: "payment_slip", type: "application/pdf", size: pdf.length }, cookie)
@@ -8615,7 +8678,7 @@ describe("portal billing", () => {
     eq((await post("/admin/uploads", { purpose: "payment_slip", type: "application/pdf", size: 5 }, await staffCookie(root))).status, 400)
 
     const first = await slip(me, "/student")
-    const pay = { bankAccountId: account, bankName: "Portal Bank", accountNumber: "555000111", amount: "400.00", paidOn: "2026-12-01", referenceNo: "PB-REF-1", slipFileId: first }
+    const pay = { studentId: mine, bankAccountId: account, bankName: "Portal Bank", accountNumber: "555000111", amount: "400.00", paidOn: "2026-12-01", referenceNo: "PB-REF-1", slipFileId: first }
     const why = async (path: string, body: unknown, cookie: string) => {
       const r = await post(path, body, cookie)
       return [r.status, r.json?.error?.message ?? ""] as const
@@ -8626,8 +8689,10 @@ describe("portal billing", () => {
     eq((await why("/student/payments", { ...pay, amount: "1000.01" }, me))[1], "The amount is more than the 1000.00 still to pay in this branch.")
     eq((await why("/student/payments", { ...pay, bankAccountId: elsewhere, bankName: "Kandy Bank", accountNumber: "999000111" }, me))[1], "There is nothing to pay in this branch.")
     // The details were corrected after the page was read: nothing is recorded against an account the payer was not shown.
-    const changed = "These bank details have changed. Reload the page and check them. If you already paid into the old account, contact the office."
+    const changed = "These bank details have changed. Check them before sending again. If you already paid into the old account, contact the office."
     eq(await why("/student/payments", { ...pay, accountNumber: "555000999" }, me), [422, changed])
+    // The page showed another student than the one signed in now.
+    eq(await why("/student/payments", { ...pay, studentId: stranger }, me), [400, "This page was showing a different student. Reload the page before sending."])
     eq((await why("/student/payments", { ...pay, bankName: "Old Bank" }, me))[1], changed)
     eq((await why("/student/payments", { ...pay, studentId: stranger }, me))[0], 400)
     eq((await why(`/parent/children/${mine}/payments`, pay, parent))[1], "Upload the file again.", "another person's slip")

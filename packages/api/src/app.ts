@@ -1,5 +1,5 @@
 import type { AuthService } from "@workspace/auth";
-import type { AccessAdminService, ExamAdminService, GuardianAdminService, InvoiceAdminService, AccessControlService, AttendanceService, BranchService, OrganizationService, CommissionRuleService, ContentService, Db, EnrollmentService, ExamService, FeeExceptionService, GradeLevelService, GuardianService, NoticeService, NoticeAdminService, NotificationAdminService, MessageService, PaymentService, ReportService, PayoutService, PromotionService, StudentService, SubjectService, LecturerService, CourseService, TermService, IntakeService, FeeStructureService, ScheduleSlotService } from "@workspace/domain";
+import type { AccessAdminService, ExamAdminService, GuardianAdminService, InvoiceAdminService, AccessControlService, AttendanceService, BranchService, OrganizationService, CommissionRuleService, ContentService, Db, EnrollmentService, ExamService, FeeExceptionService, GradeLevelService, GuardianService, NoticeService, NoticeAdminService, NotificationAdminService, NotificationService, MessageService, PaymentService, ReportService, PayoutService, PromotionService, StudentService, SubjectService, LecturerService, CourseService, TermService, IntakeService, FeeStructureService, ScheduleSlotService } from "@workspace/domain";
 import { Hono } from "hono";
 import { createAdminRoutes } from "./admin";
 import type { Storage } from "./admin-files";
@@ -30,6 +30,8 @@ export interface ApiDeps {
   notices: NoticeService;
   noticeReads: NoticeAdminService;
   notificationAdmin: NotificationAdminService;
+  /** A person's own alerts, for the portals. */
+  notifications: NotificationService;
   messages: MessageService;
   reports: ReportService;
   guardians: GuardianService;

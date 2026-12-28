@@ -70,6 +70,8 @@ export interface SubmitPaymentInput {
    * amount is no more than the student owes in the branch (advance payments are not allowed, so more could never be verified).
    */
   limits?: { maxPending: number };
+  /** The bank and number the payer was shown. The payment is refused when the account no longer has them. */
+  shownAccount?: { bankName: string; accountNumber: string };
 }
 
 /** Either explicit item lines, or the invoices to fill (default split), or neither (every open invoice of the student and branch). */
@@ -375,9 +377,15 @@ export function createPaymentService(db: Db, opts: PaymentServiceOptions) {
         }
         if (method.type === "bank_transfer") {
           if (!input.bankAccountId) throw new ServiceError("bank_account_invalid", "Choose the bank account you paid into.");
-          const [acct] = await tx.select().from(bankAccount).where(eq(bankAccount.id, input.bankAccountId));
+          // Shared lock: an edit of the account waits for this payment, and this payment reads what an edit already under way leaves.
+          const [acct] = await tx.select().from(bankAccount).where(eq(bankAccount.id, input.bankAccountId)).for("share");
           if (!acct || !acct.isActive || acct.branchId !== input.branchId) {
             throw new ServiceError("bank_account_invalid", "This bank account is not available for this branch.");
+          }
+          const shown = input.shownAccount;
+          // The details can be corrected until a first payment uses the account, so the payer may have paid what the page showed before that.
+          if (shown && (acct.bankName !== shown.bankName || acct.accountNumber !== shown.accountNumber)) {
+            throw new ServiceError("bank_account_invalid", "These bank details have changed. Check them before sending again. If you already paid into the old account, contact the office.");
           }
           if ((opts.requireSlip ?? true) && !input.slipFileId) {
             throw new ServiceError("slip_required", "Upload the payment slip as proof.");

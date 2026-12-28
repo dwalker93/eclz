@@ -177,18 +177,33 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
     },
 
     /**
-     * A parent's first sign-in with the phone number alone, possible only while the account has no password. The session it gives is
-     * restricted to `set_password`: it opens nothing else until `setPassword` is done.
+     * The first half of a parent's first sign-in: sends a code to the phone. It succeeds for any phone number, registered or not.
      */
-    async firstLogin(input: { phone: string; ip?: string | null; userAgent?: string | null }): Promise<SignedIn> {
+    async requestFirstCode(input: { phone: string; ip?: string | null }): Promise<void> {
+      const headers = new Headers();
+      if (input.ip) headers.set("x-sms-client-ip", input.ip);
+      const res = (await auth.api.signInFirstCode({ body: { phone: input.phone }, headers, asResponse: true })) as Response;
+      if (res.ok) return;
+      const code = await errorCode(res);
+      if (code === "RATE_LIMITED") throw new ServiceError("rate_limited", "Too many codes were asked for. Try again later.");
+      if (code === "SMS_OFF") throw new ServiceError("module_disabled", "First-time sign-in by SMS is not available. Please contact your institute.");
+      if (code === "INVALID_PHONE") throw new ServiceError("invalid_input", "Enter a Sri Lankan phone number.");
+      throw new Error(`first sign-in code failed (${res.status} ${code})`);
+    },
+
+    /**
+     * A parent's first sign-in with the phone number and the code sent to it, possible only while the account has no password. The session it
+     * gives is restricted to `set_password`: it opens nothing else until `setPassword` is done.
+     */
+    async firstLogin(input: { phone: string; code: string; ip?: string | null; userAgent?: string | null }): Promise<SignedIn> {
       const headers = new Headers();
       if (input.ip) headers.set("x-sms-client-ip", input.ip);
       if (input.userAgent) headers.set("user-agent", input.userAgent);
-      const res = (await auth.api.signInFirstLogin({ body: { phone: input.phone }, headers, asResponse: true })) as Response;
+      const res = (await auth.api.signInFirstLogin({ body: { phone: input.phone, code: input.code }, headers, asResponse: true })) as Response;
       if (!res.ok) {
         const code = await errorCode(res);
         if (code === "RATE_LIMITED") throw new ServiceError("rate_limited", "Too many attempts. Try again later.");
-        if (code === "INVALID_CREDENTIALS") throw bad();
+        if (code === "INVALID_CODE") throw new ServiceError("invalid_code", "That code is wrong or has expired. Ask for a new one.");
         throw new Error(`first login failed (${res.status} ${code})`);
       }
       return sessionFrom(res);

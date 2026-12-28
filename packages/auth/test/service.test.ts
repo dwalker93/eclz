@@ -19,11 +19,24 @@ let clock = new Date();
 const advance = (ms: number) => (clock = new Date(clock.getTime() + ms));
 const MIN = 60_000;
 const HOUR = 3_600_000;
-const ba = createBetterAuth(db, { secret: "s".repeat(40), baseURL: "http://localhost:3001", secureCookie: false, now: () => clock });
+const sms: { to: string; body: string }[] = [];
+const sendSms = async (m: { to: string; body: string }) => void sms.push(m);
+const ba = createBetterAuth(db, { secret: "s".repeat(40), baseURL: "http://localhost:3001", secureCookie: false, sendSms, now: () => clock });
 const auth = createAuthService(db, ba, { now: () => clock });
 const ctx = await ba.$context;
 const acl = createAccessControlService(db);
 await q(`UPDATE organization SET enabled_modules = '{"parent_portal": true, "lecturer_portal": true}'::jsonb`);
+
+/** The code in the latest message to this number, or none. */
+const lastCode = (to: string) => sms.filter((m) => m.to === to).at(-1)?.body.match(/\d{6}/)?.[0];
+/** Both halves of a first sign-in. The send limit is cleared first, so a test can sign one number in as often as it needs. */
+async function firstIn(phone: string) {
+  await q(`DELETE FROM auth_rate_limit WHERE key LIKE 'firstcode:%'`);
+  const before = sms.length;
+  await auth.requestFirstCode({ phone });
+  const code = sms.length > before ? sms.at(-1)!.body.match(/\d{6}/)![0] : "000000";
+  return auth.firstLogin({ phone, code });
+}
 
 const GOOD = "correct horse battery";
 const goodHash = await ctx.password.hash(GOOD);
@@ -310,7 +323,7 @@ describe("parent first login", () => {
 
   test("the phone number opens a restricted session; setting a password completes it", async () => {
     const u = await newParent("94771230001");
-    const first = await auth.firstLogin({ phone: "077 123 0001" });
+    const first = await firstIn("077 123 0001");
     eq([first.principal.userId, first.principal.restriction], [u, "set_password"]);
     eq(Object.values(first.principal.portals), [false, false, false, false]);
     eq(first.expiresAt.getTime(), clock.getTime() + 30 * 24 * HOUR);
@@ -320,11 +333,11 @@ describe("parent first login", () => {
     await fails("weak_password", () => auth.setPassword({ token: first.token, newPassword: "short" }));
     await fails("weak_password", () => auth.setPassword({ token: first.token, newPassword: "aaaaaaaaaaaa" }));
 
-    const other = await auth.firstLogin({ phone: "0771230001" });
+    const other = await firstIn("0771230001");
     const done = await auth.setPassword({ token: first.token, newPassword: "my new password 1" });
     eq([done.restriction, done.portals.parent], [null, true]);
     await fails("unauthenticated", () => auth.authenticate(other.token));
-    await fails("invalid_credentials", () => auth.firstLogin({ phone: "0771230001" }));
+    await fails("invalid_code", () => firstIn("0771230001"));
     await fails("forbidden", () => auth.setPassword({ token: first.token, newPassword: "another one 12345" }));
     eq((await session("0771230001", "my new password 1")).principal.restriction, null);
     eq(await count(`SELECT count(*)::int AS c FROM audit_log WHERE action = 'user.password_set' AND entity_id = $1`, [u]), 1);
@@ -332,33 +345,168 @@ describe("parent first login", () => {
   });
 
   test("first login is refused for unknown numbers, a closed portal, the module off, and staff or lecturers", async () => {
-    await fails("invalid_credentials", () => auth.firstLogin({ phone: "0700000000" }));
-    await fails("invalid_credentials", () => auth.firstLogin({ phone: "not a number" }));
+    await fails("invalid_code", () => firstIn("0700000000"));
+    await fails("invalid_input", () => firstIn("not a number"));
     const u = await newParent("94771230002");
     await q(`UPDATE guardian SET portal_enabled = false WHERE user_id = $1`, [u]);
-    await fails("invalid_credentials", () => auth.firstLogin({ phone: "0771230002" }));
+    await fails("invalid_code", () => firstIn("0771230002"));
     await q(`UPDATE guardian SET portal_enabled = true WHERE user_id = $1`, [u]);
     await q(`UPDATE organization SET enabled_modules = '{}'::jsonb`);
-    await fails("invalid_credentials", () => auth.firstLogin({ phone: "0771230002" }));
+    await fails("invalid_code", () => firstIn("0771230002"));
     await q(`UPDATE organization SET enabled_modules = '{"parent_portal": true, "lecturer_portal": true}'::jsonb`);
-    await auth.firstLogin({ phone: "0771230002" });
+    await firstIn("0771230002");
     await acl.assignRole({ userId: u, roleName: "payment_handler", actor: root });
-    await fails("invalid_credentials", () => auth.firstLogin({ phone: "0771230002" }));
+    await fails("invalid_code", () => firstIn("0771230002"));
   });
 
-  test("five tries per number in a window", async () => {
-    await newParent("94771230003");
-    for (let i = 0; i < 5; i++) await auth.firstLogin({ phone: "0771230003" });
-    await fails("rate_limited", () => auth.firstLogin({ phone: "0771230003" }));
+  const wrong = (code: string) => (code === "111111" ? "222222" : "111111");
+  const codeRows = (userId: string) => count(`SELECT count(*)::int AS c FROM verification WHERE identifier = $1`, [`first-code:${userId}`]);
+  const unlimit = () => q(`DELETE FROM auth_rate_limit`);
+  /** Asks for a code for a number with no send limit in the way, and reads it from the message. */
+  async function askCode(phone: string) {
+    await unlimit();
+    const before = sms.length;
+    await auth.requestFirstCode({ phone });
+    eq(sms.length, before + 1, "one message");
+    return sms.at(-1)!.body.match(/\d{6}/)![0];
+  }
+
+  test("the code goes to the parent's number, is not stored readably, and works once", async () => {
+    const u = await newParent("94771230003");
+    const code = await askCode("077 123 0003");
+    eq(sms.at(-1)!.to, "94771230003");
+    const [row] = await q(`SELECT value, expires_at FROM verification WHERE identifier = $1`, [`first-code:${u}`]);
+    eq(String(row!.value).includes(code), false);
+    eq(new Date(row!.expires_at as string).getTime(), clock.getTime() + 10 * MIN);
+    await fails("invalid_code", () => auth.firstLogin({ phone: "0771230003", code: wrong(code) }));
+    eq((await auth.firstLogin({ phone: "0771230003", code: ` ${code.slice(0, 3)} ${code.slice(3)}` })).principal.restriction, "set_password");
+    await fails("invalid_code", () => auth.firstLogin({ phone: "0771230003", code }));
+    eq(await codeRows(u), 0);
+  });
+
+  test("two sign-ins racing on one code: only one gets a session", async () => {
+    const u = await newParent("94771230005");
+    const code = await askCode("0771230005");
+    const results = await Promise.allSettled([auth.firstLogin({ phone: "0771230005", code }), auth.firstLogin({ phone: "0771230005", code })]);
+    eq(results.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+    eq(await count(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [u]), 1);
+  });
+
+  test("a code ends after ten minutes, when a newer one is sent, and when the number changes", async () => {
+    const u = await newParent("94771230006");
+    const old = await askCode("0771230006");
+    advance(10 * MIN);
+    await fails("invalid_code", () => auth.firstLogin({ phone: "0771230006", code: old }));
+    const first = await askCode("0771230006");
+    let second = await askCode("0771230006");
+    while (second === first) second = await askCode("0771230006");
+    eq(await codeRows(u), 1);
+    await fails("invalid_code", () => auth.firstLogin({ phone: "0771230006", code: first }));
+    await q(`UPDATE "user" SET phone = '94771230007' WHERE id = $1`, [u]);
+    await unlimit();
+    await fails("invalid_code", () => auth.firstLogin({ phone: "0771230007", code: second }));
+    await fails("invalid_code", () => auth.firstLogin({ phone: "0771230006", code: second }));
+  });
+
+  test("a code allows five tries, and the fifth may still be right", async () => {
+    const u = await newParent("94771230008");
+    let code = await askCode("0771230008");
+    for (let i = 0; i < 4; i++) await fails("invalid_code", () => auth.firstLogin({ phone: "0771230008", code: wrong(code) }));
+    await auth.firstLogin({ phone: "0771230008", code });
+    code = await askCode("0771230008");
+    for (let i = 0; i < 5; i++) await fails("invalid_code", () => auth.firstLogin({ phone: "0771230008", code: wrong(code) }));
+    // The answer stays the same as for any wrong code, and the code is gone.
+    await fails("invalid_code", () => auth.firstLogin({ phone: "0771230008", code }));
+    eq(await codeRows(u), 0);
+  });
+
+  test("sign-in attempts are also limited per number, registered or not", async () => {
+    await unlimit();
+    for (let i = 0; i < 10; i++) await fails("invalid_code", () => auth.firstLogin({ phone: "0700000001", code: "123456" }));
+    await fails("rate_limited", () => auth.firstLogin({ phone: "070 000 0001", code: "123456" }));
     advance(16 * MIN);
-    await auth.firstLogin({ phone: "0771230003" });
+    await fails("invalid_code", () => auth.firstLogin({ phone: "0700000001", code: "123456" }));
+  });
+
+  test("three codes an hour and five a day for a number, registered or not, and the same answer for both", async () => {
+    await newParent("94771230009");
+    // The days skipped here would end other tests' sessions, so the clock goes back after.
+    const start = clock;
+    for (const phone of ["0771230009", "0700000002"]) {
+      await unlimit();
+      for (let i = 0; i < 3; i++) eq(await auth.requestFirstCode({ phone }), undefined);
+      await fails("rate_limited", () => auth.requestFirstCode({ phone }));
+      advance(61 * MIN);
+      for (let i = 0; i < 2; i++) await auth.requestFirstCode({ phone });
+      await fails("rate_limited", () => auth.requestFirstCode({ phone }));
+      advance(24 * HOUR);
+      await auth.requestFirstCode({ phone });
+    }
+    await unlimit();
+    clock = start;
+  });
+
+  test("one address can ask for twenty codes an hour", async () => {
+    await unlimit();
+    for (let i = 0; i < 20; i++) await auth.requestFirstCode({ phone: `07000001${String(i).padStart(2, "0")}`, ip: "203.0.113.7" });
+    await fails("rate_limited", () => auth.requestFirstCode({ phone: "0700000199", ip: "203.0.113.7" }));
+    await auth.requestFirstCode({ phone: "0700000199", ip: "203.0.113.8" });
+  });
+
+  test("nothing is sent to a number that may not sign in this way, and a bad number is refused", async () => {
+    await unlimit();
+    const before = sms.length;
+    const closed = await newParent("94771230011");
+    await q(`UPDATE guardian SET portal_enabled = false WHERE user_id = $1`, [closed]);
+    const set = await newUser({ username: "parent-94771230012", phone: "94771230012" });
+    await id(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('Parent', '94771230012', $1, true)`, [set]);
+    for (const phone of ["0771230011", "0771230012", "0700000003"]) await auth.requestFirstCode({ phone });
+    eq(sms.length, before);
+    await fails("invalid_input", () => auth.requestFirstCode({ phone: "not a number" }));
+  });
+
+  test("without an SMS sender first sign-in is off for every number", async () => {
+    await newParent("94771230013");
+    const off = createAuthService(db, createBetterAuth(db, { secret: "s".repeat(40), baseURL: "http://localhost:3001", secureCookie: false }));
+    await fails("module_disabled", () => off.requestFirstCode({ phone: "0771230013" }));
+    await fails("module_disabled", () => off.requestFirstCode({ phone: "0700000004" }));
+    await fails("invalid_code", () => off.firstLogin({ phone: "0771230013", code: "000000" }));
+  });
+
+  test("a failed send looks like any other answer, and no number or code is logged", async () => {
+    await unlimit();
+    await newParent("94771230014");
+    const broken = createAuthService(db, createBetterAuth(db, { secret: "s".repeat(40), baseURL: "http://localhost:3001", secureCookie: false, sendSms: async (m) => { throw new Error(`text.lk refused ${m.to}`); } }));
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      eq(await broken.requestFirstCode({ phone: "0771230014" }), undefined);
+      const line = log.mock.calls.flat().join(" ");
+      eq([line.includes("first sign-in code was not sent"), /\d{6}/.test(line)], [true, false]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("with `defer` the answer does not wait for the send", async () => {
+    await unlimit();
+    await newParent("94771230015");
+    const later: (() => Promise<void>)[] = [];
+    const sent: string[] = [];
+    const d = createAuthService(db, createBetterAuth(db, { secret: "s".repeat(40), baseURL: "http://localhost:3001", secureCookie: false, sendSms: async (m) => void sent.push(m.to), defer: (w) => void later.push(w) }));
+    await d.requestFirstCode({ phone: "0771230015" });
+    eq([sent.length, later.length], [0, 1]);
+    await later[0]!();
+    eq(sent, ["94771230015"]);
   });
 
   test("a first login that loses to setPassword issues no session", async () => {
     await newParent("94771230004");
-    const first = await auth.firstLogin({ phone: "0771230004" });
+    const first = await firstIn("0771230004");
+    await q(`DELETE FROM auth_rate_limit`);
+    await auth.requestFirstCode({ phone: "0771230004" });
+    const code = lastCode("94771230004")!;
     // Both arrive together: the first-login lookup ran before the password existed, the lock decides.
-    const [a, b] = await Promise.allSettled([auth.setPassword({ token: first.token, newPassword: "winner password 1" }), auth.firstLogin({ phone: "0771230004" })]);
+    const [a, b] = await Promise.allSettled([auth.setPassword({ token: first.token, newPassword: "winner password 1" }), auth.firstLogin({ phone: "0771230004", code })]);
     eq(a.status, "fulfilled");
     if (b.status === "fulfilled") {
       // It won the lock before setPassword: its session must have been ended by setPassword (every other session of the account).
@@ -429,7 +577,7 @@ describe("changing and resetting passwords", () => {
     await auth.resetParentPassword({ guardianId: g, actor: counselor });
     await fails("unauthenticated", () => auth.authenticate(s.token));
     await fails("invalid_credentials", () => auth.signIn({ identifier: "0771230010", password: GOOD }));
-    eq((await auth.firstLogin({ phone: "0771230010" })).principal.restriction, "set_password");
+    eq((await firstIn("0771230010")).principal.restriction, "set_password");
     eq(await count(`SELECT count(*)::int AS c FROM audit_log WHERE action = 'user.password_reset' AND entity_id = $1`, [pu]), 1);
     const noLogin = await id(`INSERT INTO guardian (full_name, phone) VALUES ('No login','0770000000')`);
     await fails("not_found", () => auth.resetParentPassword({ guardianId: noLogin, actor: counselor }));
@@ -562,8 +710,8 @@ describe("credential changes commit with their side effects", () => {
   test("setPassword: a failed session cleanup leaves the account without a password and the other session intact", async () => {
     const u = await newUser({ username: "parent-94771230102", phone: "94771230102", password: null });
     await id(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('P', '94771230102', $1, true)`, [u]);
-    const one = await auth.firstLogin({ phone: "0771230102" });
-    const two = await auth.firstLogin({ phone: "0771230102" });
+    const one = await firstIn("0771230102");
+    const two = await firstIn("0771230102");
     await breakDeletes();
     try {
       await refusedBy("session delete refused", auth.setPassword({ token: one.token, newPassword: "my new password 1" }));
@@ -824,7 +972,7 @@ describe("a password sign-in older than a credential change", () => {
       () => fails("invalid_credentials", () => auth.signIn({ identifier: "0771230077", password: GOOD })),
     );
     eq(await count(`SELECT count(*)::int AS c FROM session WHERE user_id = $1`, [pu]), 0, "no session");
-    eq((await auth.firstLogin({ phone: "0771230077" })).principal.restriction, "set_password");
+    eq((await firstIn("0771230077")).principal.restriction, "set_password");
   });
 
   test("a change that finished before the sign-in began does not get in its way", async () => {
@@ -846,7 +994,7 @@ describe("a parent with an authenticator", () => {
     const u = await mk("94771230301");
     await q(`DELETE FROM account WHERE user_id = $1`, [u]);
     await q(`UPDATE "user" SET two_factor_enabled = true WHERE id = $1`, [u]);
-    await fails("invalid_credentials", () => auth.firstLogin({ phone: "0771230301" }));
+    await fails("invalid_code", () => firstIn("0771230301"));
   });
 
   test("a reset returns the account to the first-login state: password and authenticator both go, nothing stays signed in", async () => {
@@ -860,7 +1008,7 @@ describe("a parent with an authenticator", () => {
     await fails("unauthenticated", () => auth.verifyMfa({ challenge: stale, code: code(e.secret) }));
     eq(await count(`SELECT count(*)::int AS c FROM two_factor WHERE user_id = $1`, [u]), 0, "authenticator gone");
     eq((await q(`SELECT two_factor_enabled FROM "user" WHERE id = $1`, [u]))[0]!.two_factor_enabled, false);
-    const again = await auth.firstLogin({ phone: "0771230302" });
+    const again = await firstIn("0771230302");
     eq(again.principal.restriction, "set_password");
     const done = await auth.setPassword({ token: again.token, newPassword: "a brand new password" });
     eq(done.restriction, null, "ordinary parent again");

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 
 import { PURPOSES } from "../../../../packages/api/src/files"
-import { balanceOf, blockedReason, SLIP_MAX, SLIP_TYPES, slipProblem, slipType, todayIn, uploadSlip, validatePayment, type Billing, type Invoice, type PaymentForm } from "./billing"
+import { balanceOf, blockedReason, SLIP_MAX, SLIP_TYPES, staleDraft, slipProblem, slipType, todayIn, uploadSlip, validatePayment, type Billing, type Invoice, type PaymentForm } from "./billing"
 
 const billing: Billing = {
   student: { id: "s1", fullName: "A", studentNo: "1" },
@@ -95,5 +95,23 @@ describe("sending a slip", () => {
     const seen = answer(403)
     await expect(uploadSlip("/parent", slip)).rejects.toThrow("refused")
     expect(seen).toHaveLength(2)
+  })
+})
+
+describe("a form left open", () => {
+  const account = { id: "a", branchId: "b", branchName: "Colombo", bankName: "Bank", bankBranch: null, accountName: "Institute", accountNumber: "123" }
+  const b = (over: object = {}) => ({ student: { id: "s1", fullName: "A", studentNo: "1" }, accounts: [account], ...over }) as unknown as Parameters<typeof staleDraft>[0]
+
+  test("can be sent while the student and the chosen account are as shown", () => {
+    expect(staleDraft(b(), "s1", account)).toBeNull()
+    expect(staleDraft(b(), "s1", undefined)).toBeNull()
+    expect(staleDraft(b({ accounts: [{ ...account, accountName: "Renamed" }] }), "s1", account)).toBeNull()
+  })
+
+  test("stops when the student, the bank, the number or the account itself changed", () => {
+    expect(staleDraft(b(), "s2", account)).toContain("different student")
+    for (const accounts of [[{ ...account, accountNumber: "124" }], [{ ...account, bankName: "Other" }], []]) {
+      expect(staleDraft(b({ accounts }), "s1", account)).toContain("has changed")
+    }
   })
 })

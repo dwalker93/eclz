@@ -14,6 +14,7 @@ export * from "./dashboard";
 export * from "./receipts-admin";
 export * from "./payment-settings";
 export * from "./portal-billing";
+export * from "./portal-school";
 export * from "./dates";
 export * from "./enrollment";
 export * from "./exams";

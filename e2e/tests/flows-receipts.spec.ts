@@ -54,12 +54,20 @@ test.describe.serial("receipts", () => {
       window.print = () => void w.prints.push(document.body.innerText.includes("VOID"));
     });
     const prints = () => printed.evaluate(() => (window as unknown as { prints: boolean[] }).prints);
+    // Before the button is used, the browser's own print leaves the receipt off.
+    await printed.emulateMedia({ media: "print" });
+    await expect(printed.locator("article")).toBeHidden();
+    await expect(printed.getByText("To print this receipt, use the")).toBeVisible();
+    await printed.emulateMedia({ media: "screen" });
     const again = printed.waitForResponse((r) => r.url().includes("/api/v1/admin/receipts/"));
     await printed.getByRole("button", { name: "Print or save as PDF" }).click();
     await again;
     await expect.poll(prints).toEqual([false]);
     await printed.emulateMedia({ media: "print" });
     await expect(printed.getByRole("button", { name: "Print or save as PDF" })).toBeHidden();
+    await expect(printed.locator("article")).toBeVisible();
+    await printed.evaluate(() => window.dispatchEvent(new Event("afterprint")));
+    await expect(printed.locator("article")).toBeHidden();
     await printed.close();
 
     await page.goto("/receipts");

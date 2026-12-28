@@ -38,6 +38,14 @@ describe.skipIf(!url)("user-row locks and login races (real PostgreSQL)", () => 
   let root = "";
   let n = 0;
 
+  const sms: string[] = [];
+  /** Asks for a code (outside any lock a test holds) and reads it from the message. */
+  async function codeFor(phone: string) {
+    await sql`DELETE FROM auth_rate_limit`;
+    await auth.requestFirstCode({ phone });
+    return sms.at(-1)!.match(/\d{6}/)![0];
+  }
+
   beforeAll(async () => {
     admin = createDb(url!).client;
     await admin.unsafe(`CREATE DATABASE ${dbName}`);
@@ -49,7 +57,7 @@ describe.skipIf(!url)("user-row locks and login races (real PostgreSQL)", () => 
     for (const t of tags) await sql.unsafe(readFileSync(join(dir, `${t}.sql`), "utf8"));
     await seedDefaults(db, { organizationName: "Test Institute", type: "institution" });
     await sql`UPDATE organization SET enabled_modules = '{"parent_portal": true}'::jsonb`;
-    ba = createBetterAuth(db, { secret: "s".repeat(40), baseURL: "http://localhost:3001", secureCookie: false });
+    ba = createBetterAuth(db, { secret: "s".repeat(40), baseURL: "http://localhost:3001", secureCookie: false, sendSms: async (m) => void sms.push(m.body) });
     auth = createAuthService(db, ba);
     students = createStudentService(db);
     ctx = await ba.$context;
@@ -250,21 +258,35 @@ describe.skipIf(!url)("user-row locks and login races (real PostgreSQL)", () => 
 
   test("first login re-checks under the lock: a password set while it waited refuses it, and no session is left", async () => {
     const a = await newParent("94770000001");
-    const refused = await lockedUser(a.userId, () => auth.firstLogin({ phone: "0770000001" }), {
+    const code = await codeFor("0770000001");
+    const refused = await lockedUser(a.userId, () => auth.firstLogin({ phone: "0770000001", code }), {
       change: `INSERT INTO account (account_id, provider_id, user_id, password) VALUES ('${a.userId}', 'credential', '${a.userId}', 'a-hash')`,
     });
-    failedWith(refused, "invalid_credentials");
+    failedWith(refused, "invalid_code");
     expect(await sessionsOf(a.userId)).toBe(0);
     // without a change it waits and then gives the restricted session
     await sql`DELETE FROM account WHERE user_id = ${a.userId}`;
-    const ok = await lockedUser(a.userId, () => auth.firstLogin({ phone: "0770000001" }));
+    const again = await codeFor("0770000001");
+    const ok = await lockedUser(a.userId, () => auth.firstLogin({ phone: "0770000001", code: again }));
     expect(ok.error).toBeUndefined();
     expect(await sessionsOf(a.userId)).toBe(1);
   });
 
+  test("a code asked for while a password is being set is neither stored nor sent", async () => {
+    const a = await newParent("94770000003");
+    const before = sms.length;
+    await sql`DELETE FROM auth_rate_limit`;
+    const asked = await lockedUser(a.userId, () => auth.requestFirstCode({ phone: "0770000003" }), {
+      change: `INSERT INTO account (account_id, provider_id, user_id, password) VALUES ('${a.userId}', 'credential', '${a.userId}', 'a-hash')`,
+    });
+    expect(asked.error).toBeUndefined();
+    expect(sms.length).toBe(before);
+    expect(await count(`SELECT count(*)::int AS c FROM verification WHERE identifier = $1`, `first-code:${a.userId}`)).toBe(0);
+  });
+
   test("a first password and a temporary password each take the user-row lock", async () => {
     const b = await newParent("94770000002");
-    const sess = (await auth.firstLogin({ phone: "0770000002" })).token;
+    const sess = (await auth.firstLogin({ phone: "0770000002", code: await codeFor("0770000002") })).token;
     const set = await lockedUser(b.userId, () => auth.setPassword({ token: sess, newPassword: "a brand new password" }));
     expect(set.error).toBeUndefined();
     expect(await hasCredential(b.userId)).toBe(1);
@@ -293,7 +315,7 @@ describe.skipIf(!url)("user-row locks and login races (real PostgreSQL)", () => 
     for (let round = 0; round < 6; round++) {
       const intl = `9477000${1000 + round}`;
       const p = await newParent(intl);
-      const token = (await auth.firstLogin({ phone: `0${intl.slice(2)}` })).token;
+      const token = (await auth.firstLogin({ phone: `0${intl.slice(2)}`, code: await codeFor(`0${intl.slice(2)}`) })).token;
       const results = await Promise.allSettled([
         auth.setPassword({ token, newPassword: `a long new password ${round}` }),
         auth.resetParentPassword({ guardianId: p.guardianId, actor: root }),

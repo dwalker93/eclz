@@ -46,13 +46,15 @@ export function addBillingRoutes(
     const studentId = await studentOf(c);
     const b = await jsonBody(
       c,
-      z.object({ bankAccountId: uuid, bankName: z.string().max(200), accountNumber: z.string().max(100), amount: z.string().max(20), paidOn: day, referenceNo: z.string().trim().min(1).max(100), slipFileId: uuid }).strict(),
+      z.object({ studentId: uuid, bankAccountId: uuid, bankName: z.string().max(200), accountNumber: z.string().max(100), amount: z.string().max(20), paidOn: day, referenceNo: z.string().trim().min(1).max(100), slipFileId: uuid }).strict(),
     );
+    // The session may have changed since the page was read (another tab): never pay for a student the payer was not shown.
+    if (b.studentId.toLowerCase() !== studentId.toLowerCase()) throw new ServiceError("invalid_input", "This page was showing a different student. Reload the page before sending.");
     await requireOwnUpload(db, user(c), b.slipFileId, "payment_slip");
     await billing.requireNotFuture(b.paidOn);
-    const { bankName, accountNumber, ...payment } = b;
-    const to = await billing.destination(b.bankAccountId, { bankName, accountNumber });
-    const sent = await payments.submitPayment({ ...payment, ...to, studentId, submittedBy: user(c), limits: { maxPending: MAX_PENDING_PORTAL_PAYMENTS } });
+    const { studentId: _shown, bankName, accountNumber, ...payment } = b;
+    const to = await billing.destination(b.bankAccountId);
+    const sent = await payments.submitPayment({ ...payment, ...to, shownAccount: { bankName, accountNumber }, studentId, submittedBy: user(c), limits: { maxPending: MAX_PENDING_PORTAL_PAYMENTS } });
     return c.json({ paymentId: sent.id }, 201);
   });
 

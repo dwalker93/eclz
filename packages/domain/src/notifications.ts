@@ -231,10 +231,10 @@ export function normalizeSriLankaPhone(raw: string): string | null {
 export const PROVIDER_TIMEOUT_MS = 15_000;
 
 /** text.lk v3 plain SMS (POST app.text.lk/api/v3/sms/send, bearer token). `fetch` is injectable for tests. */
-export function createTextLkSms(opts: { apiToken: string; senderId: string; fetch?: typeof fetch; timeoutMs?: number }): (m: SmsMessage, ctx?: SendContext) => Promise<void> {
+export function createTextLkSms(opts: { apiToken: string; senderId: string; url?: string; fetch?: typeof fetch; timeoutMs?: number }): (m: SmsMessage, ctx?: SendContext) => Promise<void> {
   const doFetch = opts.fetch ?? fetch;
   return async ({ to, body }) => {
-    const res = await doFetch("https://app.text.lk/api/v3/sms/send", {
+    const res = await doFetch(opts.url ?? "https://app.text.lk/api/v3/sms/send", {
       method: "POST",
       headers: { Authorization: `Bearer ${opts.apiToken}`, "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ recipient: to, sender_id: opts.senderId, type: "plain", message: body }),
@@ -527,6 +527,50 @@ export function createNotificationService(db: Db, opts: { now?: () => Date; prov
       return rows.map((r) => ({ ...r, message: composeMessage(r.event, r.payload as Record<string, unknown> | null, null, timezone) }));
     },
 
+    /** A person's own in-app alerts as the portal shows them, newest first, and how many are unread in all. Nothing about delivery. */
+    async inbox(input: { userId: string; limit?: number }) {
+      const mine = and(eq(notification.userId, input.userId), eq(notification.channel, "in_app"));
+      const [rows, [unread], { timezone }] = await Promise.all([
+        db.select().from(notification).where(mine).orderBy(desc(notification.createdAt), desc(notification.id)).limit(input.limit ?? 50),
+        db.select({ n: sql<number>`count(*)::int` }).from(notification).where(and(mine, isNull(notification.readAt))),
+        loadOrganization(db),
+      ]);
+      return {
+        timeZone: timezone,
+        unread: unread!.n,
+        notifications: rows.map((r) => {
+          const m = composeMessage(r.event, r.payload as Record<string, unknown> | null, null, timezone);
+          return { id: r.id, event: r.event, subject: m.subject, body: m.body, createdAt: r.createdAt, readAt: r.readAt };
+        }),
+      };
+    },
+
+    async unreadCount(userId: string): Promise<number> {
+      const [r] = await db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(notification)
+        .where(and(eq(notification.userId, userId), eq(notification.channel, "in_app"), isNull(notification.readAt)));
+      return r!.n;
+    },
+
+    /** Marks read everything the owner has up to the one named, so an alert that arrives unseen stays unread. Another person's id marks nothing. */
+    async markReadUpTo(input: { userId: string; upTo: string }): Promise<number> {
+      const rows = await db
+        .update(notification)
+        .set({ readAt: now() })
+        .where(
+          and(
+            eq(notification.userId, input.userId),
+            eq(notification.channel, "in_app"),
+            isNull(notification.readAt),
+            // compared inside the database, which keeps finer times than a JavaScript date
+            sql`${notification.createdAt} <= (select n.created_at from notification n where n.id = ${input.upTo} and n.user_id = ${input.userId} and n.channel = 'in_app')`,
+          ),
+        )
+        .returning({ id: notification.id });
+      return rows.length;
+    },
+
     /** Marks in-app notifications read for their owner only. Already read ones keep their first read time. */
     async markRead(input: { userId: string; ids: string[] }): Promise<number> {
       if (input.ids.length === 0) return 0;
@@ -601,3 +645,4 @@ export function createNotificationService(db: Db, opts: { now?: () => Date; prov
     },
   };
 }
+export type NotificationService = ReturnType<typeof createNotificationService>;

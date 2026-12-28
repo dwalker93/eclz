@@ -76,7 +76,7 @@ export function ResetGuardianPasswordDialog({ guardian, ...shared }: Shared & { 
       icon={<KeyRoundIcon className="size-4" aria-hidden="true" />}
       title="Reset password"
       subject={guardian?.fullName}
-      what="The parent's password and authenticator are cleared and every session ends. They sign in again with their phone number and set a new password. Refused when the login is also staff or a lecturer."
+      what="The parent's password and authenticator are cleared and every session ends. They sign in again with their phone number and a code sent to it, and set a new password. Refused when the login is also staff or a lecturer."
       confirmLabel="Reset password"
       pendingLabel="Resetting…"
       pending={reset.isPending}

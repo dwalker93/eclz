@@ -3,7 +3,7 @@ import { branch, course, enrollment, gradeLevel, notice, noticeTarget, role, sta
 import { writeAudit } from "./audit";
 import { branchScope, canonicalUuid, requirePermission } from "./authorization";
 import { ServiceError } from "./errors";
-import { todayFor } from "./lookups";
+import { loadOrganization, todayFor } from "./lookups";
 import { type Db, type Tx } from "./types";
 
 export type NoticeTargetInput =
@@ -82,8 +82,8 @@ export function createNoticeService(db: Db, opts: { now?: () => Date } = {}) {
     }));
   }
 
-  /** Notices a set of students may see right now (union), newest first. */
-  async function visibleTo(studentIds: string[]): Promise<NoticeView[]> {
+  /** The live notices a set of students may see right now, newest first, each with the ones among them it is meant for. */
+  async function seenBy(studentIds: string[]): Promise<{ view: NoticeView; studentIds: string[] }[]> {
     if (studentIds.length === 0) return [];
     const at = now();
     // The organization's local day, from the same clock as `at`, decides which grade and which course access are in effect (as access.ts does).
@@ -113,8 +113,8 @@ export function createNoticeService(db: Db, opts: { now?: () => Date } = {}) {
       .where(and(lte(notice.publishedAt, at), or(isNull(notice.expiresAt), gt(notice.expiresAt, at))))
       .orderBy(desc(notice.publishedAt), desc(notice.id));
     const views = await withTargets(live);
-    return views.filter((n) =>
-      studentIds.some((sid) => {
+    const meantFor = (n: NoticeView) =>
+      studentIds.filter((sid) => {
         if (n.branchId && !branches.some((x) => x.s === sid && x.b === n.branchId)) return false;
         return n.targets.some((t) => {
           if (t.type === "all") return true;
@@ -123,9 +123,11 @@ export function createNoticeService(db: Db, opts: { now?: () => Date } = {}) {
           if (t.type === "grade") return levels.some((x) => x.s === sid && x.g === t.id);
           return false; // role targets are for staff only
         });
-      }),
-    );
+      });
+    return views.map((view) => ({ view, studentIds: meantFor(view) })).filter((n) => n.studentIds.length > 0);
   }
+
+  const visibleTo = async (studentIds: string[]): Promise<NoticeView[]> => (await seenBy(studentIds)).map((n) => n.view);
 
   return {
     async create(input: { actor: string; branchId: string | null; title: string; body: string; expiresAt?: Date | null; publishAt?: Date; targets?: NoticeTargetInput[] }): Promise<NoticeView> {
@@ -211,6 +213,18 @@ export function createNoticeService(db: Db, opts: { now?: () => Date } = {}) {
     },
 
     listForStudent: (studentId: string) => visibleTo([studentId]),
+
+    /**
+     * What the portals show: the wording and dates of each notice and which of these students it is meant for. The author, branch and
+     * audience stay behind, since an audience can name other people's children.
+     */
+    async portalFeed(studentIds: string[]) {
+      const [rows, org] = await Promise.all([seenBy(studentIds), loadOrganization(db)]);
+      return {
+        timeZone: org.timezone,
+        notices: rows.map(({ view: v, studentIds: ids }) => ({ id: v.id, title: v.title, body: v.body, publishedAt: v.publishedAt, expiresAt: v.expiresAt, studentIds: ids })),
+      };
+    },
 
     /** A parent sees what any of their children sees, once each. */
     async listForGuardian(guardianId: string): Promise<NoticeView[]> {
