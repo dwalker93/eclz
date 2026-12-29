@@ -51,6 +51,8 @@ export function SignIn() {
   const [notice, setNotice] = useState<string | null>(null)
   // Counts sign-ins started on this page, so a session check that began earlier cannot send the visitor away after a newer sign-in has begun.
   const attempts = useRef(0)
+  // Moves on when the visitor changes the number or starts again, so an answer to an earlier request changes nothing on the screen.
+  const flow = useRef(0)
 
   // Someone who is already signed in has no use for this page (Back from the portal, or a bookmark): send them to their portal. Also when the browser shows
   // the page from its back/forward cache, where nothing else would run. A restricted session, or one with no portal here, stays on this page.
@@ -98,24 +100,30 @@ export function SignIn() {
 
   /** Asks for a code. The server answers the same for any number, so this says no more than that. */
   async function sendCode() {
+    const asked = flow.current
     await api("/auth/first-login/code", { method: "POST", body: { phone } })
+    if (asked !== flow.current) return
     setCode("")
     setNotice("If this number is registered, we've sent a code by SMS. It works for 10 minutes.")
     setStep("first_code")
   }
 
   function sendAgain() {
+    const asked = flow.current
     setBusy(true)
     setError(null)
     setNotice(null)
     void sendCode()
-      .catch((e) => setError(e instanceof ApiError ? e.message : "Something went wrong. Try again."))
+      .catch((e) => {
+        if (asked === flow.current) setError(e instanceof ApiError ? e.message : "Something went wrong. Try again.")
+      })
       .finally(() => setBusy(false))
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     attempts.current++
+    const asked = flow.current
     setBusy(true)
     setError(null)
     void (async () => {
@@ -140,6 +148,7 @@ export function SignIn() {
           await proceed(await api<Summary>("/auth/mfa/verify", { method: "POST", body: { code: code.trim() } }))
         }
       } catch (e) {
+        if (asked !== flow.current) return
         // The code step has no session behind it, only a challenge that lasts ten minutes: when it is gone, start again.
         if (e instanceof ApiError && e.status === 401 && step === "mfa") {
           setStep("credentials")
@@ -197,7 +206,7 @@ export function SignIn() {
                 {step === "credentials" && firstTime ? (
                   <div className="flex flex-col gap-2">
                     <Label htmlFor="sign-in-phone">Phone number</Label>
-                    <Input id="sign-in-phone" name="phone" type="tel" autoComplete="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="077 123 4567" required />
+                    <Input id="sign-in-phone" name="phone" type="tel" autoComplete="tel" inputMode="tel" value={phone} onChange={(e) => { flow.current++; setPhone(e.target.value) }} placeholder="077 123 4567" required />
                     <p className="text-xs text-muted-foreground">Use the phone number your institute has for you. We send a code to it, then you choose a password.</p>
                   </div>
                 ) : null}
@@ -263,11 +272,11 @@ export function SignIn() {
 
             <CardFooter className="flex flex-wrap items-center justify-between gap-2 border-t px-5 py-4 text-xs text-muted-foreground">
               {step === "credentials" ? (
-                <Button type="button" variant="link" size="xs" onClick={() => { setFirstTime((v) => !v); setError(null) }}>
+                <Button type="button" variant="link" size="xs" onClick={() => { flow.current++; setFirstTime((v) => !v); setError(null) }}>
                   {firstTime ? "I already have a password" : "First time here? Parents sign in with a phone number"}
                 </Button>
               ) : (
-                <Button type="button" variant="link" size="xs" onClick={() => { setStep("credentials"); setError(null); setNotice(null); setCode("") }}>
+                <Button type="button" variant="link" size="xs" onClick={() => { flow.current++; setStep("credentials"); setError(null); setNotice(null); setCode("") }}>
                   Start again
                 </Button>
               )}

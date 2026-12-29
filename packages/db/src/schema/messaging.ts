@@ -14,7 +14,8 @@ import { integer,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { course } from "./academics";
-import { organization, user } from "./core";
+import { branch, organization, user } from "./core";
+import { lecturer, student } from "./people";
 import { createdAt, oneOf, pk, tstz } from "./helpers";
 
 export const NOTIFICATION_CHANNELS = ["email", "sms", "push", "in_app"] as const;
@@ -156,12 +157,33 @@ export const messageThread = pgTable(
     subject: text("subject").notNull(),
     /** Optional context. */
     courseId: uuid("course_id").references((): AnyPgColumn => course.id),
+    /**
+     * Set on a family's conversation with a branch office. Staff who may answer family messages in that branch read it, whether or not
+     * they are participants. Null for conversations only the participants see.
+     */
+    officeBranchId: uuid("office_branch_id").references((): AnyPgColumn => branch.id),
+    /**
+     * Set on a family's conversation with a teacher (with `course_id`, the course it began in). Only that teacher, the family member who
+     * started it and, for a student's, their parents to read, ever see it.
+     */
+    lecturerId: uuid("lecturer_id").references((): AnyPgColumn => lecturer.id),
+    /** The child a family conversation (with an office or a teacher) is about. */
+    studentId: uuid("student_id").references((): AnyPgColumn => student.id),
     createdBy: uuid("created_by")
       .notNull()
       .references((): AnyPgColumn => user.id),
     createdAt: createdAt(),
   },
-  (t) => [check("message_thread_subject_check", sql`length(btrim(${t.subject})) > 0`)],
+  (t) => [
+    check("message_thread_subject_check", sql`length(btrim(${t.subject})) > 0`),
+    check("message_thread_one_family_side_check", sql`${t.officeBranchId} IS NULL OR ${t.lecturerId} IS NULL`),
+    check("message_thread_family_student_check", sql`(${t.studentId} IS NULL) = (${t.officeBranchId} IS NULL AND ${t.lecturerId} IS NULL)`),
+    check("message_thread_teacher_course_check", sql`${t.lecturerId} IS NULL OR ${t.courseId} IS NOT NULL`),
+    index("message_thread_lecturer_idx").on(t.lecturerId).where(sql`${t.lecturerId} IS NOT NULL`),
+    index("message_thread_student_idx").on(t.studentId).where(sql`${t.studentId} IS NOT NULL`),
+    index("message_thread_office_idx").on(t.officeBranchId).where(sql`${t.officeBranchId} IS NOT NULL`),
+    index("message_thread_creator_idx").on(t.createdBy),
+  ],
 );
 
 export const threadParticipant = pgTable(

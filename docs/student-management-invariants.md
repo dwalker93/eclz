@@ -1745,3 +1745,77 @@ Notices and each person's own alerts in the student and parent portals. No migra
 - "Mark all as read" marks everything up to the newest alert shown, so one that arrives unseen stays unread.
 - The dashboard shows the 3 newest notices. The header bell shows the unread count on the student and parent portals, read again on each page change and after marking.
 - Out of scope: lecturer pages, attachments, notice read receipts, push, and messages between families and staff.
+
+## 2026-12-28: family messages to the branch office
+
+A parent or student can write to their branch office from the portal, and staff answer in the admin Messages screen. **Migration 0009** adds `message_thread.office_branch_id` and `student_id`, and the permission `messages.family` (given to `root_admin` and `student_counselor`).
+
+- A thread with `office_branch_id` is a family's. Whoever holds `messages.family` in that branch can read and answer it, whether or not they took part; losing the permission closes it. A thread without it is a staff conversation and stays visible to its participants only, root admin included.
+- Only families start these. Each family member sees only the ones they started, about a child (or themselves) they can still reach, so a parent and their child never see each other's. A parent's portal must be on and they must still be linked to the child.
+- The family sees replies as from "<branch> office": no staff name or id is sent. Staff see who replied, and the family member by the name on their guardian or student record.
+- Each staff member has their own unread count. Someone who has never opened a thread has no participant row; everything in it is new to them.
+- Portal routes, under `/student` and `/parent`: `GET /messages`, `/messages/options`, `/messages/unread`, `/messages/:id`; `POST /messages`, `/messages/:id`, `/messages/:id/read`.
+- Text only, 4,000 characters, 20 messages an hour for each family member. No SMS or email; the Messages menu shows how many conversations have something new.
+- Portal screens do not refresh by themselves: "Check for replies" reads again. The portal shows the newest 50 conversations and 200 messages of one.
+- Not built yet: messages between families and teachers, and staff starting a conversation with a family.
+
+## 2026-12-28: family messages to teachers
+
+A student, or a parent for a chosen child, can write to a teacher of a current course; the teacher answers on the lecturer portal's Messages page. **Migration 0010** adds `message_thread.lecturer_id` and replaces the 0009 check with three: a thread is an office's or a teacher's and never both, it has a student exactly when it is one of those, and a teacher thread has a course.
+
+- **Who can be written to:** a teacher of an active course the student is attending (active enrolment, access not ended), with the lecturer portal on, an active login and the `lecturer_portal` module.
+- **Who sees a conversation:** the family member who started it and that teacher. A parent can also **read, but not write in,** the conversations their own child started with a teacher, so no adult has a private channel to a child. The student is told this before and while writing, and so is the teacher. Staff never see these, root admin included, and a teacher who is also staff does not get them in the admin app.
+- **Closing:** when the student no longer attends the course, the teacher is taken off it, or the teacher's portal is turned off, the conversation stays readable to the family and takes no new messages from either side.
+- A parent's read-only conversations are not counted as unread. The 20 messages an hour counts a family member's office and teacher messages together.
+- Portal routes: the family's `/messages` routes now take `{lecturerId, courseId}` instead of `branchId`; teachers use `/lecturer/messages`, `/unread`, `/:id` and `/:id/read`.
+- The lecturer header no longer shows its sample alert dot on the Messages page. Other lecturer pages still show sample data.
+
+## 2026-12-28: review fixes 18
+
+No migration.
+
+- **Promotion with a later date:** the class being left stays current until the day before the promotion takes effect (`stillAttending`), for the portals and for messaging its teacher. It was treated as past from the moment the promotion was applied.
+- **Usual weekly times** are shown only on days inside the student's access window.
+- **Parent links** to a child's pages carry `?child=`, so a new tab opens the right child.
+- **Sign-in:** changing the number or starting again drops the answer to a code request still on its way.
+- **First sign-in with SMS off** is refused, also for a code sent before it was switched off.
+- **A failed code send** logs only that it failed, never the provider's message.
+- **`TEXT_LK_URL`** must be https, or http on localhost; anything else stops the portal at startup.
+- **Deploying uploads:** an upload started on one version and finished on another can report the file missing or record it twice. A ticket lasts an hour, so keep all instances on one version, and treat failures in the hour after a deploy as "choose the file again".
+- **Resetting a parent's password** still does not check that the portal can send codes. Set the text.lk variables on the web app before resetting anyone.
+
+## 2026-12-29: exams and results in the student and parent portals
+
+The two Exams & Results pages now read real data. No migration.
+
+- **Which exams:** published and closed exams of the courses the student was in on the exam's day, and any the student has an attempt or a result in. Drafts are never listed.
+- **Taking an exam (student portal only):** each choice is saved as it is made, the server's clock ends the attempt, and leaving and coming back resumes it. Starting or resuming needs access to one of the exam's courses (G1), so a fee restriction blocks it.
+- **Scores (G9):** shown at once, marked provisional, only where the exam says so; otherwise after release. Correct answers and explanations are never sent.
+- **Parents** see dates and results for each linked child, and nothing about questions.
+- **`online_exams` off:** paper exams stay; an online exam is listed only for a score already shown.
+- **Question pictures:** a link is issued only for the student's own running attempt, inside its time, with current access.
+- Portal routes: `GET /student/exams`, `GET /parent/children/:id/exams`, `GET /student/attempts/:id/questions/:question/image`.
+- Not built: teachers creating exams from the lecturer portal; the home pages do not show exams.
+
+## 2026-12-29: learning materials in the student portal
+
+The Learning Materials page now reads real data. No migration.
+
+- **What shows:** recordings and files the student can open (F3), grouped under the courses they can study today; free and bought items follow. Paid items on sale in the student's branches, and the student's own orders.
+- **Opening:** a link or signed file address (5 minutes) is given only when the item is opened, after the access check. The list holds neither.
+- **Buying:** only what the student's store offers, from one of their own branches. It adds an ordinary invoice, paid on the billing page. An unpaid order can be cancelled; one with money on it cannot. An unpaid content invoice adds to the balance but never restricts a course.
+- **Books:** paid and not collected shows as awaiting collection until staff hand it over.
+- **Parents** have no materials page.
+- `content_store` off: paid items, including ones already bought, are not listed, as before.
+- Portal routes: `GET /student/materials` and `GET /student/content/:id/file`. `POST /student/content/:id/purchase` now refuses an item or branch the student is not offered.
+
+## 2026-12-29: lecturer portal, courses, timetable, dashboard and profile
+
+First of five lecturer portal slices. These four pages now read real data. No migration.
+
+- **Own courses only.** Everything starts from `course_lecturer`. Another teacher's course answers "not found", the same as one that does not exist.
+- **Student list:** students still attending (including those who start later), with name, student number and intake. No contacts, families or fees. It needs `students.read` on the lecturer role.
+- **Timetable:** dated classes of the teacher's courses; a week with none shows the weekly times of active courses (closed intakes left out). The online link shows only for a class today or later that is not cancelled. Teachers cannot change the weekly times.
+- **Profile:** view only, apart from changing the password (which signs out other devices).
+- Routes: `GET /lecturer/teaching/{dashboard,courses,courses/:id/students,timetable,profile}`, lecturer portal only.
+- Still sample pages for teachers: attendance, materials, exams, question bank, results, notices and earnings.

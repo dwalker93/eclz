@@ -352,10 +352,10 @@ export function createBetterAuth(db: Db, o: BetterAuthOptions) {
           try {
             await send({ to: phone, body: firstCodeMessage(code) })
           } catch (e) {
-            // Failing the request would say that this number is registered. No number or code goes into the log.
-            const reason = e instanceof Error ? e.message : String(e)
+            // Failing the request would say that this number is registered. The provider's words are not logged: they may repeat the number or
+            // the code in a form no mask would catch.
             console.error(
-              `first sign-in code was not sent: ${reason.replace(/\d{6,}/g, "…").slice(0, 200)}`
+              `first sign-in code was not sent (${e instanceof Error ? e.name : "unknown error"})`
             )
           }
         }
@@ -392,7 +392,8 @@ export function createBetterAuth(db: Db, o: BetterAuthOptions) {
         hit(db, `first:phone:${phoneKey(phone, c.body.phone)}`, FIRST_PHONE, at)
       )
       const found = await acl.findFirstLoginUser({ phone: c.body.phone })
-      if (!found || !phone) throw badCode()
+      // With no sender there is no first sign-in, not even with a code sent before it was switched off.
+      if (!o.sendSms || !found || !phone) throw badCode()
       const [sent] = await db
         .select({ id: baVerification.id })
         .from(baVerification)

@@ -60,10 +60,11 @@ function ChildCard({ child }: { child: Child }) {
               ["Timetable", "/portal/parent/timetable"],
               ["Attendance", "/portal/parent/attendance"],
               ["Courses", "/portal/parent/courses"],
+              ["Exams", "/portal/parent/exams"],
               ["Payments", "/portal/parent/billing"],
             ] as const
           ).map(([label, href]) => (
-            <Link key={href} href={href} onClick={() => rememberChild(child.id)} className="font-medium underline underline-offset-4">
+            <Link key={href} href={`${href}?child=${child.id}`} onClick={() => rememberChild(child.id)} className="font-medium underline underline-offset-4">
               {label}
             </Link>
           ))}

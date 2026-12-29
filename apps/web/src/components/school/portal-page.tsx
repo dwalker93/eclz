@@ -26,6 +26,15 @@ export function StudentPage({ title, description, below, children }: Props) {
   )
 }
 
+/** A teacher's page is about the person signed in: there is nobody to choose. */
+export function LecturerPage({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+  return (
+    <Frame title={title} description={description}>
+      {children}
+    </Frame>
+  )
+}
+
 /** The same page for a parent, about whichever linked child is chosen. */
 export function ParentPage({ title, description, below, children }: Props) {
   return (

@@ -12,7 +12,7 @@ import { BookOpenIcon, InboxIcon, PlusIcon, SearchIcon } from "lucide-react"
 
 import { StartThreadDialog } from "@/components/messages/start-thread-dialog"
 import { ThreadView } from "@/components/messages/thread-view"
-import { initials, listTime, peopleSummary, MAX_LIMIT, moreLimit, THREAD_STEP } from "@/hooks/messages/message-view"
+import { initials, listTime, officeSummary, peopleSummary, MAX_LIMIT, moreLimit, THREAD_STEP } from "@/hooks/messages/message-view"
 import { useAccountId, useThreads } from "@/hooks/messages/use-messages"
 
 export function MessageCenter() {
@@ -40,7 +40,7 @@ export function MessageCenter() {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex flex-col gap-1">
             <h1 className="text-2xl font-semibold tracking-tight">Messages</h1>
-            <p className="max-w-2xl text-sm text-muted-foreground">Conversations between staff. Only the people in a conversation can read it.</p>
+            <p className="max-w-2xl text-sm text-muted-foreground">Conversations between staff, and families’ messages to the branch offices you answer. Only the people in a staff conversation can read it.</p>
           </div>
           <Button onClick={() => setStartOpen(true)}>
             <PlusIcon data-icon="inline-start" />
@@ -77,7 +77,7 @@ export function MessageCenter() {
                 {list?.threads.map((thread) => {
                   const selected = thread.id === selectedId
                   const last = thread.lastMessage
-                  const sender = last ? (last.senderId === accountId ? "You" : (thread.others.find((p) => p.id === last.senderId)?.name ?? "Someone")) : null
+                  const sender = last ? (last.senderId === accountId ? "You" : (thread.others.find((p) => p.id === last.senderId)?.name ?? (thread.office ? `${thread.office.branch} office` : "Someone"))) : null
                   return (
                     <button
                       key={thread.id}
@@ -97,7 +97,12 @@ export function MessageCenter() {
                           </span>
                           <span className="shrink-0 text-[11px] text-muted-foreground">{listTime(thread.lastActivityAt, list.timezone, new Date())}</span>
                         </span>
-                        <span className="truncate text-xs text-muted-foreground">{peopleSummary(thread.others)}</span>
+                        <span className="truncate text-xs text-muted-foreground">{thread.office ? officeSummary(thread.office) : peopleSummary(thread.others)}</span>
+                        {thread.office ? (
+                          <Badge variant="secondary" className="w-fit max-w-full rounded-full px-1.5 py-0 text-[10px] font-normal">
+                            <span className="truncate">{thread.office.branch} office</span>
+                          </Badge>
+                        ) : null}
                         <span className="truncate text-xs text-muted-foreground">{last ? `${sender}: ${last.body}` : "No messages yet"}</span>
                         {thread.course ? (
                           <Badge variant="outline" className="w-fit max-w-full gap-1 rounded-full px-1.5 py-0 text-[10px] font-normal text-muted-foreground">

@@ -473,15 +473,24 @@ describe("parent first login", () => {
     await fails("invalid_code", () => off.firstLogin({ phone: "0771230013", code: "000000" }));
   });
 
+  test("switching the sender off also ends codes already sent", async () => {
+    await unlimit();
+    await newParent("94771230016");
+    const code = await askCode("0771230016");
+    const off = createAuthService(db, createBetterAuth(db, { secret: "s".repeat(40), baseURL: "http://localhost:3001", secureCookie: false, now: () => clock }));
+    await fails("invalid_code", () => off.firstLogin({ phone: "0771230016", code }));
+    eq((await auth.firstLogin({ phone: "0771230016", code })).principal.restriction, "set_password");
+  });
+
   test("a failed send looks like any other answer, and no number or code is logged", async () => {
     await unlimit();
     await newParent("94771230014");
-    const broken = createAuthService(db, createBetterAuth(db, { secret: "s".repeat(40), baseURL: "http://localhost:3001", secureCookie: false, sendSms: async (m) => { throw new Error(`text.lk refused ${m.to}`); } }));
+    const broken = createAuthService(db, createBetterAuth(db, { secret: "s".repeat(40), baseURL: "http://localhost:3001", secureCookie: false, sendSms: async (m) => { throw new Error(`text.lk refused ${m.to.replace(/(..)/g, "$1 ")}: ${m.body}`); } }));
     const log = spyOn(console, "error").mockImplementation(() => {});
     try {
       eq(await broken.requestFirstCode({ phone: "0771230014" }), undefined);
       const line = log.mock.calls.flat().join(" ");
-      eq([line.includes("first sign-in code was not sent"), /\d{6}/.test(line)], [true, false]);
+      eq([line.includes("first sign-in code was not sent"), /\d/.test(line), line.includes("text.lk")], [true, false, false]);
     } finally {
       log.mockRestore();
     }

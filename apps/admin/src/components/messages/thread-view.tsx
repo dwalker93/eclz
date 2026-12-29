@@ -10,7 +10,7 @@ import { Textarea } from "@workspace/ui/components/textarea"
 import { cn } from "@workspace/ui/lib/utils"
 import { ArrowLeftIcon, BookOpenIcon, MailIcon, SendIcon } from "lucide-react"
 
-import { clockTime, dayHeading, groupByDay, LIMITS, MAX_LIMIT, MESSAGE_STEP, moreLimit } from "@/hooks/messages/message-view"
+import { clockTime, dayHeading, groupByDay, officeSummary, LIMITS, MAX_LIMIT, MESSAGE_STEP, moreLimit } from "@/hooks/messages/message-view"
 import { useMarkRead, useMarkUnread, useSendMessage, useThread } from "@/hooks/messages/use-messages"
 
 type ThreadViewProps = {
@@ -95,7 +95,11 @@ export function ThreadView({ id, accountId, draft, onDraft, onSent, onBack }: Th
           {back}
           <div className="flex min-w-0 flex-col gap-0.5">
             <h2 className="truncate text-sm font-semibold sm:text-base">{thread.subject}</h2>
-            <p className="text-xs text-muted-foreground">{thread.participants.map((p) => (p.id === accountId ? "You" : p.name)).join(", ")}</p>
+            <p className="text-xs text-muted-foreground">
+              {thread.office
+                ? `To the ${thread.office.branch} office from ${officeSummary(thread.office)}. Everyone who answers that branch can read this; the family sees replies as from the office.`
+                : thread.participants.map((p) => (p.id === accountId ? "You" : p.name)).join(", ")}
+            </p>
             {thread.course ? (
               <Badge variant="outline" className="mt-0.5 w-fit gap-1 rounded-full text-[10px] font-normal text-muted-foreground">
                 <BookOpenIcon className="size-2.5" aria-hidden="true" />

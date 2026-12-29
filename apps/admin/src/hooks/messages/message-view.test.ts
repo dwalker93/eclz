@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { clockTime, dayHeading, dayKey, groupByDay, initials, listQuery, listTime, MAX_LIMIT, moreLimit, newThreadErrors, peopleSummary } from "./message-view"
+import { clockTime, dayHeading, dayKey, groupByDay, initials, listQuery, listTime, MAX_LIMIT, moreLimit, newThreadErrors, officeSummary, peopleSummary } from "./message-view"
 
 const tz = "Asia/Colombo"
 const now = new Date("2026-11-16T10:00:00Z")
@@ -46,6 +46,11 @@ describe("message view", () => {
     expect(peopleSummary([{ name: "A" }, { name: "B" }, { name: "C" }, { name: "D" }])).toBe("A, B +2")
     expect(listQuery({ search: "  ", unreadOnly: false, limit: 30 })).toBe("limit=30")
     expect(listQuery({ search: " a b ", unreadOnly: true, limit: 60 })).toBe("limit=60&search=a+b&unread=true")
+  })
+
+  test("a family conversation says who wrote and about whom", () => {
+    expect(officeSummary({ branch: "Main", student: "Amaya", from: "Nimal", relation: "parent" })).toBe("Nimal, parent of Amaya")
+    expect(officeSummary({ branch: "Main", student: "Amaya", from: "Amaya", relation: "student" })).toBe("Amaya, student")
   })
 
   test("a new conversation needs a subject and someone to send it to", () => {
