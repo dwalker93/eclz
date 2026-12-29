@@ -57,6 +57,7 @@ import {
 
 import { api, ApiError } from "@/lib/api-client"
 import { ParentChildSwitcher } from "@/components/parent-child-switcher"
+import { MessagesCount } from "@/components/school/messages-count"
 import { NotificationBell } from "@/components/school/notification-bell"
 import { lecturer } from "@/lib/lecturer-portal-data"
 import { lecturerNav } from "@/lib/lecturer-navigation"
@@ -69,8 +70,9 @@ export type PortalRole = "student" | "lecturer" | "parent"
 
 /** The pages that show the signed-in person's real records. The shell shows nothing made up around them. */
 const LIVE_PAGES = new Set([
-  ...["", "/courses", "/timetable", "/attendance", "/billing", "/notices", "/notifications"].map((p) => `/portal/student${p}`),
-  ...["", "/children", "/courses", "/timetable", "/attendance", "/billing", "/receipts", "/notices", "/notifications"].map((p) => `/portal/parent${p}`),
+  ...["", "/courses", "/timetable", "/profile", "/messages"].map((p) => `/portal/lecturer${p}`),
+  ...["", "/courses", "/timetable", "/attendance", "/billing", "/notices", "/notifications", "/messages", "/exams", "/materials"].map((p) => `/portal/student${p}`),
+  ...["", "/children", "/courses", "/timetable", "/attendance", "/billing", "/receipts", "/notices", "/notifications", "/messages", "/exams"].map((p) => `/portal/parent${p}`),
 ])
 
 type PortalShellConfig = {
@@ -182,6 +184,7 @@ function PortalSidebar({ config }: { config: PortalShellConfig }) {
                       <>
                         <Icon aria-hidden="true" />
                         <span>{item.title}</span>
+                        {item.title === "Messages" ? <MessagesCount who={config.role} /> : null}
                       </>
                     )
 
@@ -300,7 +303,8 @@ function PortalHeader({ config: sample }: { config: PortalShellConfig }) {
 
         <div className="flex items-center gap-1.5">
           {config.role === "lecturer" ? (
-            <a
+            // Lecturers have no alerts page yet: on a live page there is nothing honest to show here.
+            live ? null : <a
               href="/portal/lecturer#recent-notices"
               aria-label="Go to recent notices"
               className="relative inline-flex size-10 items-center justify-center rounded-md text-sm font-medium transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"

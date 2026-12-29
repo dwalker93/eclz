@@ -37,6 +37,14 @@ export function accessState(
   return { allowed: true };
 }
 
+/**
+ * Whether the class is still being attended: active with its access window not closed, or completed by a promotion that takes effect later, up to the
+ * day before it does. The portals and messaging to teachers go by this.
+ */
+export const stillAttending = (enr: { status: string; endReason: string | null; accessEndsOn: string | null }, today: string): boolean =>
+  (enr.status === "active" && (!enr.accessEndsOn || today < enr.accessEndsOn)) ||
+  (enr.status === "completed" && enr.endReason === "promoted" && !!enr.accessEndsOn && today < enr.accessEndsOn);
+
 export const hasAccess = (enr: Parameters<typeof accessState>[0], today: string): boolean => accessState(enr, today).allowed;
 
 // ---- C9: overdue rules

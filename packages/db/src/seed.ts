@@ -40,6 +40,7 @@ export const STARTER_PERMISSIONS = [
   "content.handover",
   "reports.read",
   "organization.update",
+  "messages.family",
 ] as const;
 
 /** Built-in roles. Custom roles can be added later as data. root_admin gets every permission. */
@@ -57,6 +58,7 @@ export const STARTER_ROLES: Record<string, { description: string; permissions: r
       "invoices.read",
       "notices.manage",
       "content.handover",
+      "messages.family",
     ],
   },
   payment_handler: {

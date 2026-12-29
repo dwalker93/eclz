@@ -20,6 +20,15 @@ describe("who sends the first sign-in code", () => {
     }
   })
 
+  test("an address that would carry the token and codes unencrypted stops the app at startup", () => {
+    for (const url of ["http://sms.example/send", "http://localhost.example/send", "http://127.0.0.2/send", "ftp://localhost/send", "not an address"]) {
+      expect(() => firstCodeSms({ ...keys, TEXT_LK_URL: url })).toThrow("TEXT_LK_URL")
+    }
+    for (const url of ["https://sms.example/send", "http://localhost:3903/send", "http://127.0.0.1:1/send", "http://[::1]:1/send"]) {
+      expect(firstCodeSms({ ...keys, TEXT_LK_URL: url })).toBeDefined()
+    }
+  })
+
   test("with them it goes to text.lk, or to the stand-in address when one is set", async () => {
     const seen: string[] = []
     const server = Bun.serve({

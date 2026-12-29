@@ -112,7 +112,8 @@ describe("who sees what", () => {
     eq(await family.unreadThreads(asParent), 1);
     const seen = await family.thread({ ...asParent, id: parentThread });
     eq(seen.messages.map((m) => [m.mine, m.body]), [[true, "Hello office"], [false, "We will check."]]);
-    eq(Object.keys(seen.messages[1]!).sort(), ["body", "id", "mine", "sentAt"]);
+    eq(Object.keys(seen.messages[1]!).sort(), ["body", "from", "id", "mine", "sentAt"]);
+    eq(seen.messages.map((m) => m.from), ["You", `${first!.name} office`]);
     eq(JSON.stringify(seen).includes(counselor) || JSON.stringify(seen).includes("Counselor"), false);
     await family.markRead({ ...asParent, id: parentThread, upTo: seen.messages[1]!.id });
     eq(await family.unreadThreads(asParent), 0);

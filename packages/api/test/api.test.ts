@@ -10,6 +10,8 @@ import { createBetterAuth, createAuthService, totp } from "@workspace/auth"
 import {
   createAccessService,
   createNotificationService,
+  createFamilyMessageService,
+  createTeacherMessageService,
   createAccessControlService,
   createContentService,
   createAttendanceService,
@@ -70,6 +72,8 @@ const acl = createAccessControlService(db)
 const content = createContentService(db, { now })
 const notices = createNoticeService(db, { now })
 const notifications = createNotificationService(db, { now })
+const familyMessages = createFamilyMessageService(db, { now })
+const teacherMessages = createTeacherMessageService(db, { now })
 const noticeReads = createNoticeAdminService(db, { now })
 const messages = createMessageService(db, { now })
 const notificationAdmin = createNotificationAdminService(db, { now, smsConfigured: true })
@@ -118,6 +122,8 @@ const app = createApi({
   notificationAdmin,
   notifications,
   messages,
+  familyMessages,
+  teacherMessages,
   reports,
   guardians,
   commissionRules,
@@ -295,6 +301,8 @@ describe("guards and errors", () => {
         notificationAdmin,
         notifications,
         messages,
+        familyMessages,
+        teacherMessages,
         reports,
         guardians,
         commissionRules,
@@ -2063,6 +2071,41 @@ describe("attendance, lecturer portal and exams", () => {
     )
   })
 
+  test("a lecturer reads their own courses and students, and nobody else's", async () => {
+    const make = async (name: string) =>
+      id(
+        `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,$3,'class','scheduled',false)`,
+        [await subj, b1, name]
+      )
+    const [mine, theirs] = [await make("Taught by me"), await make("Taught by another")]
+    const lu = await newUser()
+    const lec = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Reads Own', $1)`, [lu])
+    await acl.setLecturerPortal({ lecturerId: lec, enabled: true, actor: root })
+    await q(`INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2)`, [mine, lec])
+    const cookie = await plainCookie(lu)
+    const pupil = await enrolledStudent(mine)
+    await enrolledStudent(theirs)
+
+    const list = await get("/lecturer/teaching/courses", cookie)
+    eq(list.status, 200)
+    eq(list.json.courses.map((c: { name: string }) => c.name), ["Taught by me"])
+    const roster = await get(`/lecturer/teaching/courses/${mine}/students`, cookie)
+    eq(roster.status, 200)
+    eq(roster.json.students.length, 1)
+    eq(Object.keys(roster.json.students[0]).sort(), ["enrollmentId", "fullName", "intakeName", "startsOn", "studentNo"])
+    eq((await get(`/lecturer/teaching/courses/${theirs}/students`, cookie)).status, 404)
+    for (const path of ["dashboard", "timetable", "profile"]) eq((await get(`/lecturer/teaching/${path}`, cookie)).status, 200)
+
+    const sc = await plainCookie(pupil.userId)
+    for (const path of ["dashboard", "courses", `courses/${mine}/students`, "timetable", "profile"]) {
+      eq((await get(`/lecturer/teaching/${path}`, sc)).status, 403)
+      eq((await get(`/lecturer/teaching/${path}`)).status, 401)
+    }
+
+    await acl.setLecturerPortal({ lecturerId: lec, enabled: false, actor: root })
+    eq((await get("/lecturer/teaching/courses", cookie)).status === 200, false)
+  })
+
   test("a lecturer builds and runs an exam on their own course; other lecturers are kept out; root can fix a question", async () => {
     const courseId = await id(
       `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Exam Class','class','scheduled',false)`,
@@ -3535,6 +3578,13 @@ describe("fee exceptions, promotion and payouts", () => {
     eq((await get(`/admin/payouts/${approved}`, c1)).status, 403)
     eq((await get("/lecturer/payouts")).status, 401)
 
+    // a teacher's messages: their own list, strict writes, and nobody else's way in
+    eq((await get("/lecturer/messages", c1)).json.threads, [])
+    eq((await get("/lecturer/messages/unread", c1)).json.unread, 0)
+    eq((await get("/lecturer/messages")).status, 401)
+    eq((await get(`/lecturer/messages/${approved}`, c1)).status, 404)
+    eq((await get("/lecturer/messages/not-an-id", c1)).status, 400)
+
     const paid = await post(
       `/admin/payouts/${approved}/paid`,
       { paymentReference: "BANK-123", paidOn: "2027-03-10" },
@@ -4577,6 +4627,30 @@ describe("notices", () => {
     eq((await post("/student/notifications/read", { ids: [mine] }, sc)).json.read, 1)
     eq((await get("/student/notifications/unread", sc)).json.unread, 0)
     eq((await post("/parent/notifications/read-all", { upTo: hers }, pc)).json.read, 1)
+
+    // messages to the office: each portal reaches only its own conversations
+    const choices = (await get("/parent/messages/options", pc)).json.children
+    const child = choices[0]
+    const opened = await post("/parent/messages", { studentId: child.id, branchId: child.branches[0].id, subject: "Question", body: "Hello" }, pc)
+    eq(opened.status, 201)
+    const thread = opened.json.id
+    eq((await get("/parent/messages", pc)).json.threads.map((t: { id: string }) => t.id), [thread])
+    eq((await get("/student/messages", sc)).json.threads, [])
+    eq((await get(`/student/messages/${thread}`, sc)).status, 404)
+    eq((await post(`/student/messages/${thread}`, { body: "x" }, sc)).status, 404)
+    eq((await get("/parent/messages", sc)).status, 403)
+    eq((await get("/student/messages/options", pc)).status, 403)
+    eq((await get("/parent/messages/unread", pc)).json.unread, 0)
+    eq((await get("/parent/messages/not-an-id", pc)).status, 400)
+    eq((await post("/parent/messages", { studentId: child.id, branchId: child.branches[0].id, subject: "x", body: "y", officeBranchId: null }, pc)).status, 400)
+    // to an office or to a teacher, never both
+    eq((await post("/parent/messages", { studentId: child.id, branchId: child.branches[0].id, lecturerId: child.id, courseId: child.id, subject: "x", body: "y" }, pc)).status, 400)
+    eq((await post("/parent/messages", { studentId: child.id, lecturerId: child.id, subject: "x", body: "y" }, pc)).status, 400)
+    eq((await get("/lecturer/messages", pc)).status, 403)
+    const sent = await post(`/parent/messages/${thread}`, { body: "Again" }, pc)
+    eq(sent.status, 201)
+    eq((await post(`/parent/messages/${thread}/read`, { upTo: sent.json.id }, pc)).status, 200)
+    eq((await get(`/parent/messages/${thread}`, pc)).json.messages.length, 2)
 
     // management lists and edits are branch-scoped
     eq(
@@ -8473,9 +8547,9 @@ describe("messages screen", () => {
     eq((await list("unread=true&search=api-probe&limit=1")).matching, 1)
     eq((await call("POST", `${base}/read`, { cookie: bCookie, body: { upTo: seen.json.messages[0].id, extra: 1 } })).status, 400)
     eq((await call("POST", `${base}/read`, { cookie: bCookie, body: { upTo: seen.json.messages[0].id } })).status, 200)
-    eq((await list("unread=true")).matching, 0)
+    eq((await list("unread=true&search=api-probe")).matching, 0)
     eq((await call("POST", `${base}/unread`, { cookie: bCookie })).status, 200)
-    eq((await list("unread=true")).matching, 1)
+    eq((await list("unread=true&search=api-probe")).matching, 1)
     eq((await list("search=no-such-words")).matching, 0)
     eq((await call("POST", `${base}/messages`, { cookie: bCookie, body: { body: "back", extra: 1 } })).status, 400)
     eq((await call("POST", `${base}/messages`, { cookie: bCookie, body: { body: "back" } })).status, 201)

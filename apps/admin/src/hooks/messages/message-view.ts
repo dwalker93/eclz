@@ -1,4 +1,4 @@
-import type { NewThread, ThreadMessage } from "./types"
+import type { NewThread, OfficeInfo, ThreadMessage } from "./types"
 
 export const THREAD_STEP = 30
 export const MESSAGE_STEP = 50
@@ -51,6 +51,9 @@ export function peopleSummary(others: { name: string }[]): string {
   const shown = others.slice(0, 2).map((p) => p.name).join(", ")
   return others.length > 2 ? `${shown} +${others.length - 2}` : shown
 }
+
+/** Who a family conversation is from and about. */
+export const officeSummary = (o: OfficeInfo) => (o.relation === "parent" ? `${o.from}, parent of ${o.student}` : `${o.from}, student`)
 
 export function listQuery(p: { search: string; unreadOnly: boolean; limit: number }): string {
   const q = new URLSearchParams({ limit: String(p.limit) })

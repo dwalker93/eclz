@@ -144,6 +144,42 @@ describe("timetable", () => {
   });
 });
 
+describe("access windows", () => {
+  test("a class left by a later promotion stays current until the day before it takes effect", async () => {
+    const s = await newStudent();
+    const promoted = await newCourse("Promoted from");
+    const finished = await newCourse("Finished");
+    await enrol(promoted, s, { status: "completed", reason: "promoted", ends: "2027-03-12" });
+    await enrol(finished, s, { status: "completed", reason: "course_ended", ends: "2027-03-12" });
+    await slot(promoted, 3, "16:00", "18:00", null);
+    await slot(promoted, 5, "16:00", "18:00", null);
+    await session(promoted, "2027-03-11");
+    await session(promoted, "2027-03-12");
+    await session(finished, "2027-03-11");
+    eq(names((await school.timetable(s, { links: false })).classes), ["2027-03-11 Promoted from"]);
+    eq((await school.courses(s)).courses.map((c) => [c.courseName, c.current, c.times.length]), [["Finished", false, 0], ["Promoted from", true, 2]]);
+    eq((await school.home(s, { links: false })).activeCourses, 1);
+    const before = at;
+    at = new Date("2027-03-12T10:00:00Z");
+    try {
+      eq((await school.courses(s)).courses.map((c) => c.current), [false, false]);
+    } finally {
+      at = before;
+    }
+  });
+
+  test("the usual times are only those inside the access window", async () => {
+    const s = await newStudent();
+    const ending = await newCourse("Ending");
+    const starting = await newCourse("Starting");
+    // The week of 22 March: access ends on the Wednesday (that day excluded), and starts on the Wednesday.
+    await enrol(ending, s, { ends: "2027-03-24" });
+    await enrol(starting, s, { starts: "2027-03-24" });
+    for (const c of [ending, starting]) for (const day of [2, 3, 4]) await slot(c, day, c === ending ? "09:00" : "16:00", "19:00", null);
+    eq(names((await school.timetable(s, { day: "2027-03-22", links: false })).usual), ["2027-03-23 Ending", "2027-03-24 Starting", "2027-03-25 Starting"]);
+  });
+});
+
 describe("courses", () => {
   test("current and past, why access is withheld, teachers with the primary first, weekly times", async () => {
     const s = await newStudent();

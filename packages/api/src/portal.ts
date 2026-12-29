@@ -1,12 +1,16 @@
 import type { AuthService } from "@workspace/auth";
 import { guardian, student, studentGuardian } from "@workspace/db/schema";
 import { contentPurchase } from "@workspace/db/schema";
-import { isCalendarDay, ServiceError, type AttendanceService, type ContentService, type Db, type ExamService, type NoticeService, type NotificationService, type PaymentService, type PayoutService } from "@workspace/domain";
+import { isCalendarDay, ServiceError, type AttendanceService, type ContentService, type Db, type ExamService, type FamilyMessageService, type TeacherMessageService, type NoticeService, type NotificationService, type PaymentService, type PayoutService } from "@workspace/domain";
 import { and, asc, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
+import { addTeachingRoutes } from "./portal-teaching";
 import { z } from "zod";
 import type { Storage } from "./admin-files";
 import { addBillingRoutes } from "./portal-billing";
+import { addExamListRoutes } from "./portal-exams";
+import { addMaterialRoutes } from "./portal-materials";
+import { addFamilyMessageRoutes, addTeacherMessageRoutes } from "./portal-messages";
 import { addNotificationRoutes } from "./portal-notifications";
 import { addSchoolRoutes } from "./portal-school";
 import { jsonBody } from "./http";
@@ -18,6 +22,8 @@ export interface PortalDeps {
   content: ContentService;
   notices: NoticeService;
   notifications: NotificationService;
+  familyMessages: FamilyMessageService;
+  teacherMessages: TeacherMessageService;
   attendance: AttendanceService;
   exams: ExamService;
   payouts: PayoutService;
@@ -27,7 +33,7 @@ export interface PortalDeps {
 }
 
 /** Student portal at /student and parent portal at /parent. Who may see which student is decided by `canAccessStudent` (A1, I2). */
-export function createPortalRoutes({ db, auth, content, notices, notifications, attendance, exams, payouts, payments, storage, session }: PortalDeps) {
+export function createPortalRoutes({ db, auth, content, notices, notifications, familyMessages, teacherMessages, attendance, exams, payouts, payments, storage, session }: PortalDeps) {
   const student_ = new Hono<Env>();
   student_.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "student"));
   student_.get("/notices", async (c) => {
@@ -35,22 +41,8 @@ export function createPortalRoutes({ db, auth, content, notices, notifications, 
     return c.json({ timeZone: feed.timeZone, notices: feed.notices.map(({ studentIds: _, ...n }) => n) });
   });
   addNotificationRoutes(student_, notifications);
-  student_.get("/content", async (c) => c.json(await content.listForStudent({ studentId: c.get("principal").identity.studentId! })));
-  student_.get("/content/:id", async (c) =>
-    c.json(await content.openContent({ studentId: c.get("principal").identity.studentId!, contentId: z.string().uuid().parse(c.req.param("id")) })),
-  );
-
-  student_.post("/content/:id/purchase", async (c) => {
-    const b = await jsonBody(c, z.object({ branchId: z.string().uuid().optional() }));
-    const r = await content.purchase({ contentId: z.string().uuid().parse(c.req.param("id")), studentId: c.get("principal").identity.studentId!, actor: c.get("principal").userId, ...b });
-    return c.json(r, 201);
-  });
-  student_.post("/purchases/:id/cancel", async (c) => {
-    const purchaseId = z.string().uuid().parse(c.req.param("id"));
-    const [p] = await db.select({ studentId: contentPurchase.studentId }).from(contentPurchase).where(eq(contentPurchase.id, purchaseId));
-    if (!p || p.studentId !== c.get("principal").identity.studentId) throw new ServiceError("not_found", "Purchase not found.");
-    return c.json({ purchase: await content.cancelPurchase({ purchaseId, actor: c.get("principal").userId }) });
-  });
+  addFamilyMessageRoutes(student_, familyMessages, "student");
+  addMaterialRoutes(student_, { db, content, storage });
 
   const me = (c: { get: (k: "principal") => { identity: { studentId: string | null } } }) => c.get("principal").identity.studentId!;
   const day = z.string().refine(isCalendarDay, "Use a real calendar date like 2027-03-31.");
@@ -77,6 +69,7 @@ export function createPortalRoutes({ db, auth, content, notices, notifications, 
     return c.json({ timeZone: feed.timeZone, notices: feed.notices.map(({ studentIds, ...n }) => ({ ...n, children: studentIds.map((id) => names.get(id)!) })) });
   });
   addNotificationRoutes(parent, notifications);
+  addFamilyMessageRoutes(parent, familyMessages, "parent");
   const childrenOf = (guardianId: string) =>
     db
       .select({ id: student.id, studentNo: student.studentNo, fullName: student.fullName, status: student.status })
@@ -107,6 +100,8 @@ export function createPortalRoutes({ db, auth, content, notices, notifications, 
   addBillingRoutes(parent, { db, payments, storage, prefix: "/children/:id", studentOf: ownChild });
   addSchoolRoutes(student_, { db, prefix: "", studentOf: async (c) => c.get("principal").identity.studentId!, links: true });
   addSchoolRoutes(parent, { db, prefix: "/children/:id", studentOf: ownChild, links: false });
+  addExamListRoutes(student_, { db, storage, prefix: "", studentOf: async (c) => c.get("principal").identity.studentId!, sits: true });
+  addExamListRoutes(parent, { db, prefix: "/children/:id", studentOf: ownChild, sits: false });
   // lecturer statements: only their own, and only once approved (a draft is still the institute's working copy)
   const lecturerPayouts = new Hono<Env>();
   lecturerPayouts.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "lecturer"));
@@ -121,5 +116,11 @@ export function createPortalRoutes({ db, auth, content, notices, notifications, 
     if (r.payout.lecturerId !== lecturerId || r.payout.status === "draft") throw new ServiceError("not_found", "Payout not found.");
     return c.json(r);
   });
-  return { student: student_, parent, lecturerPayouts };
+  const lecturerMessages = new Hono<Env>();
+  lecturerMessages.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "lecturer"));
+  addTeacherMessageRoutes(lecturerMessages, teacherMessages);
+  const lecturerTeaching = new Hono<Env>();
+  lecturerTeaching.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "lecturer"));
+  addTeachingRoutes(lecturerTeaching, { db });
+  return { student: student_, parent, lecturerPayouts, lecturerMessages, lecturerTeaching };
 }

@@ -1,7 +1,10 @@
 /** What the message routes return. Times are ISO text, shown in `timezone`. */
 export type ThreadPerson = { id: string; name: string }
 export type StaffOption = ThreadPerson & { roles: string[]; branches: string[] }
+/** Set on a family's conversation with a branch office. */
+export type OfficeInfo = { branch: string; student: string; from: string; relation: "parent" | "student" }
 export type ThreadSummary = {
+  office: OfficeInfo | null
   id: string
   subject: string
   course: { id: string; name: string } | null
@@ -13,6 +16,7 @@ export type ThreadSummary = {
 export type ThreadList = { threads: ThreadSummary[]; matching: number; total: number; unreadThreads: number; timezone: string }
 export type ThreadMessage = { id: string; senderId: string; senderName: string; body: string; sentAt: string }
 export type Thread = {
+  office: OfficeInfo | null
   id: string
   subject: string
   course: { id: string; name: string } | null

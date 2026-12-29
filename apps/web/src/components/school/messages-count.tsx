@@ -10,7 +10,7 @@ import { MESSAGES_CHANGED } from "@/lib/inbox"
 import { useLoad } from "@/lib/use-load"
 
 /** How many conversations have something new, beside Messages in the menu. Read again on each page and after reading one. */
-export function MessagesCount({ who }: { who: Audience }) {
+export function MessagesCount({ who }: { who: Audience | "lecturer" }) {
   const pathname = usePathname()
   const { data, reload } = useLoad<{ unread: number }>(`/${who}/messages/unread`)
   useEffect(() => {

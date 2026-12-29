@@ -1,6 +1,6 @@
 import { attendance, branch, classSession, course, courseLecturer, enrollment, gradeLevel, intake, lecturer, organization, scheduleSlot, student, studentBranch, subject } from "@workspace/db/schema";
 import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
-import { accessState } from "./access";
+import { accessState, stillAttending } from "./access";
 import { attendanceRate } from "./attendance";
 import { addDays, addMonths, isCalendarDay, localDate, parseDay } from "./dates";
 import { ServiceError } from "./errors";
@@ -17,10 +17,10 @@ export function weekStart(day: string): string {
 }
 
 /** The time of day in a time zone, as HH:MM:SS. */
-const localTime = (at: Date, timeZone: string) => new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(at);
+export const localTime = (at: Date, timeZone: string) => new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(at);
 
 /** A link is offered only when it is an ordinary web address. */
-const webLink = (url: string | null) => (url && /^https?:\/\//i.test(url.trim()) ? url.trim() : null);
+export const webLink = (url: string | null) => (url && /^https?:\/\//i.test(url.trim()) ? url.trim() : null);
 
 /**
  * What a student, or their guardian, sees of the student's classes. The caller has already decided that this person may see this student.
@@ -48,8 +48,8 @@ export function createPortalSchoolService(db: Db, opts: { now?: () => Date } = {
   type Loaded = Awaited<ReturnType<typeof load>>;
   type Mine = Loaded["mine"][number];
 
-  /** Still being attended: active, and its access window has not closed. */
-  const isCurrent = (m: Mine, today: string) => m.e.status === "active" && (!m.e.accessEndsOn || today < m.e.accessEndsOn);
+  /** Still being attended (see `stillAttending`). */
+  const isCurrent = (m: Mine, today: string) => stillAttending(m.e, today);
 
   /**
    * Whether an enrolment puts the student in a class on a day. The day must be inside the access window and the class in the student's intake.
@@ -61,7 +61,7 @@ export function createPortalSchoolService(db: Db, opts: { now?: () => Date } = {
     (!c.intakeId || c.intakeId === m.e.intakeId) &&
     m.e.accessStartsOn <= c.date &&
     (!m.e.accessEndsOn || c.date < m.e.accessEndsOn) &&
-    (m.e.status === "active" || (c.date < today && m.e.accessEndsOn !== null));
+    (isCurrent(m, today) || (c.date < today && m.e.accessEndsOn !== null));
 
   /** The dated classes from `from` up to (not including) `to`, or without an end. */
   async function classes(tx: Tx, l: Loaded, from: string, to: string | null, links: boolean) {
@@ -105,7 +105,9 @@ export function createPortalSchoolService(db: Db, opts: { now?: () => Date } = {
       .where(inArray(scheduleSlot.courseId, live.map((m) => m.e.courseId)))
       .orderBy(asc(scheduleSlot.weekday), asc(scheduleSlot.startsAt), asc(scheduleSlot.id));
     return slots.flatMap((s) => {
-      const m = live.find((x) => x.e.courseId === s.courseId && (!s.intakeId || s.intakeId === x.e.intakeId));
+      // The week can reach past either end of the access window: each time is checked on its own day, as a dated class is.
+      const date = addDays(from, s.weekday - 1);
+      const m = live.find((x) => x.e.courseId === s.courseId && (!s.intakeId || s.intakeId === x.e.intakeId) && x.e.accessStartsOn <= date && (!x.e.accessEndsOn || date < x.e.accessEndsOn));
       return m ? [{ id: s.id, courseId: s.courseId, courseName: m.courseName, weekday: s.weekday, startsAt: s.startsAt.slice(0, 5), endsAt: s.endsAt.slice(0, 5), room: s.room, intakeId: s.intakeId }] : [];
     });
   }
