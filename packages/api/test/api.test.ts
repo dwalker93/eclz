@@ -42,6 +42,7 @@ import {
   createReportService,
   createPromotionService,
   createPaymentService,
+  createCommissionService,
   createStudentService,
   hmacSigner,
 } from "@workspace/domain"
@@ -2071,10 +2072,328 @@ describe("attendance, lecturer portal and exams", () => {
     )
   })
 
+  test("staff set a lecturer up from nothing to a signed-in portal", async () => {
+    const rc = await staffCookie(root)
+    const lec = await id(`INSERT INTO lecturer (full_name) VALUES ('Set Up')`)
+    const at = `/admin/lecturers/${lec}`
+    eq((await get(`${at}/login`, rc)).json.login, null)
+    eq((await post(`${at}/portal`, { enabled: true }, rc)).status, 400)
+    eq((await post(`${at}/login`, { username: "setupteacher" }, rc)).status, 201)
+    const issued = await post(`${at}/temporary-password`, {}, rc)
+    eq(issued.status, 201)
+    eq((await post(`${at}/portal`, { enabled: true }, rc)).status, 200)
+    const signed = await post("/auth/sign-in", { identifier: "setupteacher", password: issued.json.password })
+    eq(signed.status, 200)
+    eq(signed.json.portals.lecturer, true)
+    eq(signed.json.portals.admin, false)
+
+    const outsider = await plainCookie(await newUser())
+    for (const path of ["login", "temporary-password", "portal"])
+      eq((await post(`${at}/${path}`, path === "portal" ? { enabled: false } : {}, outsider)).status, 403)
+  })
+
+  test("a teacher uploads and lists their own material, and cannot sell anything", async () => {
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"content_store": true, "lecturer_portal": true}'::jsonb`)
+    const courseId = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Material Course','class','scheduled',true)`,
+      [await subj, b1]
+    )
+    const [lu, ou] = [await newUser(), await newUser()]
+    const lec = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Makes Things', $1)`, [lu])
+    const other = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Makes Others', $1)`, [ou])
+    for (const l of [lec, other]) await acl.setLecturerPortal({ lecturerId: l, enabled: true, actor: root })
+    await q(`INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2), ($1,$3)`, [courseId, lec, other])
+    const [c, oc] = [await plainCookie(lu), await plainCookie(ou)]
+    const base = "/lecturer/content"
+
+    // A file goes up through the teacher's own route and comes back to them only.
+    const pdf = new TextEncoder().encode("%PDF-1.7 notes")
+    const started = await post(`${base}/uploads`, { type: "application/pdf", size: pdf.length }, c)
+    eq(started.status, 200)
+    eq((await fetch(started.json.url, { method: "PUT", headers: started.json.headers, body: pdf })).status, 200)
+    eq((await post(`${base}/uploads/complete`, { token: started.json.token }, oc)).status, 403)
+    const done = await post(`${base}/uploads/complete`, { token: started.json.token }, c)
+    eq(done.status, 201)
+    const file = { kind: "file", title: "Notes", fileId: done.json.fileId }
+    eq((await post(`${base}/items`, file, oc)).status, 400)
+    const made = await post(`${base}/items`, file, c)
+    eq(made.status, 201)
+    const item = made.json.item.id as string
+    eq((await post(`${base}/courses/${courseId}/content`, { contentId: item }, c)).status, 201)
+    eq((await post(`${base}/items/${item}/status`, { status: "published" }, c)).status, 200)
+
+    const list = await get(`${base}/items`, c)
+    eq(list.status, 200)
+    eq(list.json.uploadsOn, true)
+    eq(list.json.courses.map((x: { name: string }) => x.name), ["Material Course"])
+    eq([list.json.items[0].title, list.json.items[0].hasFile, list.json.items[0].status, list.json.items[0].courses], ["Notes", true, "published", [{ id: courseId, name: "Material Course", mine: true }]])
+    eq((await get(`${base}/items`, oc)).json.items, [])
+    const opened = await get(`${base}/items/${item}/file`, c)
+    eq(opened.status, 200)
+    eq(await (await fetch(opened.json.url)).text(), "%PDF-1.7 notes")
+    eq((await get(`${base}/items/${item}/file`, oc)).status, 403)
+
+    // Nothing with a price can be made here.
+    for (const body of [
+      { kind: "recording", title: "S", externalUrl: "https://youtu.be/x", accessType: "paid", price: "100", branchIds: [b1] },
+      { kind: "recording", title: "S", externalUrl: "https://youtu.be/x", price: "100" },
+      { kind: "physical_book", title: "S", accessType: "paid", price: "100", branchIds: [b1] },
+    ])
+      eq((await post(`${base}/items`, body, c)).status, 403)
+
+    // An item the office put on sale under this teacher is theirs to see, not to change.
+    const sold = await id(`INSERT INTO content_item (lecturer_id, kind, title, external_url, access_type, price, status) VALUES ($1,'recording','Sold','https://youtu.be/s','paid',500,'published')`, [lec])
+    await q(`INSERT INTO content_branch (content_id, branch_id) VALUES ($1,$2)`, [sold, b1])
+    const held = await id(`INSERT INTO content_item (lecturer_id, kind, title, external_url, access_type, price) VALUES ($1,'recording','Held','https://youtu.be/h','paid',500)`, [lec])
+    await q(`INSERT INTO course_content (course_id, content_id) VALUES ($1,$2)`, [courseId, held])
+    eq((await call("PATCH", `${base}/items/${sold}`, { body: { price: "1" }, cookie: c })).status, 403)
+    eq((await call("PATCH", `${base}/items/${sold}`, { body: { title: "Mine now" }, cookie: c })).status, 403)
+    eq((await post(`${base}/items/${sold}/status`, { status: "archived" }, c)).status, 403)
+    eq((await post(`${base}/items/${sold}/branches`, { branchIds: [b1] }, c)).status, 403)
+    eq((await post(`${base}/courses/${courseId}/content`, { contentId: sold }, c)).status, 403)
+    eq((await call("DELETE", `${base}/courses/${courseId}/content/${held}`, { cookie: c })).status, 403)
+    eq((await q(`SELECT title, price::text AS price, status FROM content_item WHERE id = $1`, [sold]))[0], { title: "Sold", price: "500.00", status: "published" })
+    eq((await get(`${base}/items`, c)).json.items.length, 3)
+    await q(`UPDATE organization SET enabled_modules = enabled_modules - 'content_store'`)
+    eq((await get(`${base}/items`, c)).json.items.map((i: { title: string }) => i.title), ["Notes"])
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"content_store": true, "lecturer_portal": true}'::jsonb`)
+
+    // Without the portal, none of it answers.
+    await acl.setLecturerPortal({ lecturerId: lec, enabled: false, actor: root })
+    eq((await get(`${base}/items`, c)).status === 200, false)
+    eq((await post(`${base}/uploads`, { type: "application/pdf", size: 5 }, c)).status === 200, false)
+  })
+
+  test("a teacher posts notices to their own classes and reads the ones meant for them", async () => {
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"lecturer_portal": true, "parent_portal": true}'::jsonb`)
+    const makeCourse = async (name: string, branchId: string) =>
+      id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,$3,'class','scheduled',true)`, [await subj, branchId, name])
+    const [mine, theirs] = [await makeCourse("Notice Mine", b1), await makeCourse("Notice Theirs", b2)]
+    const [lu, ou] = [await newUser(), await newUser()]
+    const lec = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Posts Notices', $1)`, [lu])
+    const other = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Posts Others', $1)`, [ou])
+    for (const l of [lec, other]) await acl.setLecturerPortal({ lecturerId: l, enabled: true, actor: root })
+    await q(`INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2), ($3,$4)`, [mine, lec, theirs, other])
+    const [c, oc] = [await plainCookie(lu), await plainCookie(ou)]
+    const pupil = await enrolledStudent(mine)
+    await q(`UPDATE enrollment SET access_starts_on = '2026-01-01' WHERE student_id = $1`, [pupil.studentId])
+    const pc = await plainCookie(pupil.userId)
+    const base = "/lecturer/teaching/notices"
+    const titles = (list: { title: string }[]) => list.map((n) => n.title).filter((t) => t.startsWith("N:")).sort()
+
+    const empty = await get(base, c)
+    eq([empty.status, empty.json.courses.map((x: { name: string }) => x.name), empty.json.posted], [200, ["Notice Mine"], []])
+    eq((await get(base)).status, 401)
+    eq((await get(base, pc)).status, 403)
+
+    eq((await post(base, { courseId: theirs, title: "N: not mine", body: "x" }, c)).status, 404)
+    eq((await post(base, { courseId: mine, title: "  ", body: "x" }, c)).status, 400)
+    eq((await post(base, { courseId: mine, title: "N: old", body: "x", expiresAt: "2020-01-01T00:00:00Z" }, c)).status, 400)
+    eq((await post(base, { courseId: mine, title: "N: extra", body: "x", branchId: b2 }, c)).status, 400)
+    const made = await post(base, { courseId: mine, title: "N: bring books", body: "Bring them." }, c)
+    eq(made.status, 201)
+    const stored = (await q(`SELECT n.branch_id, n.author_id, t.target_type, t.target_id FROM notice n JOIN notice_target t ON t.notice_id = n.id WHERE n.id = $1`, [made.json.id]))
+    eq(stored.map((r) => [r.branch_id, r.author_id, r.target_type, r.target_id]), [[b1, lu, "course", mine]])
+    eq((await get("/student/notices", pc)).json.notices.filter((n: { title: string }) => n.title === "N: bring books").length, 1)
+
+    // Office notices: to the lecturer role and to the course reach them, to another role, another course or once over do not.
+    const office = async (title: string, type: string, targetId: string | null, expires: string | null = null) => {
+      const n = await id(`INSERT INTO notice (author_id, title, body, published_at, expires_at) VALUES ($1,$2,'b', now() - interval '2 days', $3)`, [root, title, expires])
+      await q(`INSERT INTO notice_target (notice_id, target_type, target_id) VALUES ($1,$2,$3)`, [n, type, targetId])
+      return n
+    }
+    const roleId = async (name: string) => (await q(`SELECT id FROM role WHERE name = $1`, [name]))[0]!.id as string
+    const forCourse = await office("N: for the course", "course", mine)
+    await office("N: for teachers", "role", await roleId("lecturer"))
+    await office("N: for another role", "role", (await q(`SELECT id FROM role WHERE name <> 'lecturer' LIMIT 1`))[0]!.id as string)
+    await office("N: for another course", "course", theirs)
+    await office("N: over", "course", mine, new Date(Date.now() - 60_000).toISOString())
+    const view = (await get(base, c)).json
+    eq([titles(view.posted), titles(view.received)], [["N: bring books"], ["N: for teachers", "N: for the course"]])
+    eq(view.received.find((n: { title: string }) => n.title === "N: for the course").courses, ["Notice Mine"])
+    eq(titles((await get(base, oc)).json.received), ["N: for another course", "N: for teachers"])
+
+    // Only their own can be changed or removed.
+    const at = `${base}/${made.json.id}`
+    const words = { title: "N: bring two books", body: "Both." }
+    eq((await call("PATCH", at, { body: words, cookie: oc })).status, 404)
+    eq((await call("DELETE", at, { cookie: oc })).status, 404)
+    eq((await call("PATCH", `${base}/${forCourse}`, { body: words, cookie: c })).status, 404)
+    eq((await call("DELETE", `${base}/${forCourse}`, { cookie: c })).status, 404)
+    eq((await call("PATCH", at, { body: words, cookie: c })).status, 200)
+    eq(titles((await get(base, c)).json.posted), ["N: bring two books"])
+
+    // Moved off the course, they can no longer see or touch what they posted there.
+    await q(`DELETE FROM course_lecturer WHERE course_id = $1 AND lecturer_id = $2`, [mine, lec])
+    eq((await get(base, c)).json.posted, [])
+    eq((await call("DELETE", at, { cookie: c })).status, 404)
+    await q(`INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2)`, [mine, lec])
+
+    // Without the permission, reading stays and writing stops.
+    const permission = `(SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'lecturer' AND p.code = 'notices.manage')`
+    await q(`DELETE FROM role_permission WHERE (role_id, permission_id) IN ${permission}`)
+    eq((await post(base, { courseId: mine, title: "N: no", body: "x" }, c)).status, 403)
+    eq((await call("PATCH", at, { body: words, cookie: c })).status, 403)
+    eq((await call("DELETE", at, { cookie: c })).status, 403)
+    eq((await get(base, c)).status, 200)
+    await q(`INSERT INTO role_permission (role_id, permission_id) ${permission.slice(1, -1)} ON CONFLICT DO NOTHING`)
+
+    eq((await call("DELETE", at, { cookie: c })).status, 200)
+    eq((await get(base, c)).json.posted, [])
+    eq((await q(`SELECT action FROM audit_log WHERE entity_id = $1 ORDER BY created_at`, [made.json.id])).map((r) => r.action), ["notice.create", "notice.update", "notice.remove"])
+  })
+
+  test("a teacher's statement shows where each amount came from", async () => {
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"commissions": true, "lecturer_portal": true}'::jsonb`)
+    const courseId = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Earned Course','program','self_paced',false)`, [await subj, b1])
+    const lu = await newUser()
+    const lec = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Earns Money', $1)`, [lu])
+    await acl.setLecturerPortal({ lecturerId: lec, enabled: true, actor: root })
+    await q(`INSERT INTO course_lecturer (course_id, lecturer_id, is_primary, share_percent) VALUES ($1,$2,true,100)`, [courseId, lec])
+    await q(`INSERT INTO commission_rule (lecturer_id, calc_type, commission_rate, effective_from) VALUES ($1,'percent',10,'2020-01-01')`, [lec])
+    const fee = await id(`INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type) VALUES ($1,$2,'Pkg',true,'one_time_package')`, [b1, courseId])
+    await q(`INSERT INTO fee_rate (fee_structure_id, amount, effective_from) VALUES ($1,'5000','2020-01-01')`, [fee])
+    const studentId = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('EARN-1','Paying Pupil','2014-05-01')`)
+    await enrollment.enrollStudent({ studentId, courseId })
+    const method = (await q(`SELECT id FROM payment_method WHERE type = 'bank_transfer'`))[0]!.id as string
+    const bank = await id(`INSERT INTO bank_account (branch_id, bank_name, account_name, account_number) VALUES ($1,'BOC','T','555')`, [b1])
+    const slipFileId = await id(`INSERT INTO file (storage_key, mime_type, size_bytes) VALUES ('slips/earn.jpg','image/jpeg',10)`)
+    const paying = createPaymentService(db, { signer: hmacSigner("s"), now, hooks: createCommissionService({ now }).hooks })
+    const sent = await paying.submitPayment({ studentId, branchId: b1, paymentMethodId: method, bankAccountId: bank, slipFileId, amount: "5000", paidOn: "2026-12-01", referenceNo: "EARN-REF", submittedBy: root })
+    await paying.verifyPayment({ paymentId: sent.id, verifiedBy: root })
+    await q(`UPDATE commission_entry SET created_at = '2027-02-01T10:00:00Z' WHERE lecturer_id = $1`, [lec])
+    const made = await payouts.createPayout({ lecturerId: lec, periodEnd: "2027-03-01", createdBy: root })
+    if (made.status !== "created") throw new Error("expected a payout")
+    const c = await plainCookie(lu)
+    eq((await get(`/lecturer/payouts/${made.payout.id}/statement`, c)).status, 404, "a draft")
+    await payouts.approvePayout({ payoutId: made.payout.id, approvedBy: root })
+    const { entries } = (await get(`/lecturer/payouts/${made.payout.id}/statement`, c)).json
+    eq(entries.length, 1)
+    const { id: _id, itemDescription: _d, ...line } = entries[0]
+    eq(line, { type: "accrual", courseName: "Earned Course", studentNo: "EARN-1", studentName: "Paying Pupil", paidOn: "2026-12-01", collected: "5000.00", commission: "500.00", yours: "4500.00" })
+  })
+
+  test("students and parents read their own record, and only theirs", async () => {
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"parent_portal": true}'::jsonb`)
+    const [su, pu] = [await newUser(), await newUser()]
+    const pupil = await id(`INSERT INTO student (user_id, student_no, full_name, date_of_birth, gender, contact_phone) VALUES ($1,'PROF-1','Profile Pupil','2014-05-01','female','0770000001')`, [su])
+    const sibling = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('PROF-2','Another Pupil','2012-05-01')`)
+    await q(`INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true)`, [pupil, b1])
+    const grade = await id(`INSERT INTO grade_level (name, stage, ordinal) VALUES ('Profile Grade','primary',901)`)
+    await q(`INSERT INTO student_level (student_id, grade_level_id, from_date) VALUES ($1,$2,'2026-01-01')`, [pupil, grade])
+    const g = await id(`INSERT INTO guardian (user_id, full_name, phone, address, portal_enabled) VALUES ($1,'Profile Parent','0770000002','1 Lake Road',true)`, [pu])
+    const other = await id(`INSERT INTO guardian (full_name, phone, address, nic) VALUES ('Second Parent','0770000003','Elsewhere','999999999V')`)
+    await q(`INSERT INTO student_guardian (student_id, guardian_id, relationship, is_primary) VALUES ($1,$2,'mother',true), ($1,$3,'father',false), ($4,$2,'mother',true)`, [pupil, g, other, sibling])
+    const [sc, pc] = [await plainCookie(su), await plainCookie(pu)]
+
+    const mine = await get("/student/profile", sc)
+    eq([mine.status, mine.json.fullName, mine.json.studentNo, mine.json.phone, mine.json.gender], [200, "Profile Pupil", "PROF-1", "0770000001", "female"])
+    eq(mine.json.branches.map((b: { isPrimary: boolean }) => b.isPrimary), [true])
+    eq(mine.json.grades, [{ grade: "Profile Grade", from: "2026-01-01", to: null }])
+    eq(mine.json.guardians, [
+      { fullName: "Profile Parent", relationship: "mother", phone: "0770000002", isPrimary: true },
+      { fullName: "Second Parent", relationship: "father", phone: "0770000003", isPrimary: false },
+    ])
+    eq(JSON.stringify(mine.json).includes("qr"), false, "no QR token")
+
+    const parent = await get("/parent/profile", pc)
+    eq([parent.status, parent.json.fullName, parent.json.address], [200, "Profile Parent", "1 Lake Road"])
+    eq(parent.json.children.map((c: { studentNo: string }) => c.studentNo), ["PROF-2", "PROF-1"])
+    eq(JSON.stringify(parent.json).includes("Second Parent"), false, "nothing about the other parent")
+
+    eq((await get("/student/profile")).status, 401)
+    eq((await get("/parent/profile")).status, 401)
+    eq((await get("/student/profile", pc)).status, 403)
+    eq((await get("/parent/profile", sc)).status, 403)
+    // Later tests list every grade level.
+    await q(`DELETE FROM student_level WHERE grade_level_id = $1`, [grade])
+    await q(`DELETE FROM grade_level WHERE id = $1`, [grade])
+  })
+
+  test("the lecturer portal is told which switched pages it has", async () => {
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"lecturer_portal": true, "online_exams": true, "commissions": false}'::jsonb`)
+    const lu = await newUser()
+    const lec = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Sees Menu', $1)`, [lu])
+    await acl.setLecturerPortal({ lecturerId: lec, enabled: true, actor: root })
+    const c = await plainCookie(lu)
+    eq((await get("/lecturer/teaching/features", c)).json, { onlineExams: true, commissions: false })
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"online_exams": false, "commissions": true}'::jsonb`)
+    eq((await get("/lecturer/teaching/features", c)).json, { onlineExams: false, commissions: true })
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"online_exams": true}'::jsonb`)
+    eq((await get("/lecturer/teaching/features")).status, 401)
+    eq((await get("/lecturer/teaching/features", await plainCookie(await newUser()))).status, 403)
+  })
+
+  test("a teacher runs their own exams, and releasing stays with the office", async () => {
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"online_exams": true, "lecturer_portal": true}'::jsonb`)
+    const courseId = await id(
+      `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,'Exam Course','class','scheduled',true)`,
+      [await subj, b1]
+    )
+    const [lu, ou] = [await newUser(), await newUser()]
+    const lec = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Sets Exams', $1)`, [lu])
+    const other = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Sets Others', $1)`, [ou])
+    for (const l of [lec, other]) await acl.setLecturerPortal({ lecturerId: l, enabled: true, actor: root })
+    await q(`INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2)`, [courseId, lec])
+    const [c, oc] = [await plainCookie(lu), await plainCookie(ou)]
+    const pupil = await enrolledStudent(courseId)
+    const base = "/lecturer"
+
+    // A question with a picture, uploaded and read back only by its owner.
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1])
+    const started = await post(`${base}/questions/uploads`, { type: "image/png", size: png.length }, c)
+    eq(started.status, 200)
+    eq((await fetch(started.json.url, { method: "PUT", headers: started.json.headers, body: png })).status, 200)
+    const done = await post(`${base}/questions/uploads/complete`, { token: started.json.token }, c)
+    eq(done.status, 201)
+    const made = await post(`${base}/questions`, { body: "Two and two?", options: [{ body: "4", isCorrect: true }, { body: "5", isCorrect: false }], imageFileId: done.json.fileId }, c)
+    eq(made.status, 201)
+    const qid = made.json.question.id as string
+    eq((await get(`${base}/questions`, c)).json.total, 1)
+    eq((await get(`${base}/questions`, oc)).json.total, 0)
+    eq((await get(`${base}/questions/${qid}`, c)).json.question.options.length, 2)
+    eq((await get(`${base}/questions/${qid}`, oc)).status, 404)
+    eq((await get(`${base}/questions/${qid}/image`, c)).status, 200)
+    eq((await get(`${base}/questions/${qid}/image`, oc)).status, 404)
+
+    const paper = { title: "Term paper", mode: "paper", courseIds: [courseId], examDate: "2027-03-01", maxMarks: "50" }
+    for (const resultsVisibility of ["after_release", "immediate"]) eq((await post(`${base}/exams`, { ...paper, resultsVisibility }, c)).status, 403)
+    const exam = await post(`${base}/exams`, paper, c)
+    eq(exam.status, 201)
+    eq(exam.json.exam.resultsVisibility, "manual")
+    const at = `${base}/exams/${exam.json.exam.id}`
+    eq((await post(`${at}/publish`, {}, c)).status, 200)
+    eq((await get(`${base}/exams`, c)).json.exams.map((e: { title: string }) => e.title), ["Term paper"])
+    eq((await get(`${base}/exams`, c)).json.timeZone, (await q(`SELECT timezone FROM organization`))[0]!.timezone)
+    eq((await get(`${base}/exams`, oc)).json.exams, [])
+    for (const path of [at, `${at}/roster`, `${at}/students/${pupil.studentId}`]) eq((await get(path, oc)).status, 404)
+
+    const entry = (marks: string) => ({ entries: [{ studentId: pupil.studentId, marks }] })
+    eq((await post(`${at}/marks`, entry("30"), c)).status, 200)
+    eq((await post(`${at}/marks`, entry("31"), c)).status, 200)
+    const roster = await get(`${at}/roster`, c)
+    eq([roster.json.rows[0].marks, roster.json.rows[0].state], ["31.00", "unreleased"])
+    eq((await get(`${at}/students/${pupil.studentId}`, c)).status, 200)
+
+    eq((await post(`${at}/close`, {}, c)).status, 200)
+    // Even a lecturer role that was given the release permission cannot release from the portal.
+    await q(`INSERT INTO role_permission (role_id, permission_id) SELECT r.id, p.id FROM role r, permission p WHERE r.name = 'lecturer' AND p.code = 'exams.release'`)
+    eq((await post(`${at}/release`, {}, c)).status, 403)
+    await q(`DELETE FROM role_permission USING role r, permission p WHERE role_permission.role_id = r.id AND role_permission.permission_id = p.id AND r.name = 'lecturer' AND p.code = 'exams.release'`)
+    await q(`UPDATE exam_result SET released_at = now() WHERE exam_id = $1`, [exam.json.exam.id])
+    const changed = await post(`${at}/marks`, { ...entry("40"), reason: "mistake" }, c)
+    eq([changed.status, changed.json.error.code], [403, "forbidden"])
+    eq((await post(`${at}/override`, { studentId: pupil.studentId, marks: "40", reason: "mistake" }, c)).status, 403)
+    eq((await q(`SELECT marks::text AS marks FROM exam_result WHERE exam_id = $1`, [exam.json.exam.id]))[0], { marks: "31.00" })
+
+    await acl.setLecturerPortal({ lecturerId: lec, enabled: false, actor: root })
+    for (const path of [`${base}/exams`, `${base}/questions`, at]) eq((await get(path, c)).status === 200, false)
+  })
+
   test("a lecturer reads their own courses and students, and nobody else's", async () => {
     const make = async (name: string) =>
       id(
-        `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,$3,'class','scheduled',false)`,
+        `INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled) VALUES ($1,$2,$3,'class','scheduled',true)`,
         [await subj, b1, name]
       )
     const [mine, theirs] = [await make("Taught by me"), await make("Taught by another")]
@@ -2095,6 +2414,20 @@ describe("attendance, lecturer portal and exams", () => {
     eq(Object.keys(roster.json.students[0]).sort(), ["enrollmentId", "fullName", "intakeName", "startsOn", "studentNo"])
     eq((await get(`/lecturer/teaching/courses/${theirs}/students`, cookie)).status, 404)
     for (const path of ["dashboard", "timetable", "profile"]) eq((await get(`/lecturer/teaching/${path}`, cookie)).status, 200)
+
+    const today = new Date().toISOString().slice(0, 10)
+    // The shared fixture enrols from a later year; this register is taken today.
+    await q(`UPDATE enrollment SET access_starts_on = '2026-01-01' WHERE course_id = $1`, [mine])
+    const body = { courseId: mine, sessionDate: today, startsAt: "09:00", endsAt: "10:00" }
+    eq((await post("/lecturer/teaching/classes", { ...body, courseId: theirs }, cookie)).status, 404)
+    const made = await post("/lecturer/teaching/classes", body, cookie)
+    eq(made.status, 201)
+    const at = `/lecturer/teaching/classes/${made.json.id}`
+    const register = await get(`${at}/register`, cookie)
+    eq(register.status, 200)
+    eq((await post(`${at}/mark`, { entries: [{ studentId: register.json.students[0].studentId, status: "present" }] }, cookie)).status, 200)
+    eq((await post(`${at}/cancel`, {}, cookie)).status === 200, false)
+    eq((await get(`/lecturer/teaching/classes?month=${today.slice(0, 7)}`, cookie)).json.classes.length, 1)
 
     const sc = await plainCookie(pupil.userId)
     for (const path of ["dashboard", "courses", `courses/${mine}/students`, "timetable", "profile"]) {
@@ -3578,6 +3911,15 @@ describe("fee exceptions, promotion and payouts", () => {
     eq((await get(`/admin/payouts/${approved}`, c1)).status, 403)
     eq((await get("/lecturer/payouts")).status, 401)
 
+    // Where each amount came from: their own approved payout only, and nothing about who approved it or how it was paid.
+    const statement = await get(`/lecturer/payouts/${approved}/statement`, c1)
+    eq([statement.status, statement.json], [200, { entries: [] }])
+    for (const no of [draft, theirs]) eq((await get(`/lecturer/payouts/${no}/statement`, c1)).status, 404)
+    eq((await get(`/lecturer/payouts/${approved}/statement`)).status, 401)
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"commissions": false}'::jsonb`)
+    for (const path of ["", `/${approved}`, `/${approved}/statement`]) eq((await get(`/lecturer/payouts${path}`, c1)).json.error.code, "module_disabled", path)
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"commissions": true}'::jsonb`)
+
     // a teacher's messages: their own list, strict writes, and nobody else's way in
     eq((await get("/lecturer/messages", c1)).json.threads, [])
     eq((await get("/lecturer/messages/unread", c1)).json.unread, 0)
@@ -3862,7 +4204,7 @@ describe("content management", () => {
       200
     )
     eq((await get("/lecturer/content/handovers", c1)).status, 404)
-    eq((await get("/lecturer/content/items", c1)).status, 404)
+    eq((await get("/lecturer/content/items", c1)).status, 200)
   })
 
   test("staff list content only in branches where they hold content.manage; students buy and cancel only their own purchases", async () => {

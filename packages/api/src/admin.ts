@@ -239,7 +239,7 @@ export function createAdminRoutes({ db, auth, acl, accessAdmin, payments, conten
   addOrganizationRoutes(app, { organization });
   addGradeLevelRoutes(app, { gradeLevels });
   addSubjectRoutes(app, { subjects });
-  addLecturerRoutes(app, { lecturers });
+  addLecturerRoutes(app, { lecturers, auth, acl });
   addCourseRoutes(app, { courses });
   addTermRoutes(app, { terms });
   addIntakeRoutes(app, { intakes });

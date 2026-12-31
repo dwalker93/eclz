@@ -12,6 +12,7 @@ function setup(over: Partial<JobServices> = {}) {
     dispatchQueued: async (i) => (calls.push(`dispatch:${i.limit}:${i.budgetMs}`), { attempted: 3, sent: 2, failed: 1, unconfirmed: 0, lost: 0, expired: 0 }),
     runOverdueJob: async () => (calls.push("overdue"), { date: "2027-03-10", students: 4, markedOverdue: 1, errors: [] }),
     runDueSoonJob: async () => (calls.push("dueSoon"), { created: 5, note: "free text is dropped" }),
+    finalizeExpiredAttempts: async () => (calls.push("exams"), 2),
     ...over,
   };
   const app = new Hono();
@@ -32,7 +33,7 @@ describe("job routes: authentication", () => {
   test("a missing, wrong, partial or oddly formed secret is 401 and runs nothing", async () => {
     const { calls, post } = setup();
     for (const auth of [null, "", `Bearer ${SECRET}x`, `Bearer ${SECRET.slice(1)}`, "Bearer ", `Basic ${SECRET}`, SECRET, `bearer ${SECRET}`]) {
-      for (const path of ["/dispatch", "/daily"]) {
+      for (const path of ["/dispatch", "/exams", "/daily"]) {
         const r = await post(path, { auth });
         eq([r.status, r.json.error.code], [401, "unauthenticated"], `${path} with ${JSON.stringify(auth)}`);
       }
@@ -73,6 +74,22 @@ describe("job routes: dispatch", () => {
     const r = await post("/dispatch");
     eq([r.status, r.json.error.code], [500, "internal_error"]);
     eq(JSON.stringify(r.json).includes("hunter2"), false, "no leak");
+  });
+});
+
+describe("job routes: exams", () => {
+  test("ends the overdue attempts and reports how many; nothing else runs", async () => {
+    const { calls, post } = setup();
+    const r = await post("/exams");
+    eq([r.status, r.json], [200, { ok: true, finalized: 2 }]);
+    eq(calls, ["exams"]);
+  });
+
+  test("a failure is a 500 with no detail", async () => {
+    const { post } = setup({ finalizeExpiredAttempts: async () => Promise.reject(new Error("attempt of Nimal Perera")) });
+    const r = await post("/exams");
+    eq([r.status, r.json.error.code], [500, "internal_error"]);
+    eq(JSON.stringify(r.json).includes("Nimal"), false, "no leak");
   });
 });
 
@@ -128,7 +145,7 @@ describe("summarize", () => {
 describe("createJobApp", () => {
   test("serves the routes under its base path, maps errors, and answers 404 elsewhere", async () => {
     const { calls } = setup();
-    const jobs: JobServices = { dispatchQueued: async (i) => (calls.push(`d${i.limit}`), {}), runOverdueJob: async () => ({}), runDueSoonJob: async () => ({}) };
+    const jobs: JobServices = { dispatchQueued: async (i) => (calls.push(`d${i.limit}`), {}), runOverdueJob: async () => ({}), runDueSoonJob: async () => ({}), finalizeExpiredAttempts: async () => 0 };
     const app = createJobApp({ jobs, secret: SECRET, basePath: "/api/internal/jobs" });
     const call = (path: string, auth?: string) => app.request(path, { method: "POST", headers: auth ? { authorization: auth } : {} });
     const unauth = await call("/api/internal/jobs/dispatch");

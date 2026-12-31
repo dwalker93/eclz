@@ -14,7 +14,6 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@workspace/ui/components/breadcrumb"
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   DropdownMenu,
@@ -28,7 +27,6 @@ import {
 import {
   Sidebar,
   SidebarContent,
-  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -42,13 +40,11 @@ import {
 import { Separator } from "@workspace/ui/components/separator"
 import { cn } from "@workspace/ui/lib/utils"
 import {
-  BellIcon,
   GraduationCapIcon,
   LogOutIcon,
   MoonIcon,
   PresentationIcon,
   SettingsIcon,
-  SparklesIcon,
   SunIcon,
   UserRoundIcon,
   UsersRoundIcon,
@@ -56,24 +52,16 @@ import {
 } from "lucide-react"
 
 import { api, ApiError } from "@/lib/api-client"
-import { ParentChildSwitcher } from "@/components/parent-child-switcher"
+import { menuFor, switchedOff, type LecturerFeatures } from "@/lib/lecturer-features"
+import { initialsOf } from "@/lib/profile"
+import { useLoad } from "@/lib/use-load"
 import { MessagesCount } from "@/components/school/messages-count"
 import { NotificationBell } from "@/components/school/notification-bell"
-import { lecturer } from "@/lib/lecturer-portal-data"
 import { lecturerNav } from "@/lib/lecturer-navigation"
-import { parent, parentChildren } from "@/lib/parent-portal-data"
 import { parentNav } from "@/lib/parent-navigation"
-import { student } from "@/lib/student-portal-data"
 import { studentNav, type PortalNavGroup } from "@/lib/student-navigation"
 
 export type PortalRole = "student" | "lecturer" | "parent"
-
-/** The pages that show the signed-in person's real records. The shell shows nothing made up around them. */
-const LIVE_PAGES = new Set([
-  ...["", "/courses", "/timetable", "/profile", "/messages"].map((p) => `/portal/lecturer${p}`),
-  ...["", "/courses", "/timetable", "/attendance", "/billing", "/notices", "/notifications", "/messages", "/exams", "/materials"].map((p) => `/portal/student${p}`),
-  ...["", "/children", "/courses", "/timetable", "/attendance", "/billing", "/receipts", "/notices", "/notifications", "/messages", "/exams"].map((p) => `/portal/parent${p}`),
-])
 
 type PortalShellConfig = {
   role: PortalRole
@@ -81,17 +69,10 @@ type PortalShellConfig = {
   homeHref: string
   nav: PortalNavGroup[]
   brandIcon: LucideIcon
-  identity: {
-    fullName: string
-    initials: string
-    /** Secondary line shown under the name, e.g. "STU-2024-0114 · Grade 8". */
-    meta: string
-  }
   /** Role-specific My Profile page. */
   profileHref: string
   /** Shared account settings page, carrying the active role. */
   settingsHref: string
-  footerCopy: string
 }
 
 const portalShellConfigs: Record<PortalRole, PortalShellConfig> = {
@@ -101,15 +82,8 @@ const portalShellConfigs: Record<PortalRole, PortalShellConfig> = {
     homeHref: "/portal/student",
     nav: studentNav,
     brandIcon: GraduationCapIcon,
-    identity: {
-      fullName: student.fullName,
-      initials: student.initials,
-      meta: `${student.studentNo} · ${student.grade}`,
-    },
     profileHref: "/portal/student/profile",
     settingsHref: "/portal/account/settings?role=student",
-    footerCopy:
-      "Dashboard, My Courses, Timetable, Attendance, Learning Materials, Exams & Results, Invoices & Payments, Notices, Messages and My Profile are available. Other portal pages are planned for later steps.",
   },
   lecturer: {
     role: "lecturer",
@@ -117,15 +91,8 @@ const portalShellConfigs: Record<PortalRole, PortalShellConfig> = {
     homeHref: "/portal/lecturer",
     nav: lecturerNav,
     brandIcon: PresentationIcon,
-    identity: {
-      fullName: lecturer.fullName,
-      initials: lecturer.initials,
-      meta: `${lecturer.lecturerNo} · ${lecturer.designation}`,
-    },
     profileHref: "/portal/lecturer/profile",
     settingsHref: "/portal/account/settings?role=lecturer",
-    footerCopy:
-      "Dashboard, My Courses, Timetable & Sessions, Attendance, Learning Materials, Exams, Question Bank, Results, Notices, Messages, My Earnings and My Profile are available. Other lecturer pages are planned for later steps.",
   },
   parent: {
     role: "parent",
@@ -133,15 +100,8 @@ const portalShellConfigs: Record<PortalRole, PortalShellConfig> = {
     homeHref: "/portal/parent",
     nav: parentNav,
     brandIcon: UsersRoundIcon,
-    identity: {
-      fullName: parent.fullName,
-      initials: parent.initials,
-      meta: `Guardian · ${parentChildren.length} linked children`,
-    },
     profileHref: "/portal/parent/profile",
     settingsHref: "/portal/account/settings?role=parent",
-    footerCopy:
-      "Dashboard, My Children, Courses, Timetable, Attendance, Exams & Results, Invoices & Payments, Receipts, Notices, Messages, Notifications and My Profile are available.",
   },
 }
 
@@ -215,26 +175,17 @@ function PortalSidebar({ config }: { config: PortalShellConfig }) {
         </nav>
       </SidebarContent>
 
-      <SidebarFooter className="border-t">
-        <div className={cn("rounded-lg border bg-muted/30 p-3", LIVE_PAGES.has(pathname) && "hidden")}>
-          <p className="flex items-center gap-1.5 text-xs font-medium">
-            <SparklesIcon className="size-3.5" aria-hidden="true" />
-            Demo preview
-          </p>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            {config.footerCopy}
-          </p>
-        </div>
-      </SidebarFooter>
     </Sidebar>
   )
 }
 
-function PortalHeader({ config: sample }: { config: PortalShellConfig }) {
+/** The signed-in person's name for the header. Until it is read, or if it cannot be, nobody is named. */
+const PROFILE_PATHS: Record<PortalRole, string> = { student: "/student/profile", parent: "/parent/profile", lecturer: "/lecturer/teaching/profile" }
+
+function PortalHeader({ config }: { config: PortalShellConfig }) {
   const pathname = usePathname()
-  const live = LIVE_PAGES.has(pathname)
-  // A live page must not sit under the sample person's name.
-  const config = live ? { ...sample, identity: { fullName: "My account", initials: "ME", meta: "" } } : sample
+  const { data: who } = useLoad<{ fullName: string; studentNo?: string }>(PROFILE_PATHS[config.role])
+  const identity = who ? { fullName: who.fullName, initials: initialsOf(who.fullName), meta: who.studentNo ?? "" } : { fullName: "My account", initials: "ME", meta: "" }
   const { resolvedTheme, setTheme } = useTheme()
   const [mounted, setMounted] = useState(false)
 
@@ -285,36 +236,11 @@ function PortalHeader({ config: sample }: { config: PortalShellConfig }) {
               </BreadcrumbItem>
             </BreadcrumbList>
           </Breadcrumb>
-          {config.role === "parent" && !live ? (
-            <div className="hidden md:block">
-              <ParentChildSwitcher />
-            </div>
-          ) : null}
-          <Badge
-            variant="outline"
-            className={cn(
-              "hidden rounded-full",
-              live ? "" : config.role === "parent" ? "xl:inline-flex" : "md:inline-flex"
-            )}
-          >
-            Demo preview
-          </Badge>
         </div>
 
         <div className="flex items-center gap-1.5">
-          {config.role === "lecturer" ? (
-            // Lecturers have no alerts page yet: on a live page there is nothing honest to show here.
-            live ? null : <a
-              href="/portal/lecturer#recent-notices"
-              aria-label="Go to recent notices"
-              className="relative inline-flex size-10 items-center justify-center rounded-md text-sm font-medium transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-            >
-              <BellIcon className="size-5" aria-hidden="true" />
-              <span className="absolute top-2 right-2.5 size-2 rounded-full bg-primary ring-2 ring-card" />
-            </a>
-          ) : (
-            <NotificationBell who={config.role} />
-          )}
+          {/* Lecturers have no alerts page. */}
+          {config.role === "lecturer" ? null : <NotificationBell who={config.role} />}
 
           <Button
             variant="ghost"
@@ -339,11 +265,11 @@ function PortalHeader({ config: sample }: { config: PortalShellConfig }) {
                 <Button
                   variant="ghost"
                   size="icon-lg"
-                  aria-label={`Account menu for ${config.identity.fullName}`}
+                  aria-label={`Account menu for ${identity.fullName}`}
                 >
                   <Avatar className="size-[inherit] rounded-[inherit] after:rounded-[inherit]">
                     <AvatarFallback className="rounded-[inherit] text-xs">
-                      {config.identity.initials}
+                      {identity.initials}
                     </AvatarFallback>
                   </Avatar>
                 </Button>
@@ -353,14 +279,14 @@ function PortalHeader({ config: sample }: { config: PortalShellConfig }) {
               <DropdownMenuGroup>
                 <DropdownMenuLabel className="flex items-center gap-3 px-2 py-2 font-normal">
                   <Avatar size="lg">
-                    <AvatarFallback>{config.identity.initials}</AvatarFallback>
+                    <AvatarFallback>{identity.initials}</AvatarFallback>
                   </Avatar>
                   <div className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate text-sm font-semibold text-foreground">
-                      {config.identity.fullName}
+                      {identity.fullName}
                     </span>
                     <span className="truncate text-xs text-muted-foreground">
-                      {config.identity.meta}
+                      {identity.meta}
                     </span>
                   </div>
                 </DropdownMenuLabel>
@@ -392,12 +318,19 @@ function PortalHeader({ config: sample }: { config: PortalShellConfig }) {
           </DropdownMenu>
         </div>
       </div>
-      {config.role === "parent" && !live ? (
-        <div className="border-t px-4 py-2 sm:px-6 md:hidden">
-          <ParentChildSwitcher variant="bar" />
-        </div>
-      ) : null}
     </header>
+  )
+}
+
+function NotAvailable({ home }: { home: string }) {
+  return (
+    <main className="mx-auto flex w-full max-w-4xl flex-col gap-3 p-4 sm:p-6">
+      <h1 className="text-2xl font-semibold">Not available</h1>
+      <p className="text-sm text-muted-foreground">This feature is switched off. Contact the office if you think you should have it.</p>
+      <Link href={home} className="text-sm font-medium underline underline-offset-4">
+        Back to the dashboard
+      </Link>
+    </main>
   )
 }
 
@@ -409,14 +342,21 @@ export function PortalShell({
   children: React.ReactNode
 }) {
   const config = portalShellConfigs[role]
+  const pathname = usePathname()
+  // Only the lecturer portal has pages that a switch takes away. Read again on each page, as the office may have changed it.
+  const { data: features, error, reload } = useLoad<LecturerFeatures>(role === "lecturer" ? "/lecturer/teaching/features" : null)
+  useEffect(() => {
+    reload()
+  }, [pathname, reload])
+  const menu = role === "lecturer" ? { ...config, nav: menuFor(config.nav, features, error !== undefined) } : config
 
   return (
     <div className="flex min-h-dvh w-full">
       <SidebarProvider className="min-w-0">
-        <PortalSidebar config={config} />
+        <PortalSidebar config={menu} />
         <div className="flex min-w-0 flex-1 flex-col">
           <PortalHeader config={config} />
-          {children}
+          {switchedOff(pathname, features) ? <NotAvailable home={config.homeHref} /> : children}
         </div>
       </SidebarProvider>
     </div>

@@ -18,6 +18,7 @@ import {
 } from "lucide-react"
 
 import { LecturerPortalBadge } from "@/components/lecturers/lecturer-portal-badge"
+import { LecturerPortalSection } from "@/components/lecturers/lecturer-portal-section"
 import type { LecturerRow } from "@/hooks/lecturers/types"
 import { getInitials } from "@/lib/students-data"
 
@@ -131,19 +132,27 @@ export function LecturerDetailSheet({
 
               <section className="flex flex-col gap-3">
                 <SectionHeading icon={<Link2Icon />} title="Portal account" />
-                <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
-                  <ProfileField
-                    label="Linked login"
-                    value={lecturer.hasAccount ? "Yes" : "None"}
+                {onEdit ? (
+                  <LecturerPortalSection
+                    key={lecturer.id}
+                    lecturerId={lecturer.id}
+                    portalEnabled={lecturer.portalEnabled}
                   />
-                  <ProfileField
-                    label="Portal access"
-                    value={lecturer.portalEnabled ? "Enabled" : "Off"}
-                  />
-                </dl>
+                ) : (
+                  <dl className="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border p-4 sm:grid-cols-2">
+                    <ProfileField
+                      label="Linked login"
+                      value={lecturer.hasAccount ? "Yes" : "None"}
+                    />
+                    <ProfileField
+                      label="Portal access"
+                      value={lecturer.portalEnabled ? "Enabled" : "Off"}
+                    />
+                  </dl>
+                )}
                 <p className="text-xs text-muted-foreground">
-                  Read only here. Turning the portal off never removes the
-                  profile, course history or commissions.
+                  Turning the portal off never removes the profile, course
+                  history or commissions.
                 </p>
               </section>
             </div>

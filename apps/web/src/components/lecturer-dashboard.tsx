@@ -55,9 +55,14 @@ function Dashboard() {
           </ul>
         </section>
       ) : null}
-      <Link href="/portal/lecturer/timetable" className="text-sm font-medium underline underline-offset-4">
-        See the week
-      </Link>
+      <div className="flex flex-wrap gap-4 text-sm font-medium">
+        <Link href="/portal/lecturer/attendance" className="underline underline-offset-4">
+          Take attendance
+        </Link>
+        <Link href="/portal/lecturer/timetable" className="underline underline-offset-4">
+          See the week
+        </Link>
+      </div>
     </div>
   )
 }

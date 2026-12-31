@@ -150,3 +150,34 @@ describe("updating", () => {
     eq(await audit("lecturer.update") >= 3, true);
   });
 });
+
+describe("giving a lecturer a login", () => {
+  const userOf = async (lecturerId: string) => (await q(`SELECT u.email, u.username, u.name FROM lecturer l JOIN "user" u ON u.id = l.user_id WHERE l.id = $1`, [lecturerId]))[0];
+  const fresh = async (name: string) => (await lecturers.create({ actor: root, fullName: name, branchIds: [bA] })).id;
+
+  test("an email or a username makes a new account without a password, once, and it is audited", async () => {
+    const lecturerId = await fresh("Needs Login");
+    eq(await lecturers.loginOf({ actor: root, lecturerId }), null);
+    await lecturers.grantLogin({ actor: root, lecturerId, email: " New.Teacher@Example.com ", username: "newteacher" });
+    eq(await lecturers.loginOf({ actor: root, lecturerId }), { email: "new.teacher@example.com", username: "newteacher", hasPassword: false });
+    eq((await userOf(lecturerId))!.name, "Needs Login");
+    eq(await audit("lecturer.grant_login"), 1);
+    await fails("invalid_input", () => lecturers.grantLogin({ actor: root, lecturerId, username: "second" }));
+  });
+
+  test("an existing account is never attached, and bad input is refused", async () => {
+    const lecturerId = await fresh("Wants Another");
+    const taken = await newUser();
+    const [u] = await q(`SELECT email FROM "user" WHERE id = $1`, [taken]);
+    for (const input of [{ email: String(u!.email) }, {}, { email: "not-an-email" }, { username: "ab" }, { username: "a@b" }, { username: "parent-0771234567" }]) {
+      await fails("invalid_input", () => lecturers.grantLogin({ actor: root, lecturerId, ...input }));
+    }
+    eq(await userOf(lecturerId), undefined);
+  });
+
+  test("needs lecturers.manage for all branches, to do or to look", async () => {
+    const lecturerId = await fresh("Not Yours");
+    await fails("forbidden", () => lecturers.grantLogin({ actor: staffA, lecturerId, username: "sneaky" }));
+    await fails("forbidden", () => lecturers.loginOf({ actor: staffA, lecturerId }));
+  });
+});

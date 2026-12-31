@@ -1819,3 +1819,102 @@ First of five lecturer portal slices. These four pages now read real data. No mi
 - **Profile:** view only, apart from changing the password (which signs out other devices).
 - Routes: `GET /lecturer/teaching/{dashboard,courses,courses/:id/students,timetable,profile}`, lecturer portal only.
 - Still sample pages for teachers: attendance, materials, exams, question bank, results, notices and earnings.
+
+## 2026-12-29: lecturer portal, attendance
+
+Second of five lecturer portal slices. The Attendance page now works. No migration.
+
+- **Own courses only.** A class of another teacher's course answers "not found" to every action. The lecturer role's `attendance.read` and `attendance.mark` still decide.
+- **Adding a class:** for the teacher's own draft or active courses that keep attendance, with the office's rules (no duplicate time, intake of that course). An online link must be http(s). The office's weekly time for that day is offered as a start.
+- **Cancelling:** only while nothing is marked. It cannot be undone and sends no message.
+- **Marking:** the office's rules (not before the class day; absent marks tell the parents once). Only changed marks are sent, and existing notes are kept. The register shows no fee standing.
+- QR scanning is not on the teacher's page.
+- Routes: `GET|POST /lecturer/teaching/classes`, `POST .../classes/:id/{cancel,mark,mark-remaining-absent}`, `GET .../classes/:id/register`.
+
+## 2026-12-29: review fixes (portal exams, materials, messages)
+
+- At time up the exam page asks the server for the attempt (which ends it if the time has passed) and never submits by the device's clock.
+- An answer that was not saved stops the student's own Submit until it is saved or discarded.
+- A lapsed question picture can be retried; a blocked-tab file link can be renewed.
+- Reply boxes are locked while a reply is sending.
+- A paper exam still to come stays "upcoming" while its marks are unreleased.
+
+## 2026-12-29: fix, teachers could not be given portal access
+
+The organization switch only turns the lecturer portal on; no screen or route gave a teacher a login or turned their access on. The lecturer's details
+panel (Lecturers page) now does, in three steps: give a login, issue a temporary password, turn portal access on. No migration.
+
+- All of it needs `lecturers.manage` as an all-branches role.
+- A login is always a new account. An email or username that any account already uses is refused, so a staff member who also teaches needs a different one for now.
+- A temporary password is shown once, ends the account's sessions, and is refused for an account that is also other staff, a student or a parent.
+- Routes: `GET|POST /admin/lecturers/:id/login`, `POST .../temporary-password`, `POST .../portal`.
+
+## 2026-12-30: lecturer portal 3 of 5, learning materials
+
+Teachers upload files, add recording links and publish them to their own courses (`/portal/lecturer/materials`). No migration.
+
+- New on the lecturer side: `GET /lecturer/content/items`, `GET .../items/:id/file`, `POST .../uploads`, `POST .../uploads/complete`. Uploads are
+  for learning materials only, and need the `lecturer` role's `content.manage`.
+- Selling is the office's. Through the lecturer portal nothing can be priced or made "for sale", and an item already on sale cannot be edited,
+  published, archived, listed in a branch, or added to or removed from a course (adding it to a course would give it away). This narrows what the
+  server allowed before.
+- Teachers publish their own course and free items without approval. A file cannot be replaced: add it again and archive the old one.
+- With the content store switched off, items for sale are not listed for the teacher.
+
+## 2026-12-30: lecturer portal 4 of 5, question bank, exams and results
+
+Teachers write questions, set online or paper exams, publish and close them, enter paper marks and see answers (`/portal/lecturer/questions`,
+`/exams`, `/results`). No migration.
+
+- New on the lecturer side: lists and details of the teacher's own exams, rosters, one student's answers, their question bank, and picture
+  upload and viewing. Only what is theirs, even for someone who is also staff.
+- Releasing is the office's. Through the lecturer portal nothing is released or overridden, and a released result cannot be changed (this narrows
+  G8's "with a reason" to staff). Refused even if the `lecturer` role is given `exams.release`.
+- A teacher's exam is `manual` visibility by default. `after_release` is refused (the release job would publish it unasked), and `immediate` is
+  allowed for online exams only.
+- As before, exam settings cannot be edited after creation, and questions cannot be deleted.
+- Noted, not changed: nothing schedules `finalizeExpiredAttempts` or `runReleaseJob`; the job routes run only notifications and billing.
+
+## 2026-12-30: lecturer portal 5 of 5, notices and earnings
+
+Teachers read notices and post to their own classes (`/portal/lecturer/notices`) and see their payouts (`/portal/lecturer/earnings`).
+No migration.
+
+- A teacher sees live notices aimed at a role they hold or at a course they teach, and everything they posted themselves, including ones no
+  longer shown. As for staff, a notice to "all" does not reach them; the office targets the lecturer role.
+- A teacher's notice goes to one course they teach, in that course's branch. They can change its wording or remove it while they still teach
+  the course. Needs `notices.manage`. Posting is audited and queues no SMS or email, the same as an office notice.
+- Earnings show approved and paid payouts only, with each line's course, student name and number, and amounts. No drafts, no payment
+  references of students, no approver. With the `commissions` switch off the server refuses and the page says so; the menu entry stays.
+- New routes: `GET/POST /lecturer/teaching/notices`, `PATCH/DELETE /lecturer/teaching/notices/:id`, `GET /lecturer/payouts/:id/statement`.
+
+## 2026-12-31: exam attempts that run out of time are ended by a scheduled job
+
+`POST /internal/jobs/exams`, every five minutes from `apps/cron`. No migration. Redeploy the admin app first, then the Worker.
+
+- It ends and marks online attempts that are past their deadline or whose exam is closed (G6), including those of students who never come back.
+  Attempts still in time are not touched.
+- One attempt that cannot be ended no longer stops the others; the call then answers 500.
+- Releasing results is not scheduled, by decision (2026-12-31): staff release them. `runReleaseJob` stays unused, as it would release every
+  closed `after_release` and `immediate` exam, including those made with the default setting.
+
+## 2026-12-31: the lecturer menu follows the feature switches
+
+No migration. New route: `GET /lecturer/teaching/features`.
+
+- With `online_exams` off, the lecturer menu has no Exams, Question Bank or Results; with `commissions` off, no My Earnings. Opening one of
+  those addresses says the feature is not available. The server already refused their requests.
+- The student and parent menus are unchanged: with `online_exams` off their exam pages still list paper exams and scores, and with
+  `content_store` off their materials still list free and course items.
+
+## 2026-12-31: portal profiles and account settings
+
+No migration. New routes: `GET /student/profile`, `GET /parent/profile`.
+
+- Students and parents read the record the office holds; nothing is editable there. A parent signs in with their phone number, so changes stay
+  with the office. A student sees their guardians' names, relationships and phones; a parent sees nothing about another guardian. No QR token.
+- Account settings has change password (the existing `/auth/change-password`) and the theme. The notification channel switches are gone:
+  nothing stored or followed them.
+- The header shows the signed-in person's name. The demo wording and sample people are gone from the portal shell, so these files are no longer
+  used and can be deleted: `apps/web/src/components/{empty-state,parent-child-context,parent-child-switcher,portal-status-badge}.tsx` and
+  `apps/web/src/lib/{lecturer,parent,student}-portal-data.ts`.

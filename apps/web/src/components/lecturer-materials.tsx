@@ -1,1232 +1,405 @@
 "use client"
 
-import { useMemo, useState, type FormEvent } from "react"
+import { useState } from "react"
+import type { FormEvent } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@workspace/ui/components/card"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@workspace/ui/components/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@workspace/ui/components/dialog"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
-import { Separator } from "@workspace/ui/components/separator"
 import { Textarea } from "@workspace/ui/components/textarea"
-import { cn } from "@workspace/ui/lib/utils"
+
+import { LoadState } from "@/components/billing/billing-screen"
+import { LecturerPage } from "@/components/school/portal-page"
+import { Empty, selectClass } from "@/components/school/shared"
+import { api, ApiError } from "@/lib/api-client"
+import { money } from "@/lib/billing"
 import {
-  ArchiveIcon,
-  BookOpenIcon,
-  CalendarDaysIcon,
-  CircleCheckIcon,
-  Clock3Icon,
-  FileTextIcon,
-  FolderOpenIcon,
-  InfoIcon,
-  LayersIcon,
-  MapPinIcon,
-  PencilIcon,
-  PlayIcon,
-  PlusIcon,
-  RotateCcwIcon,
-  SearchXIcon,
-  ShoppingBagIcon,
-  VideoIcon,
-  type LucideIcon,
-} from "lucide-react"
+  accessText,
+  isWebLink,
+  itemStatusText,
+  MATERIAL_ACCEPT,
+  MATERIAL_HINT,
+  materialProblem,
+  uploadMaterial,
+  type TeacherItem,
+  type TeacherMaterials,
+} from "@/lib/teaching-materials"
+import { useLoad } from "@/lib/use-load"
 
-import { EmptyState } from "@/components/empty-state"
-import { PortalPageHeader } from "@/components/portal-page-header"
-import {
-  LecturerContentStatusBadge,
-  MaterialAccessBadge,
-  MaterialKindBadge,
-} from "@/components/portal-status-badge"
-import {
-  getLecturerCourseById,
-  getLecturerCourseClassLabel,
-  lecturer,
-  lecturerContentItems,
-  lecturerCourses,
-  type LecturerContentItem,
-  type LecturerContentStatus,
-  type LecturerCourse,
-} from "@/lib/lecturer-portal-data"
-import {
-  formatDisplayDate,
-  formatLkr,
-  MATERIAL_ACCESS_LABELS,
-  MATERIAL_KIND_LABELS,
-  MOCK_TODAY,
-  type MaterialAccessType,
-  type MaterialKind,
-} from "@/lib/student-portal-data"
-
-type ContentStatusFilter = "all" | LecturerContentStatus
-type ContentKindFilter = "all" | MaterialKind
-type ContentEditorState = { mode: "create" } | { mode: "edit"; itemId: string }
-
-type ContentFormValues = {
-  title: string
-  description: string
-  kind: MaterialKind
-  courseId: string
-  section: string
-  sectionOrder: number
-  accessType: MaterialAccessType
-  price?: number
-  sourceLabel: string
-}
-
-type ContentFormState = {
-  title: string
-  description: string
-  kind: MaterialKind
-  courseId: string
-  section: string
-  sectionOrder: string
-  accessType: MaterialAccessType
-  price: string
-  sourceLabel: string
-}
-
-const statusFilters: Array<{
-  value: ContentStatusFilter
-  label: string
-}> = [
-  { value: "all", label: "All" },
-  { value: "published", label: "Published" },
-  { value: "draft", label: "Drafts" },
-  { value: "archived", label: "Archived" },
-]
-
-const kindFilters: Array<{ value: ContentKindFilter; label: string }> = [
-  { value: "all", label: "All kinds" },
-  { value: "recording", label: MATERIAL_KIND_LABELS.recording },
-  { value: "file", label: MATERIAL_KIND_LABELS.file },
-  { value: "book", label: MATERIAL_KIND_LABELS.book },
-]
-
-const kindOptions: Array<{ value: MaterialKind; label: string }> = [
-  { value: "recording", label: MATERIAL_KIND_LABELS.recording },
-  { value: "file", label: MATERIAL_KIND_LABELS.file },
-  { value: "book", label: MATERIAL_KIND_LABELS.book },
-]
-
-const accessOptions: Array<{ value: MaterialAccessType; label: string }> = [
-  { value: "course_only", label: MATERIAL_ACCESS_LABELS.course_only },
-  { value: "registered", label: MATERIAL_ACCESS_LABELS.registered },
-  { value: "paid", label: MATERIAL_ACCESS_LABELS.paid },
-]
-
-const kindSourceField: Record<
-  MaterialKind,
-  { label: string; placeholder: string; hint: string }
-> = {
-  recording: {
-    label: "Recording link placeholder",
-    placeholder: "Lesson recording (demo label)",
-    hint: "No URL is opened and no recording is streamed.",
-  },
-  file: {
-    label: "File name placeholder",
-    placeholder: "worksheet.pdf",
-    hint: "No file is uploaded, stored or downloaded.",
-  },
-  book: {
-    label: "Book reference placeholder",
-    placeholder: "Workbook chapter 4 · library desk",
-    hint: "No stock check or reservation is made.",
-  },
-}
-
-const contentKindTones: Record<MaterialKind, string> = {
-  recording: "bg-sky-500/10 text-sky-700 dark:text-sky-400",
-  file: "bg-violet-500/10 text-violet-700 dark:text-violet-400",
-  book: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
-}
-
-function contentKindIcon(kind: MaterialKind) {
-  return kind === "recording"
-    ? VideoIcon
-    : kind === "file"
-      ? FileTextIcon
-      : BookOpenIcon
-}
-
-function contentItemsEqual(
-  first: LecturerContentItem,
-  second: LecturerContentItem
-) {
-  return (
-    first.title === second.title &&
-    first.description === second.description &&
-    first.kind === second.kind &&
-    first.courseId === second.courseId &&
-    first.section === second.section &&
-    first.sectionOrder === second.sectionOrder &&
-    first.accessType === second.accessType &&
-    (first.price ?? null) === (second.price ?? null) &&
-    first.status === second.status &&
-    first.listedOn === second.listedOn &&
-    first.sourceLabel === second.sourceLabel
-  )
-}
-
-function groupContentByCourse(items: LecturerContentItem[]) {
-  const itemsByCourse = new Map<string, LecturerContentItem[]>()
-
-  for (const item of items) {
-    const existing = itemsByCourse.get(item.courseId)
-
-    if (existing) {
-      existing.push(item)
-    } else {
-      itemsByCourse.set(item.courseId, [item])
-    }
-  }
-
-  return lecturerCourses
-    .filter((course) => itemsByCourse.has(course.id))
-    .map((course) => {
-      const courseItems = itemsByCourse.get(course.id) ?? []
-      const itemsBySection = new Map<string, LecturerContentItem[]>()
-
-      for (const item of courseItems) {
-        const existing = itemsBySection.get(item.section)
-
-        if (existing) {
-          existing.push(item)
-        } else {
-          itemsBySection.set(item.section, [item])
-        }
-      }
-
-      const sections = Array.from(
-        itemsBySection,
-        ([section, sectionItems]) => ({
-          section,
-          order: Math.min(...sectionItems.map((item) => item.sectionOrder)),
-          items: [...sectionItems].sort(
-            (first, second) =>
-              second.listedOn.localeCompare(first.listedOn) ||
-              first.title.localeCompare(second.title)
-          ),
-        })
-      ).sort(
-        (first, second) =>
-          first.order - second.order ||
-          first.section.localeCompare(second.section)
-      )
-
-      return { course, sections, count: courseItems.length }
-    })
-}
-
-function createFormState(item?: LecturerContentItem): ContentFormState {
-  return {
-    title: item?.title ?? "",
-    description: item?.description ?? "",
-    kind: item?.kind ?? "file",
-    courseId: item?.courseId ?? lecturerCourses[0]?.id ?? "",
-    section: item?.section ?? "",
-    sectionOrder: String(item?.sectionOrder ?? 1),
-    accessType: item?.accessType ?? "course_only",
-    price: item?.price !== undefined ? String(item.price) : "",
-    sourceLabel: item?.sourceLabel ?? "",
-  }
-}
+const said = (e: unknown) => (e instanceof ApiError ? e.message : "Something went wrong. Try again.")
 
 export function LecturerMaterials() {
-  const [items, setItems] = useState<LecturerContentItem[]>(() => [
-    ...lecturerContentItems,
-  ])
-  const [statusFilter, setStatusFilter] = useState<ContentStatusFilter>("all")
-  const [kindFilter, setKindFilter] = useState<ContentKindFilter>("all")
-  const [courseFilter, setCourseFilter] = useState("all")
-  const [previewItemId, setPreviewItemId] = useState<string | null>(null)
-  const [editor, setEditor] = useState<ContentEditorState | null>(null)
-
-  const counts = useMemo(
-    () => ({
-      total: items.length,
-      published: items.filter((item) => item.status === "published").length,
-      draft: items.filter((item) => item.status === "draft").length,
-      archived: items.filter((item) => item.status === "archived").length,
-    }),
-    [items]
-  )
-
-  const localChangeCount = useMemo(
-    () =>
-      items.reduce((count, item) => {
-        const original = lecturerContentItems.find(
-          (candidate) => candidate.id === item.id
-        )
-
-        if (!original) return count + 1
-
-        return contentItemsEqual(original, item) ? count : count + 1
-      }, 0),
-    [items]
-  )
-
-  const courseOptions = useMemo(
-    () =>
-      lecturerCourses
-        .filter(
-          (course) =>
-            items.some((item) => item.courseId === course.id) ||
-            course.id === courseFilter
-        )
-        .map((course) => ({
-          value: course.id,
-          label: `${course.name} · ${course.branch}`,
-        })),
-    [courseFilter, items]
-  )
-
-  const filteredItems = useMemo(
-    () =>
-      items.filter((item) => {
-        if (statusFilter !== "all" && item.status !== statusFilter) {
-          return false
-        }
-        if (kindFilter !== "all" && item.kind !== kindFilter) {
-          return false
-        }
-        if (courseFilter !== "all" && item.courseId !== courseFilter) {
-          return false
-        }
-        return true
-      }),
-    [courseFilter, items, kindFilter, statusFilter]
-  )
-
-  const courseGroups = useMemo(
-    () => groupContentByCourse(filteredItems),
-    [filteredItems]
-  )
-  const previewItem = items.find((item) => item.id === previewItemId) ?? null
-  const editingItem =
-    editor?.mode === "edit"
-      ? (items.find((item) => item.id === editor.itemId) ?? null)
-      : null
-  const hasFilters =
-    statusFilter !== "all" || kindFilter !== "all" || courseFilter !== "all"
-
-  function clearFilters() {
-    setStatusFilter("all")
-    setKindFilter("all")
-    setCourseFilter("all")
-  }
-
-  function resetLocalChanges() {
-    setItems([...lecturerContentItems])
-    setPreviewItemId(null)
-    setEditor(null)
-  }
-
-  function handleSave(values: ContentFormValues) {
-    if (!editor) return
-
-    if (editor.mode === "create") {
-      const newItem: LecturerContentItem = {
-        id: `local-content-${Date.now()}`,
-        status: "draft",
-        listedOn: MOCK_TODAY,
-        ...values,
-      }
-
-      setItems((current) => [newItem, ...current])
-    } else {
-      setItems((current) =>
-        current.map((item) =>
-          item.id === editor.itemId ? { ...item, ...values } : item
-        )
-      )
-    }
-
-    setEditor(null)
-  }
-
   return (
-    <main className="mx-auto size-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
-      <div className="flex flex-col gap-6">
-        <PortalPageHeader
-          title="Learning Materials"
-          description="Recordings, files and physical books placed on your own courses. Create and edit local drafts, preview content and review paid items — nothing is uploaded, published, sold or saved."
-          meta={
-            <>
-              <Badge variant="secondary" className="rounded-full">
-                Lecturer portal
-              </Badge>
-              <Badge variant="outline" className="rounded-full">
-                {lecturer.designation}
-              </Badge>
-              <Badge variant="outline" className="rounded-full">
-                {lecturer.branch} branch
-              </Badge>
-            </>
-          }
-          actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="outline" className="gap-1.5 rounded-full">
-                <FolderOpenIcon aria-hidden="true" />
-                {items.length} items
-              </Badge>
-              <Button size="sm" onClick={() => setEditor({ mode: "create" })}>
-                <PlusIcon data-icon="inline-start" aria-hidden="true" />
-                New draft
-              </Button>
-            </div>
-          }
-        />
+    <LecturerPage title="Learning Materials" description="Files and recordings you give to your students.">
+      <Materials />
+    </LecturerPage>
+  )
+}
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <SummaryTile
-            icon={FolderOpenIcon}
-            label="All items"
-            value={counts.total}
-            tone="neutral"
-          />
-          <SummaryTile
-            icon={CircleCheckIcon}
-            label="Published"
-            value={counts.published}
-            tone="emerald"
-          />
-          <SummaryTile
-            icon={Clock3Icon}
-            label="Drafts"
-            value={counts.draft}
-            tone="amber"
-          />
-          <SummaryTile
-            icon={ArchiveIcon}
-            label="Archived"
-            value={counts.archived}
-            tone="neutral"
-          />
-        </div>
+function Materials() {
+  const { data, error, reload } = useLoad<TeacherMaterials>("/lecturer/content/items")
+  // The page stays up while it is read again after a change.
+  const [seen, setSeen] = useState<TeacherMaterials>()
+  if (data && data !== seen) setSeen(data)
+  const view = data ?? seen
+  const [adding, setAdding] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [courseId, setCourseId] = useState("")
+  if (!view) return <LoadState error={error} onRetry={reload} />
 
-        {localChangeCount > 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-600/20 bg-amber-500/5 p-3 text-sm sm:p-4">
-            <div className="flex items-start gap-3">
-              <InfoIcon
-                className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400"
-                aria-hidden="true"
-              />
-              <div className="flex flex-col gap-0.5">
-                <p className="font-medium">
-                  {localChangeCount} local{" "}
-                  {localChangeCount === 1 ? "change" : "changes"}
-                </p>
-                <p className="text-muted-foreground">
-                  Drafts, edits and resets stay in this page only. Nothing is
-                  uploaded, published or saved.
-                </p>
-              </div>
-            </div>
-            <Button variant="outline" size="xs" onClick={resetLocalChanges}>
-              <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
-              Reset local changes
-            </Button>
-          </div>
-        ) : null}
-
-        <Card className="gap-0 py-0">
-          <CardHeader className="border-b px-4 py-4 sm:px-6">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="flex flex-col gap-0.5">
-                <CardTitle className="flex items-center gap-2">
-                  <LayersIcon
-                    className="size-4 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  Filter library
-                </CardTitle>
-                <CardDescription>
-                  Narrow content by status, kind or course placement.
-                </CardDescription>
-              </div>
-              <Badge variant="outline" className="rounded-full">
-                {filteredItems.length} of {items.length} shown
-              </Badge>
-            </div>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4 p-4 sm:p-6">
-            <div
-              role="group"
-              aria-label="Filter by content status"
-              className="flex w-full flex-wrap gap-1 rounded-lg border bg-muted/30 p-1 sm:w-fit"
-            >
-              {statusFilters.map((filter) => {
-                const isSelected = statusFilter === filter.value
-                const count =
-                  filter.value === "all" ? counts.total : counts[filter.value]
-
-                return (
-                  <Button
-                    key={filter.value}
-                    variant={isSelected ? "secondary" : "ghost"}
-                    size="sm"
-                    onClick={() => setStatusFilter(filter.value)}
-                    aria-pressed={isSelected}
-                    className="gap-1.5"
-                  >
-                    {filter.label}
-                    <span className="text-xs text-muted-foreground tabular-nums">
-                      {count}
-                    </span>
-                  </Button>
-                )
-              })}
-            </div>
-
-            <div
-              role="group"
-              aria-label="Filter by content kind"
-              className="flex w-fit flex-wrap gap-1 rounded-lg border p-1"
-            >
-              {kindFilters.map((filter) => {
-                const isSelected = kindFilter === filter.value
-
-                return (
-                  <Button
-                    key={filter.value}
-                    variant={isSelected ? "secondary" : "ghost"}
-                    size="sm"
-                    onClick={() => setKindFilter(filter.value)}
-                    aria-pressed={isSelected}
-                  >
-                    {filter.label}
-                  </Button>
-                )
-              })}
-            </div>
-
-            <div className="flex max-w-sm flex-col gap-1.5">
-              <label
-                htmlFor="lecturer-materials-course"
-                className="text-xs font-medium text-muted-foreground"
-              >
-                Course
-              </label>
-              <Select
-                items={[
-                  { value: "all", label: "All my courses" },
-                  ...courseOptions,
-                ]}
-                value={courseFilter}
-                onValueChange={(value) => setCourseFilter(value ?? "all")}
-              >
-                <SelectTrigger
-                  id="lecturer-materials-course"
-                  className="w-full"
-                >
-                  <BookOpenIcon
-                    className="size-4 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All my courses</SelectItem>
-                  {courseOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            {hasFilters ? (
-              <div>
-                <Button variant="ghost" size="xs" onClick={clearFilters}>
-                  <RotateCcwIcon data-icon="inline-start" aria-hidden="true" />
-                  Clear filters
-                </Button>
-              </div>
-            ) : null}
-          </CardContent>
-        </Card>
-
-        {courseGroups.length === 0 ? (
-          <Card className="gap-0 py-0">
-            {items.length === 0 ? (
-              <EmptyState
-                icon={<FolderOpenIcon className="size-5" aria-hidden="true" />}
-                title="No learning materials"
-                description="Recordings, files and books for your own courses will appear here. Use New draft to preview the local editor."
-              />
-            ) : (
-              <EmptyState
-                icon={<SearchXIcon className="size-5" aria-hidden="true" />}
-                title="No matching content"
-                description="Try another status, kind or course. Clear the filters to see all of your content."
-              />
-            )}
-          </Card>
-        ) : (
-          courseGroups.map(({ course, sections, count }) => (
-            <Card key={course.id} className="gap-0 py-0">
-              <CardHeader className="border-b px-4 py-4 sm:px-6">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-start gap-3">
-                    <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-sm font-semibold text-primary">
-                      {course.subject.slice(0, 1)}
-                    </span>
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <CardTitle>{course.name}</CardTitle>
-                      <CardDescription>
-                        {course.subject} · {course.branch} ·{" "}
-                        {getLecturerCourseClassLabel(course)}
-                      </CardDescription>
-                    </div>
-                  </div>
-                  <Badge variant="outline" className="rounded-full">
-                    {count} {count === 1 ? "item" : "items"}
-                  </Badge>
-                </div>
-              </CardHeader>
-
-              <CardContent className="flex flex-col gap-6 p-4 sm:p-6">
-                {sections.map(({ section, order, items: sectionItems }) => (
-                  <section key={section} className="flex flex-col gap-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-sm font-semibold">{section}</h3>
-                        <Badge variant="outline" className="rounded-full">
-                          Section {order}
-                        </Badge>
-                      </div>
-                      <Badge variant="outline" className="rounded-full">
-                        {sectionItems.length}
-                      </Badge>
-                    </div>
-                    <div className="grid gap-3 md:grid-cols-2">
-                      {sectionItems.map((item) => (
-                        <ContentCard
-                          key={item.id}
-                          item={item}
-                          course={course}
-                          onPreview={() => setPreviewItemId(item.id)}
-                          onEdit={() =>
-                            setEditor({ mode: "edit", itemId: item.id })
-                          }
-                        />
-                      ))}
-                    </div>
-                  </section>
-                ))}
-              </CardContent>
-
-              <CardFooter className="border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
-                Only content placed on your own courses is shown. Section order
-                is sample placement data.
-              </CardFooter>
-            </Card>
-          ))
-        )}
-
-        <Card className="gap-0 py-0">
-          <CardContent className="flex items-start gap-3 p-4 sm:p-6">
-            <InfoIcon
-              className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              This library is limited to {lecturer.fullName}&apos;s own courses.
-              New items, edits, paid prices and section ordering are local demo
-              values. No uploads, storage keys, publishing, playback, downloads,
-              purchases or reservations are connected.
-            </p>
-          </CardContent>
-        </Card>
-      </div>
-
-      {editor ? (
-        <ContentEditorDialog
-          key={
-            editor.mode === "edit" ? `edit-${editor.itemId}` : "create-draft"
-          }
-          item={editingItem}
-          onOpenChange={(open) => {
-            if (!open) setEditor(null)
+  const items = courseId ? view.items.filter((i) => i.courses.some((c) => c.id === courseId)) : view.items
+  return (
+    <div className="flex flex-col gap-4">
+      {data === undefined && error ? <LoadState error={error} onRetry={reload} /> : null}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className="flex items-center gap-2 text-sm">
+          Course
+          <select className={selectClass} value={courseId} onChange={(e) => setCourseId(e.target.value)}>
+            <option value="">All</option>
+            {view.courses.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Button
+          onClick={() => {
+            setNotice(null)
+            setAdding(true)
           }}
-          onSave={handleSave}
+        >
+          Add material
+        </Button>
+      </div>
+      {notice ? (
+        <p role="status" className="rounded-lg border p-3 text-sm">
+          {notice}
+        </p>
+      ) : null}
+      {items.length === 0 ? <Empty text={courseId ? "Nothing in this course yet." : "You have not added anything yet."} /> : null}
+      <ul className="flex flex-col gap-3">
+        {items.map((i) => (
+          <Item key={i.id} item={i} view={view} onChanged={reload} />
+        ))}
+      </ul>
+      {adding ? (
+        <AddDialog
+          view={view}
+          onClose={() => setAdding(false)}
+          onSaved={(message) => {
+            setAdding(false)
+            setNotice(message)
+            reload()
+          }}
         />
       ) : null}
-
-      <ContentPreviewDialog
-        item={previewItem}
-        onOpenChange={(open) => {
-          if (!open) setPreviewItemId(null)
-        }}
-      />
-    </main>
-  )
-}
-
-function ContentCard({
-  item,
-  course,
-  onPreview,
-  onEdit,
-}: {
-  item: LecturerContentItem
-  course: LecturerCourse
-  onPreview: () => void
-  onEdit: () => void
-}) {
-  const KindIcon = contentKindIcon(item.kind)
-
-  return (
-    <div
-      className={cn(
-        "flex flex-col gap-2 rounded-lg border p-3",
-        item.status === "archived" && "border-dashed bg-muted/20"
-      )}
-    >
-      <div className="flex items-start gap-2.5">
-        <span
-          className={cn(
-            "flex size-9 shrink-0 items-center justify-center rounded-lg",
-            contentKindTones[item.kind]
-          )}
-        >
-          <KindIcon className="size-4" aria-hidden="true" />
-        </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <MaterialKindBadge kind={item.kind} />
-            <MaterialAccessBadge accessType={item.accessType} />
-            <LecturerContentStatusBadge status={item.status} />
-          </div>
-          <p
-            className={cn(
-              "text-sm leading-snug font-medium",
-              item.status === "archived" && "text-muted-foreground"
-            )}
-          >
-            {item.title}
-          </p>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {item.description}
-          </p>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1">
-          <BookOpenIcon className="size-3" aria-hidden="true" />
-          {course.name}
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <MapPinIcon className="size-3" aria-hidden="true" />
-          {course.branch}
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <CalendarDaysIcon className="size-3" aria-hidden="true" />
-          {item.status === "draft" ? "Prepared" : "Listed"}{" "}
-          {formatDisplayDate(item.listedOn)}
-        </span>
-      </div>
-
-      <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-2">
-        {item.accessType === "paid" && item.price !== undefined ? (
-          <span className="text-sm font-medium tabular-nums">
-            {formatLkr(item.price)}
-          </span>
-        ) : (
-          <span className="text-xs text-muted-foreground">No charge</span>
-        )}
-        <div className="flex items-center gap-1">
-          <Button variant="outline" size="xs" onClick={onPreview}>
-            <FolderOpenIcon data-icon="inline-start" aria-hidden="true" />
-            Preview
-          </Button>
-          <Button variant="ghost" size="xs" onClick={onEdit}>
-            <PencilIcon data-icon="inline-start" aria-hidden="true" />
-            Edit
-          </Button>
-        </div>
-      </div>
     </div>
   )
 }
 
-function ContentPreviewDialog({
-  item,
-  onOpenChange,
-}: {
-  item: LecturerContentItem | null
-  onOpenChange: (open: boolean) => void
-}) {
-  const course = item ? getLecturerCourseById(item.courseId) : null
-
-  return (
-    <Dialog open={item !== null} onOpenChange={onOpenChange}>
-      {item ? (
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <MaterialKindBadge kind={item.kind} />
-              <MaterialAccessBadge accessType={item.accessType} />
-              <LecturerContentStatusBadge status={item.status} />
-            </div>
-            <DialogTitle className="text-lg">{item.title}</DialogTitle>
-            <DialogDescription>
-              {course?.name ?? "Course content"} · {item.section}
-            </DialogDescription>
-          </DialogHeader>
-
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            {item.description}
-          </p>
-
-          <div className="grid gap-3 text-sm">
-            <DetailRow
-              icon={BookOpenIcon}
-              label="Course placement"
-              value={
-                course
-                  ? `${course.name} · ${getLecturerCourseClassLabel(course)}`
-                  : "Not listed"
-              }
-            />
-            <DetailRow
-              icon={MapPinIcon}
-              label="Branch"
-              value={course?.branch ?? "Not listed"}
-            />
-            <DetailRow
-              icon={LayersIcon}
-              label="Section order"
-              value={`${item.section} · section ${item.sectionOrder}`}
-            />
-            <DetailRow
-              icon={CalendarDaysIcon}
-              label={item.status === "draft" ? "Prepared" : "Listed"}
-              value={formatDisplayDate(item.listedOn)}
-            />
-            <DetailRow
-              icon={ShoppingBagIcon}
-              label="Access"
-              value={
-                item.accessType === "paid" && item.price !== undefined
-                  ? `${MATERIAL_ACCESS_LABELS[item.accessType]} · ${formatLkr(
-                      item.price
-                    )}`
-                  : MATERIAL_ACCESS_LABELS[item.accessType]
-              }
-            />
-            <DetailRow
-              icon={contentKindIcon(item.kind)}
-              label="Source placeholder"
-              value={item.sourceLabel}
-            />
-          </div>
-
-          <Separator />
-
-          <ContentPreviewPanel item={item} branch={course?.branch ?? null} />
-
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            Local preview only. No upload, playback, download, purchase or
-            library reservation is connected, and no storage keys are shown.
-          </p>
-
-          <DialogFooter showCloseButton />
-        </DialogContent>
-      ) : null}
-    </Dialog>
-  )
-}
-
-function ContentPreviewPanel({
-  item,
-  branch,
-}: {
-  item: LecturerContentItem
-  branch: string | null
-}) {
-  const isRecording = item.kind === "recording"
-  const isBook = item.kind === "book"
-  const Icon = contentKindIcon(item.kind)
-
-  return (
-    <div className="flex flex-col gap-3 rounded-lg border bg-muted/30 p-3">
-      <div
-        className={cn(
-          "flex flex-col items-center justify-center gap-2 rounded-md px-4 py-8 text-center",
-          isRecording
-            ? "bg-slate-950 text-slate-100"
-            : "border bg-background/60"
-        )}
-      >
-        <span
-          className={cn(
-            "flex size-11 items-center justify-center rounded-full",
-            isRecording
-              ? "bg-white/10 text-white"
-              : "bg-muted text-muted-foreground"
-          )}
-        >
-          <Icon className="size-5" aria-hidden="true" />
-        </span>
-        <p className="text-sm font-medium">
-          {isRecording
-            ? "Recording preview placeholder"
-            : isBook
-              ? `Physical book · ${branch ?? "your branch"} library desk`
-              : "File preview placeholder"}
-        </p>
-        <p
-          className={cn(
-            "max-w-xs text-xs leading-relaxed",
-            isRecording ? "text-slate-300" : "text-muted-foreground"
-          )}
-        >
-          {isRecording
-            ? "Playback is not connected in this demo. No recording is streamed."
-            : isBook
-              ? "Students would collect this from the library desk. No stock check or reservation is made in this demo."
-              : "No file is opened or downloaded in this demo."}
-        </p>
-      </div>
-      <Button variant="outline" size="sm" disabled>
-        {isRecording ? (
-          <PlayIcon data-icon="inline-start" aria-hidden="true" />
-        ) : isBook ? (
-          <BookOpenIcon data-icon="inline-start" aria-hidden="true" />
-        ) : (
-          <FileTextIcon data-icon="inline-start" aria-hidden="true" />
-        )}
-        {isRecording
-          ? "Play recording"
-          : isBook
-            ? "View book details"
-            : "Open file"}
-      </Button>
-      <p className="text-[11px] text-muted-foreground">
-        {item.status === "draft"
-          ? "Draft item. Students would not see this until it is published."
-          : item.status === "archived"
-            ? "Archived item. Retained here for reference only."
-            : "Published item in this demo library."}
-      </p>
-    </div>
-  )
-}
-
-function ContentEditorDialog({
-  item,
-  onOpenChange,
-  onSave,
-}: {
-  item: LecturerContentItem | null
-  onOpenChange: (open: boolean) => void
-  onSave: (values: ContentFormValues) => void
-}) {
-  const [form, setForm] = useState<ContentFormState>(() =>
-    createFormState(item ?? undefined)
-  )
+function Item({ item, view, onChanged }: { item: TeacherItem; view: TeacherMaterials; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [link, setLink] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
+  // Items for sale are the office's to change.
+  const mine = item.accessType !== "paid"
+  const toAdd = view.courses.filter((c) => !item.courses.some((x) => x.id === c.id))
 
-  const sourceField = kindSourceField[form.kind]
-  const selectedCourse = getLecturerCourseById(form.courseId)
-
-  function updateForm(patch: Partial<ContentFormState>) {
-    setForm((current) => ({ ...current, ...patch }))
+  async function act(run: () => Promise<unknown>) {
+    setBusy(true)
     setError(null)
+    try {
+      await run()
+    } catch (e) {
+      setError(said(e))
+    } finally {
+      setBusy(false)
+      onChanged()
+    }
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function open() {
+    setBusy(true)
+    setError(null)
+    // Opened before the request: a tab opened after waiting is blocked as a pop-up.
+    const tab = window.open("", "_blank")
+    if (tab) tab.opener = null
+    try {
+      const url = item.kind === "recording" ? item.externalUrl! : (await api<{ url: string }>(`/lecturer/content/items/${item.id}/file`)).url
+      if (tab) tab.location.replace(url)
+      setLink(tab ? null : url)
+    } catch (e) {
+      tab?.close()
+      setError(said(e))
+    } finally {
+      setBusy(false)
+    }
+  }
 
-    const title = form.title.trim()
-    const section = form.section.trim()
-    const sourceLabel = form.sourceLabel.trim()
-    const sectionOrder = Number.parseInt(form.sectionOrder, 10)
-    const price = Number.parseInt(form.price, 10)
+  const status = (next: "published" | "archived") => act(() => api(`/lecturer/content/items/${item.id}/status`, { method: "POST", body: { status: next } }))
 
-    if (!title) {
-      setError("Add a title for this content item.")
-      return
-    }
-    if (!form.courseId || !selectedCourse) {
-      setError("Choose one of your courses for this placement.")
-      return
-    }
-    if (!section) {
-      setError("Add a section name for the course placement.")
-      return
-    }
-    if (!Number.isFinite(sectionOrder) || sectionOrder < 1) {
-      setError("Section order must be a whole number of 1 or more.")
-      return
-    }
-    if (form.accessType === "paid") {
-      if (!Number.isFinite(price) || price <= 0) {
-        setError("Add a positive LKR price for paid content.")
-        return
+  return (
+    <li className="flex flex-col gap-3 rounded-lg border p-4" aria-label={item.title}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="font-semibold break-words">{item.title}</h2>
+          <p className="text-sm text-muted-foreground">
+            {[item.kind === "recording" ? "Recording" : item.kind === "file" ? "File" : "Book", accessText[item.accessType], item.price ? money(item.price) : null, ...item.branches.map((b) => b.name)]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          {item.description ? <p className="text-sm break-words">{item.description}</p> : null}
+        </div>
+        <Badge variant={item.status === "published" ? "default" : "secondary"}>{itemStatusText[item.status]}</Badge>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        {item.courses.length === 0 ? <span className="text-muted-foreground">In no course</span> : null}
+        {item.courses.map((c) => (
+          <span key={c.id} className="flex items-center gap-1 rounded-md border px-2 py-1">
+            {c.name}
+            {mine && c.mine ? (
+              <button
+                type="button"
+                className="text-muted-foreground underline underline-offset-4 disabled:opacity-50"
+                disabled={busy}
+                aria-label={`Remove ${item.title} from ${c.name}`}
+                onClick={() => void act(() => api(`/lecturer/content/courses/${c.id}/content/${item.id}`, { method: "DELETE" }))}
+              >
+                Remove
+              </button>
+            ) : null}
+          </span>
+        ))}
+        {mine && toAdd.length > 0 ? (
+          <select
+            className={selectClass}
+            value=""
+            disabled={busy}
+            aria-label={`Add ${item.title} to a course`}
+            onChange={(e) => {
+              const id = e.target.value
+              if (id) void act(() => api(`/lecturer/content/courses/${id}/content`, { method: "POST", body: { contentId: item.id } }))
+            }}
+          >
+            <option value="">Add to course…</option>
+            {toAdd.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        ) : null}
+      </div>
+
+      {error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {item.hasFile || item.externalUrl ? (
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void open()} aria-label={`Open ${item.title}`}>
+            Open
+          </Button>
+        ) : null}
+        {link ? (
+          <a href={link} target="_blank" rel="noopener noreferrer" className="text-sm font-medium underline underline-offset-4">
+            Open in a new tab
+          </a>
+        ) : null}
+        {mine ? (
+          <>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => setEditing(true)} aria-label={`Edit ${item.title}`}>
+              Edit
+            </Button>
+            {item.status === "published" ? (
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => void status("archived")} aria-label={`Archive ${item.title}`}>
+                Archive
+              </Button>
+            ) : (
+              <Button size="sm" disabled={busy} onClick={() => void status("published")} aria-label={`Publish ${item.title}`}>
+                Publish
+              </Button>
+            )}
+          </>
+        ) : (
+          <p className="text-sm text-muted-foreground">Managed by the office.</p>
+        )}
+      </div>
+      {editing ? (
+        <EditDialog
+          item={item}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false)
+            onChanged()
+          }}
+        />
+      ) : null}
+    </li>
+  )
+}
+
+function Problem({ text }: { text?: string }) {
+  return text ? <p className="text-sm text-destructive">{text}</p> : null
+}
+
+type AddErrors = { title?: string; link?: string; file?: string; courses?: string; branches?: string }
+
+function AddDialog({ view, onClose, onSaved }: { view: TeacherMaterials; onClose: () => void; onSaved: (message: string) => void }) {
+  const [kind, setKind] = useState<"file" | "recording">(view.uploadsOn ? "file" : "recording")
+  const [title, setTitle] = useState("")
+  const [description, setDescription] = useState("")
+  const [link, setLink] = useState("")
+  const [file, setFile] = useState<File | null>(null)
+  const [access, setAccess] = useState<"course" | "free_registered">("course")
+  const [courses, setCourses] = useState<string[]>([])
+  const [branches, setBranches] = useState<string[]>([])
+  const [publish, setPublish] = useState(true)
+  const [errors, setErrors] = useState<AddErrors>({})
+  const [failure, setFailure] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  // Kept so that pressing Save again after a failure does not send the same file twice.
+  const [sent, setSent] = useState<{ file: File; id: string } | null>(null)
+  const taught = [...new Map(view.courses.map((c) => [c.branchId, c.branchName])).entries()]
+  const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
+
+  async function save(e: FormEvent) {
+    e.preventDefault()
+    const found: AddErrors = {}
+    if (!title.trim()) found.title = "Enter a title."
+    if (kind === "recording" && !isWebLink(link.trim())) found.link = "Enter the full web address, starting with https://."
+    if (kind === "file") found.file = file ? materialProblem(file) : "Choose a file."
+    if (access === "course" && courses.length === 0) found.courses = "Choose at least one course."
+    if (access === "free_registered" && branches.length === 0) found.branches = "Choose at least one branch."
+    setErrors(found)
+    if (Object.values(found).some(Boolean)) return
+
+    setSaving(true)
+    setFailure(null)
+    let id: string
+    try {
+      let fileId: string | undefined
+      if (kind === "file") {
+        fileId = sent?.file === file ? sent.id : await uploadMaterial(file!)
+        setSent({ file: file!, id: fileId })
       }
+      const made = await api<{ item: { id: string } }>("/lecturer/content/items", {
+        method: "POST",
+        body: {
+          kind,
+          title: title.trim(),
+          description: description.trim() || undefined,
+          accessType: access,
+          ...(kind === "recording" ? { externalUrl: link.trim() } : { fileId }),
+          ...(access === "free_registered" ? { branchIds: branches } : {}),
+        },
+      })
+      id = made.item.id
+    } catch (err) {
+      setFailure(said(err))
+      setSaving(false)
+      return
     }
-
-    onSave({
-      title,
-      description: form.description.trim(),
-      kind: form.kind,
-      courseId: form.courseId,
-      section,
-      sectionOrder,
-      accessType: form.accessType,
-      price: form.accessType === "paid" ? price : undefined,
-      sourceLabel: sourceLabel || sourceField.placeholder,
-    })
+    // The item exists from here on, so the dialog closes whatever happens next: saving again would make a second one.
+    try {
+      for (const courseId of courses) await api(`/lecturer/content/courses/${courseId}/content`, { method: "POST", body: { contentId: id } })
+      if (publish) await api(`/lecturer/content/items/${id}/status`, { method: "POST", body: { status: "published" } })
+      onSaved(publish ? "Added and published." : "Saved as a draft. Students see it once you publish it.")
+    } catch (err) {
+      onSaved(`It was saved as a draft, but not finished: ${said(err)} Check its courses below, then publish it.`)
+    }
   }
 
   return (
-    <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
+    <Dialog open onOpenChange={(next) => (!next && !saving ? onClose() : undefined)}>
+      <DialogContent showCloseButton={!saving} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant="outline" className="rounded-full">
-              {item ? "Local edit" : "New local draft"}
-            </Badge>
-            {item ? (
-              <LecturerContentStatusBadge status={item.status} />
-            ) : (
-              <LecturerContentStatusBadge status="draft" />
-            )}
-          </div>
-          <DialogTitle className="text-lg">
-            {item ? "Edit content draft" : "New content draft"}
-          </DialogTitle>
-          <DialogDescription>
-            {item
-              ? "Changes update this page's local copy only. The item is not re-published or saved."
-              : "New items stay as local drafts. Nothing is uploaded, published or saved."}
-          </DialogDescription>
+          <DialogTitle>Add material</DialogTitle>
+          <DialogDescription>Anything for sale is added by the office.</DialogDescription>
         </DialogHeader>
-
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="content-title">Title</Label>
-            <Input
-              id="content-title"
-              value={form.title}
-              onChange={(event) => updateForm({ title: event.target.value })}
-              placeholder="e.g. Fractions revision worksheet"
-              maxLength={120}
-              required
-            />
+        <form onSubmit={save} noValidate className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="material-kind">Kind</Label>
+            <select id="material-kind" className={selectClass} value={kind} onChange={(e) => setKind(e.target.value as "file" | "recording")}>
+              {view.uploadsOn ? <option value="file">File</option> : null}
+              <option value="recording">Recording link</option>
+            </select>
+            {view.uploadsOn ? null : <p className="text-sm text-muted-foreground">Files cannot be uploaded yet. Please contact the office.</p>}
           </div>
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="content-description">Description</Label>
-            <Textarea
-              id="content-description"
-              value={form.description}
-              onChange={(event) =>
-                updateForm({ description: event.target.value })
-              }
-              placeholder="What this item covers and who it is for."
-              rows={3}
-              maxLength={500}
-            />
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="material-title">Title</Label>
+            <Input id="material-title" maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} />
+            <Problem text={errors.title} />
           </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="content-kind">Kind</Label>
-              <Select
-                items={kindOptions}
-                value={form.kind}
-                onValueChange={(value) =>
-                  updateForm({ kind: (value as MaterialKind) ?? "file" })
-                }
-              >
-                <SelectTrigger id="content-kind" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {kindOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="content-access">Access</Label>
-              <Select
-                items={accessOptions}
-                value={form.accessType}
-                onValueChange={(value) =>
-                  updateForm({
-                    accessType: (value as MaterialAccessType) ?? "course_only",
-                  })
-                }
-              >
-                <SelectTrigger id="content-access" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {accessOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="material-description">Description (optional)</Label>
+            <Textarea id="material-description" maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} />
           </div>
-
-          {form.accessType === "paid" ? (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="content-price">Price (LKR)</Label>
-              <Input
-                id="content-price"
-                type="number"
-                inputMode="numeric"
-                min={1}
-                step={1}
-                value={form.price}
-                onChange={(event) => updateForm({ price: event.target.value })}
-                placeholder="1200"
-              />
-              <p className="text-xs text-muted-foreground">
-                Local demo price only. No payment, store listing or checkout is
-                connected.
-              </p>
+          {kind === "recording" ? (
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="material-link">Link</Label>
+              <Input id="material-link" type="url" maxLength={500} placeholder="https://" value={link} onChange={(e) => setLink(e.target.value)} />
+              <Problem text={errors.link} />
             </div>
+          ) : (
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="material-file">File</Label>
+              <Input id="material-file" type="file" accept={MATERIAL_ACCEPT} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+              <p className="text-sm text-muted-foreground">{MATERIAL_HINT}</p>
+              <Problem text={errors.file} />
+            </div>
+          )}
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="material-access">Who can open it</Label>
+            <select id="material-access" className={selectClass} value={access} onChange={(e) => setAccess(e.target.value as "course" | "free_registered")}>
+              <option value="course">{accessText.course}</option>
+              <option value="free_registered">{accessText.free_registered}</option>
+            </select>
+          </div>
+          {access === "free_registered" ? (
+            <fieldset className="flex flex-col gap-1 text-sm">
+              <legend className="mb-1 font-medium">Branches</legend>
+              {taught.map(([id, name]) => (
+                <label key={id} className="flex items-center gap-2">
+                  <input type="checkbox" checked={branches.includes(id)} onChange={() => setBranches(toggle(branches, id))} />
+                  {name}
+                </label>
+              ))}
+              <Problem text={errors.branches} />
+            </fieldset>
           ) : null}
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="content-course">Course placement</Label>
-            <Select
-              items={lecturerCourses.map((course) => ({
-                value: course.id,
-                label: `${course.name} · ${course.branch}`,
-              }))}
-              value={form.courseId}
-              onValueChange={(value) => updateForm({ courseId: value ?? "" })}
-            >
-              <SelectTrigger id="content-course" className="w-full">
-                <BookOpenIcon
-                  className="size-4 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {lecturerCourses.map((course) => (
-                  <SelectItem key={course.id} value={course.id}>
-                    {course.name} · {course.branch}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">
-              {selectedCourse
-                ? `${selectedCourse.subject} · ${getLecturerCourseClassLabel(
-                    selectedCourse
-                  )} · ${selectedCourse.branch} branch`
-                : "Choose one of your courses."}
-            </p>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_120px]">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="content-section">Section</Label>
-              <Input
-                id="content-section"
-                value={form.section}
-                onChange={(event) =>
-                  updateForm({ section: event.target.value })
-                }
-                placeholder="e.g. Fractions and decimals"
-                maxLength={80}
-                required
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="content-section-order">Section order</Label>
-              <Input
-                id="content-section-order"
-                type="number"
-                inputMode="numeric"
-                min={1}
-                step={1}
-                value={form.sectionOrder}
-                onChange={(event) =>
-                  updateForm({ sectionOrder: event.target.value })
-                }
-                required
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="content-source">{sourceField.label}</Label>
-            <Input
-              id="content-source"
-              value={form.sourceLabel}
-              onChange={(event) =>
-                updateForm({ sourceLabel: event.target.value })
-              }
-              placeholder={sourceField.placeholder}
-              maxLength={120}
-            />
-            <p className="text-xs text-muted-foreground">
-              {sourceField.hint} Raw storage keys and real media URLs are not
-              modelled.
-            </p>
-          </div>
-
-          {error ? (
-            <p
-              role="alert"
-              className="rounded-lg border border-destructive/20 bg-destructive/5 p-2.5 text-xs text-destructive"
-            >
-              {error}
+          <fieldset className="flex flex-col gap-1 text-sm">
+            <legend className="mb-1 font-medium">{access === "course" ? "Courses" : "Courses (optional)"}</legend>
+            {view.courses.length === 0 ? <p className="text-muted-foreground">No courses are assigned to you yet.</p> : null}
+            {view.courses.map((c) => (
+              <label key={c.id} className="flex items-center gap-2">
+                <input type="checkbox" checked={courses.includes(c.id)} onChange={() => setCourses(toggle(courses, c.id))} />
+                {c.name} <span className="text-muted-foreground">{c.branchName}</span>
+              </label>
+            ))}
+            <Problem text={errors.courses} />
+          </fieldset>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={publish} onChange={(e) => setPublish(e.target.checked)} />
+            Publish now
+          </label>
+          {failure ? (
+            <p role="alert" className="text-sm text-destructive">
+              {failure}
             </p>
           ) : null}
-
           <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => onOpenChange(false)}
-            >
+            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit">
-              {item ? "Update local draft" : "Add local draft"}
+            <Button type="submit" disabled={saving}>
+              {saving ? "Saving…" : "Save"}
             </Button>
           </DialogFooter>
         </form>
@@ -1235,62 +408,74 @@ function ContentEditorDialog({
   )
 }
 
-function DetailRow({
-  icon: Icon,
-  label,
-  value,
-}: {
-  icon: LucideIcon
-  label: string
-  value: string
-}) {
-  return (
-    <div className="flex items-start gap-3">
-      <Icon
-        className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-        aria-hidden="true"
-      />
-      <div className="flex flex-col gap-0.5">
-        <span className="text-xs text-muted-foreground">{label}</span>
-        <span>{value}</span>
-      </div>
-    </div>
-  )
-}
+function EditDialog({ item, onClose, onSaved }: { item: TeacherItem; onClose: () => void; onSaved: () => void }) {
+  const [title, setTitle] = useState(item.title)
+  const [description, setDescription] = useState(item.description ?? "")
+  const [link, setLink] = useState(item.externalUrl ?? "")
+  const [errors, setErrors] = useState<AddErrors>({})
+  const [failure, setFailure] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
 
-function SummaryTile({
-  icon: Icon,
-  label,
-  value,
-  tone,
-}: {
-  icon: LucideIcon
-  label: string
-  value: number
-  tone: "neutral" | "emerald" | "amber"
-}) {
-  const toneClasses = {
-    neutral: "border-border bg-muted/30 text-foreground",
-    emerald:
-      "border-emerald-600/15 bg-emerald-500/5 text-emerald-700 dark:border-emerald-400/20 dark:text-emerald-400",
-    amber:
-      "border-amber-600/15 bg-amber-500/5 text-amber-700 dark:border-amber-400/20 dark:text-amber-400",
+  async function save(e: FormEvent) {
+    e.preventDefault()
+    const found: AddErrors = {}
+    if (!title.trim()) found.title = "Enter a title."
+    if (item.kind === "recording" && !isWebLink(link.trim())) found.link = "Enter the full web address, starting with https://."
+    setErrors(found)
+    if (Object.values(found).some(Boolean)) return
+    setSaving(true)
+    setFailure(null)
+    try {
+      await api(`/lecturer/content/items/${item.id}`, {
+        method: "PATCH",
+        body: { title: title.trim(), description: description.trim() || null, ...(item.kind === "recording" ? { externalUrl: link.trim() } : {}) },
+      })
+      onSaved()
+    } catch (err) {
+      setFailure(said(err))
+      setSaving(false)
+    }
   }
 
   return (
-    <div
-      className={cn(
-        "flex flex-col gap-1 rounded-lg border p-3",
-        toneClasses[tone]
-      )}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-lg leading-none font-semibold tabular-nums">
-          {value}
-        </p>
-        <Icon className="size-4 opacity-70" aria-hidden="true" />
-      </div>
-      <p className="text-[11px] text-muted-foreground sm:text-xs">{label}</p>
-    </div>
+    <Dialog open onOpenChange={(next) => (!next && !saving ? onClose() : undefined)}>
+      <DialogContent showCloseButton={!saving} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Edit material</DialogTitle>
+          <DialogDescription>To change the file itself, add it again and archive this one.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={save} noValidate className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="edit-title">Title</Label>
+            <Input id="edit-title" maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} />
+            <Problem text={errors.title} />
+          </div>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="edit-description">Description (optional)</Label>
+            <Textarea id="edit-description" maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} />
+          </div>
+          {item.kind === "recording" ? (
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="edit-link">Link</Label>
+              <Input id="edit-link" type="url" maxLength={500} value={link} onChange={(e) => setLink(e.target.value)} />
+              <Problem text={errors.link} />
+            </div>
+          ) : null}
+          {failure ? (
+            <p role="alert" className="text-sm text-destructive">
+              {failure}
+            </p>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? "Saving…" : "Save"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }

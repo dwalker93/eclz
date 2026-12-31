@@ -14,7 +14,6 @@ import {
   UserRoundIcon,
 } from "lucide-react"
 
-import { lecturerModules } from "@/lib/lecturer-portal-data"
 import type { PortalNavGroup } from "@/lib/student-navigation"
 
 /**
@@ -22,8 +21,8 @@ import type { PortalNavGroup } from "@/lib/student-navigation"
  * dashboard, My Courses, Timetable & Sessions, Attendance, Learning Materials,
  * Exams, Question Bank, Results, Notices, Messages, My Earnings and My Profile
  * pages are implemented; every other item is an intentionally disabled
- * placeholder. My Earnings appears only when the commissions module is enabled
- * in the local demo fixtures.
+ * placeholder. The shell leaves out the pages of switched-off features
+ * (see `lecturer-features`).
  */
 const teachingGroup: PortalNavGroup = {
   label: "Teaching",
@@ -59,17 +58,11 @@ const assessmentGroup: PortalNavGroup = {
       icon: FileCheck2Icon,
       url: "/portal/lecturer/exams",
     },
-    lecturerModules.onlineExams
-      ? {
-          title: "Question Bank",
-          icon: ListChecksIcon,
-          url: "/portal/lecturer/questions",
-        }
-      : {
-          title: "Question Bank",
-          icon: ListChecksIcon,
-          disabled: true,
-        },
+    {
+      title: "Question Bank",
+      icon: ListChecksIcon,
+      url: "/portal/lecturer/questions",
+    },
     {
       title: "Results",
       icon: AwardIcon,
@@ -111,19 +104,15 @@ export const lecturerNav: PortalNavGroup[] = [
       { title: "Notifications", icon: BellIcon, disabled: true },
     ],
   },
-  ...(lecturerModules.commissions
-    ? [
-        {
-          label: "Earnings",
-          items: [
-            {
-              title: "My Earnings",
-              icon: HandCoinsIcon,
-              url: "/portal/lecturer/earnings",
-            },
-          ],
-        } satisfies PortalNavGroup,
-      ]
-    : []),
+  {
+    label: "Earnings",
+    items: [
+      {
+        title: "My Earnings",
+        icon: HandCoinsIcon,
+        url: "/portal/lecturer/earnings",
+      },
+    ],
+  },
   accountGroup,
 ]

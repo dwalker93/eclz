@@ -1,12 +1,13 @@
 import { randomInt } from "node:crypto";
 import { and, eq, lt, ne } from "drizzle-orm";
-import { authRateLimit, baAccount, baSession, baTwoFactor, baVerification, guardian, student, user } from "@workspace/db/schema";
+import { authRateLimit, baAccount, baSession, baTwoFactor, baVerification, guardian, lecturer, student, user } from "@workspace/db/schema";
 import {
   authorizeAnywhere,
   canonicalUuid,
   endChallengesIn,
   guardianInScope,
   isRootAdmin,
+  requirePermission,
   requireStudent,
   resolveIdentity,
   revokeSessionsIn,
@@ -103,6 +104,25 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
   }
 
   /** The session behind a token and its user's principal, or null. Better Auth checks the signature and the end time. */
+  /** Sets or replaces the password of an active account with a random one, returned once; ends the account's sessions. `allowed` is checked under the user-row lock. */
+  async function giveTemporaryPassword(actor: string, userId: string, missing: string, refusal: string, allowed: (identity: Identity) => boolean): Promise<{ userId: string; password: string }> {
+    const password = temporaryPassword();
+    const hash = await (await ready).password.hash(password);
+    await db.transaction(async (tx) => {
+      const [u] = await tx.select({ status: user.status }).from(user).where(eq(user.id, userId)).for("update");
+      if (!u) throw new ServiceError("not_found", missing);
+      if (u.status !== "active") throw new ServiceError("forbidden", "This login is disabled; enable it first.");
+      const identity = await resolveIdentity(tx, userId);
+      if (!identity || !allowed(identity)) throw new ServiceError("forbidden", refusal);
+      const [cur] = await tx.select({ id: baAccount.id }).from(baAccount).where(and(eq(baAccount.userId, userId), eq(baAccount.providerId, "credential")));
+      if (cur) await tx.update(baAccount).set({ password: hash, updatedAt: new Date() }).where(eq(baAccount.id, cur.id));
+      else await tx.insert(baAccount).values({ accountId: userId, providerId: "credential", userId, password: hash });
+      await revokeSessionsIn(tx, userId);
+      await writeAudit(tx, { actor, action: "user.temporary_password_issued", entityType: "user", entityId: userId });
+    });
+    return { userId, password };
+  }
+
   async function lookup(token: string | null | undefined) {
     if (!token) return null;
     const found = await auth.api.getSession({ headers: await cookieHeader("session", token), query: { disableCookieCache: true } }).catch(() => null);
@@ -306,23 +326,19 @@ export function createAuthService(db: Db, auth: SmsAuth, opts: { now?: () => Dat
       await requireStudent(db, input.actor, "students.update", input.studentId);
       const [stu] = await db.select({ userId: student.userId }).from(student).where(eq(student.id, input.studentId));
       if (!stu?.userId) throw new ServiceError("not_found", "This student has no login. Give them one first.");
-      const userId = stu.userId;
-      const password = temporaryPassword();
-      const hash = await (await ready).password.hash(password);
-      await db.transaction(async (tx) => {
-        const [u] = await tx.select({ status: user.status }).from(user).where(eq(user.id, userId)).for("update");
-        if (!u) throw new ServiceError("not_found", "This student has no login. Give them one first.");
-        if (u.status !== "active") throw new ServiceError("forbidden", "This login is disabled; enable it first.");
-        // The student's own login must not also be staff, a lecturer or a parent: this is not a way to take over another kind of account.
-        const identity = await resolveIdentity(tx, userId);
-        if (!identity || identity.staffAssignments.length > 0 || identity.lecturerId || identity.guardianId) throw new ServiceError("forbidden", "This account is also staff, a lecturer or a parent; reset it another way.");
-        const [cur] = await tx.select({ id: baAccount.id }).from(baAccount).where(and(eq(baAccount.userId, userId), eq(baAccount.providerId, "credential")));
-        if (cur) await tx.update(baAccount).set({ password: hash, updatedAt: new Date() }).where(eq(baAccount.id, cur.id));
-        else await tx.insert(baAccount).values({ accountId: userId, providerId: "credential", userId, password: hash });
-        await revokeSessionsIn(tx, userId);
-        await writeAudit(tx, { actor: input.actor, action: "user.temporary_password_issued", entityType: "user", entityId: userId });
-      });
-      return { userId, password };
+      // The student's own login must not also be staff, a lecturer or a parent: this is not a way to take over another kind of account.
+      return giveTemporaryPassword(input.actor, stu.userId, "This student has no login. Give them one first.", "This account is also staff, a lecturer or a parent; reset it another way.", (identity) => identity.staffAssignments.length === 0 && !identity.lecturerId && !identity.guardianId);
+    },
+
+    /**
+     * The same for a lecturer, by whoever holds `lecturers.manage` for all branches. Refused for an account that is also other staff, a student or a
+     * parent: holding this permission must not be a way into, say, an administrator's account.
+     */
+    async issueLecturerPassword(input: { lecturerId: string; actor: string }): Promise<{ userId: string; password: string }> {
+      await requirePermission(db, input.actor, "lecturers.manage", { branchId: null });
+      const [lec] = await db.select({ userId: lecturer.userId }).from(lecturer).where(eq(lecturer.id, input.lecturerId));
+      if (!lec?.userId) throw new ServiceError("not_found", "This lecturer has no login. Give them one first.");
+      return giveTemporaryPassword(input.actor, lec.userId, "This lecturer has no login. Give them one first.", "This account is also staff, a student or a parent; reset it another way.", (identity) => identity.staffAssignments.every((a) => a.role === "lecturer") && !identity.studentId && !identity.guardianId);
     },
 
     // ---- second step (authenticator app)

@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { file, guardian, payment, student } from "@workspace/db/schema";
-import { authorize, authorizeAnywhere, ServiceError, type Db } from "@workspace/domain";
+import { authorize, authorizeAnywhere, requireLecturerPermission, ServiceError, type Db } from "@workspace/domain";
 import { and, eq, gt, isNull, like, sql } from "drizzle-orm";
 import type { FileStore } from "./storage";
 
@@ -19,14 +19,25 @@ async function isStudentOrGuardian(db: Db, user: string): Promise<boolean> {
   return !!g;
 }
 
+/** A teacher's role counts only for what is theirs, so it is asked for by name: it is not one of the staff permissions. */
+async function teacherMay(db: Db, user: string, code: "content.manage" | "exams.manage"): Promise<boolean> {
+  try {
+    await requireLecturerPermission(db, user, code);
+    return true;
+  } catch (e) {
+    if (e instanceof ServiceError) return false;
+    throw e;
+  }
+}
+
 /** How many slips one person may upload in a day without sending them with a payment, so uploading cannot be used to fill the bucket. */
 export const MAX_UNSENT_SLIPS = 10;
 
 /** What may be uploaded for what, and who may. */
 export const PURPOSES = {
-  content: { max: 50 * MB, types: { "application/pdf": "pdf", ...IMAGES, ...OFFICE }, allowed: (db: Db, user: string) => authorizeAnywhere(db, user, "content.manage") },
+  content: { max: 50 * MB, types: { "application/pdf": "pdf", ...IMAGES, ...OFFICE }, allowed: async (db: Db, user: string) => (await authorizeAnywhere(db, user, "content.manage")) || teacherMay(db, user, "content.manage") },
   payout_proof: { max: 5 * MB, types: { "application/pdf": "pdf", ...IMAGES }, allowed: (db: Db, user: string) => authorize(db, user, "payouts.manage") },
-  question_image: { max: 5 * MB, types: IMAGES, allowed: (db: Db, user: string) => authorizeAnywhere(db, user, "exams.manage") },
+  question_image: { max: 5 * MB, types: IMAGES, allowed: async (db: Db, user: string) => (await authorizeAnywhere(db, user, "exams.manage")) || teacherMay(db, user, "exams.manage") },
   payment_slip: { max: 5 * MB, types: { "application/pdf": "pdf", ...IMAGES }, allowed: isStudentOrGuardian },
 } satisfies Record<string, { max: number; types: Record<string, string>; allowed: (db: Db, user: string) => Promise<boolean> }>;
 

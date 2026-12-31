@@ -100,7 +100,7 @@ describe("createDefaultApi", () => {
   });
 
   test("with jobs given, /internal/jobs exists and wants the secret", async () => {
-    const jobs = { dispatchQueued: async () => ({}), runOverdueJob: async () => ({}), runDueSoonJob: async () => ({}) };
+    const jobs = { dispatchQueued: async () => ({}), runOverdueJob: async () => ({}), runDueSoonJob: async () => ({}), finalizeExpiredAttempts: async () => 0 };
     const withJobs = createDefaultApi({ ...base, jobs: { services: jobs, secret: "j".repeat(MIN_SECRET_LENGTH) } });
     const no = await withJobs.request("/internal/jobs/dispatch", { method: "POST" });
     eq(no.status, 401, "no bearer");
