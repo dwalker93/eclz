@@ -50,7 +50,7 @@ export const GUARDIAN_USERNAME_PREFIX = "parent-";
  * The rule for a username given to a student's own login, the same in `register` and `grantLogin`: not the reserved `parent-` prefix, and no `@`, because sign-in
  * reads an identifier with an `@` as an email address, so such a username could never be used to sign in.
  */
-function assertStudentUsername(username: string | null | undefined): void {
+export function assertStudentUsername(username: string | null | undefined): void {
   const name = username?.trim();
   if (!name) return;
   if (name.toLowerCase().startsWith(GUARDIAN_USERNAME_PREFIX)) {
@@ -60,7 +60,7 @@ function assertStudentUsername(username: string | null | undefined): void {
 }
 
 /** True for a unique violation of a user's email or username (the database error may be wrapped as the cause of a query error). */
-function isUserIdentityConflict(err: unknown): boolean {
+export function isUserIdentityConflict(err: unknown): boolean {
   const e = err as { code?: string; constraint_name?: string; constraint?: string; message?: string; cause?: unknown };
   const inner = (e?.cause ?? {}) as { code?: string; constraint?: string; constraint_name?: string; message?: string };
   if ((e?.code ?? inner.code) !== "23505") return false;

@@ -310,7 +310,18 @@ test.describe.serial("portal: classes", () => {
     await t.getByRole("button", { name: /E2E homework/ }).click();
     await expect(t.getByText("The student’s parents can read this conversation.")).toBeVisible();
     await t.getByLabel("Your reply").fill("Page 12.");
+    // While the reply is on its way the box takes no typing that the answer would then wipe.
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    await t.route("**/lecturer/messages/*", async (route) => {
+      if (route.request().method() === "POST") await held;
+      await route.continue();
+    });
     await t.getByRole("button", { name: "Send reply" }).click();
+    await expect(t.getByLabel("Your reply")).toBeDisabled();
+    release();
+    await expect(t.getByLabel("Your reply")).toBeEnabled();
+    await t.unroute("**/lecturer/messages/*");
     await expect(t.getByText("Page 12.")).toBeVisible();
     await expect(t.getByText("Demo preview").filter({ visible: true })).toHaveCount(0);
     await t.screenshot({ path: "report/teacher-side.png", fullPage: true });
@@ -379,13 +390,20 @@ test.describe.serial("portal: classes", () => {
 
     const own = await signIn("e2e-pupil", 390);
     const s = own.page;
+    // The page's clock can be pushed forward later, as a device clock might jump.
+    await s.clock.install({ time: new Date() });
     await s.goto("/portal/student/exams");
     await expect(s.getByText("E2E quiz")).toBeVisible();
     await expect(s.getByText("E2E paper")).toBeVisible();
     await expect(s.getByText("Demo preview").filter({ visible: true })).toHaveCount(0);
     await s.screenshot({ path: "report/exams-student-phone.png", fullPage: true });
+    // The first address given for the picture is a dead one.
+    await s.route("**/questions/*/image", (route) => route.fulfill({ json: { url: `${WEB}/no-such-picture.png` } }));
     await s.getByRole("button", { name: "Start", exact: true }).click();
     await s.getByRole("button", { name: "Start now" }).click();
+    await expect(s.getByText("The picture did not load.")).toBeVisible();
+    await s.unroute("**/questions/*/image");
+    await s.getByRole("button", { name: "Try again" }).click();
     await expect(s.getByLabel("Time left")).toHaveText(/^(20:00|19:\d\d)$/);
     await expect(s.getByRole("img", { name: "Picture for question 1" })).toBeVisible();
     await expect.poll(() => s.getByRole("img", { name: "Picture for question 1" }).evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(1);
@@ -399,7 +417,21 @@ test.describe.serial("portal: classes", () => {
     await s.getByLabel("Wrong 2").click();
     await expect(s.getByRole("alert").filter({ hasText: "That answer was not saved." })).toBeVisible();
     await expect(s.getByLabel("Wrong 2")).not.toBeChecked();
+    // Submitting does not go ahead over a choice that was never saved.
+    await s.getByRole("button", { name: "Submit exam" }).click();
+    await s.getByRole("button", { name: "Submit now" }).click();
+    await expect(s.getByRole("alert").filter({ hasText: "Not submitted" })).toBeVisible();
+    await expect(s.getByText("Not saved: question 2.")).toBeVisible();
+    await s.getByRole("button", { name: "Discard unsaved choice" }).click();
+    await expect(s.getByText("Not saved: question 2.")).toHaveCount(0);
     await s.unroute("**/answers");
+
+    // A device clock that jumps past the end asks the server, which says the attempt is still running.
+    const asked = s.waitForResponse((r) => /\/student\/attempts\/[^/]+$/.test(r.url()));
+    await s.clock.fastForward("25:00");
+    expect(((await (await asked).json()) as { status: string }).status).toBe("in_progress");
+    await expect(s.getByRole("button", { name: "Submit exam" })).toBeVisible();
+    expect((await first<{ status: string }>(`SELECT status FROM exam_attempt WHERE exam_id = $1`, [exam]))!.status).toBe("in_progress");
 
     // Leaving and coming back finds the saved answer.
     await s.reload();
@@ -462,6 +494,23 @@ test.describe.serial("portal: classes", () => {
     await s.goto("/portal/student/materials");
     await expect(s.getByText("E2E recording")).toBeVisible();
     await expect(s.getByText("Demo preview").filter({ visible: true })).toHaveCount(0);
+
+    // With new tabs blocked, the link is offered on the page and a fresh one can be asked for.
+    await s.evaluate(() => {
+      const w = window as unknown as { realOpen?: typeof window.open };
+      w.realOpen = window.open;
+      window.open = () => null;
+    });
+    await s.getByRole("button", { name: "Open E2E notes" }).click();
+    await expect(s.getByRole("link", { name: "Open in a new tab" })).toBeVisible();
+    const again = s.waitForResponse(/\/student\/content\/[^/]+\/file$/);
+    await s.getByRole("button", { name: "Get a new link for E2E notes" }).click();
+    const fresh = ((await (await again).json()) as { url: string }).url;
+    await expect(s.getByRole("link", { name: "Open in a new tab" })).toHaveAttribute("href", fresh);
+    await s.evaluate(() => {
+      window.open = (window as unknown as { realOpen: typeof window.open }).realOpen;
+    });
+    await s.reload();
 
     const watching = s.waitForEvent("popup");
     await s.getByRole("button", { name: "Watch E2E recording" }).click();
@@ -548,6 +597,395 @@ test.describe.serial("portal: classes", () => {
     await page.screenshot({ path: "report/teacher-profile.png", fullPage: true });
     await page.context().clearCookies();
     await signIn(next);
+    await portal.close();
+  });
+
+  test("a teacher adds a class, marks it, and cancels another", async ({ browser }) => {
+    const password = `${PASSWORD}-teacher`;
+    const portal = await browser.newContext({ baseURL: WEB, viewport: { width: 390, height: 844 } });
+    const page = await portal.newPage();
+    await page.goto("/sign-in");
+    await page.getByLabel("Email, username or phone").fill("e2e-teacher");
+    await page.getByLabel("Password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.waitForURL(/\/portal\/lecturer/);
+    await page.getByRole("link", { name: "Take attendance" }).click();
+
+    const add = async (start: string, end: string, topic: string) => {
+      await page.getByRole("button", { name: "Add a class" }).click();
+      await page.getByLabel("Starts").fill(start);
+      await page.getByLabel("Ends").fill(end);
+      await page.getByLabel("Topic (optional)").fill(topic);
+      await page.getByRole("button", { name: "Add class", exact: true }).click();
+    };
+    await add("06:00", "06:30", "E2E register");
+    const taught = page.locator("section").filter({ hasText: "E2E register" });
+    // A class added for today opens its register.
+    await expect(taught.getByLabel("Attendance of Amaya Silva")).toBeVisible();
+    await taught.getByLabel("Attendance of Amaya Silva").selectOption("late");
+    await taught.getByRole("button", { name: "Save attendance" }).click();
+    await expect(taught.getByText("Attendance saved.")).toBeVisible();
+    // The course the fixtures picked decides how many are on the register.
+    await expect(taught.getByText(/^1 of \d+ came, \d+ not marked$/)).toBeVisible();
+    await taught.getByRole("button", { name: /^Mark the other \d+ absent$/ }).click();
+    await expect(taught.getByText(/^1 of \d+ came$/)).toBeVisible();
+    await expect(taught.getByRole("button", { name: "Cancel class" })).toHaveCount(0);
+    await expect(page.getByText("Demo preview").filter({ visible: true })).toHaveCount(0);
+    await page.screenshot({ path: "report/teacher-attendance.png", fullPage: true });
+
+    await add("07:00", "07:30", "E2E to cancel");
+    const gone = page.locator("section").filter({ hasText: "E2E to cancel" });
+    await gone.getByRole("button", { name: "Cancel class" }).click();
+    await gone.getByRole("button", { name: "Yes, cancel it" }).click();
+    await expect(gone.getByText("Cancelled", { exact: true })).toBeVisible();
+    await expect(gone.getByRole("button", { name: "Take attendance" })).toHaveCount(0);
+    const [{ status }] = await rows<{ status: string }>(`SELECT a.status FROM attendance a JOIN class_session s ON s.id = a.session_id JOIN student st ON st.id = a.student_id WHERE s.topic = 'E2E register' AND st.student_no = 'E2E-001'`);
+    expect(status).toBe("late");
+    await portal.close();
+  });
+  test("a teacher uploads a file and a recording, and the student opens the file", async ({ browser }) => {
+    const portal = await browser.newContext({ baseURL: WEB, viewport: { width: 390, height: 844 } });
+    const page = await portal.newPage();
+    await page.goto("/sign-in");
+    await page.getByLabel("Email, username or phone").fill("e2e-teacher");
+    await page.getByLabel("Password", { exact: true }).fill(`${PASSWORD}-teacher`);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.waitForURL(/\/portal\/lecturer/);
+    await page.goto("/portal/lecturer/materials");
+    const course = (await first<{ name: string }>(
+      `SELECT c.name FROM enrollment e JOIN course c ON c.id = e.course_id JOIN course_lecturer cl ON cl.course_id = c.id JOIN lecturer l ON l.id = cl.lecturer_id JOIN "user" u ON u.id = l.user_id JOIN student s ON s.id = e.student_id
+       WHERE u.username = 'e2e-teacher' AND s.student_no = 'E2E-001' AND e.status = 'active' ORDER BY c.name LIMIT 1`,
+    ))!.name;
+
+    await page.getByRole("button", { name: "Add material" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog.getByText("Enter a title.")).toBeVisible();
+    await expect(dialog.getByText("Choose a file.")).toBeVisible();
+    await dialog.getByLabel("Title").fill("E2E teacher notes");
+    await dialog.getByLabel("File", { exact: true }).setInputFiles({ name: "notes.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 e2e notes") });
+    await dialog.getByRole("checkbox", { name: new RegExp(course) }).check();
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByText("Added and published.")).toBeVisible();
+    const notes = page.getByRole("listitem", { name: "E2E teacher notes" });
+    await expect(notes.getByText("Published")).toBeVisible();
+
+    await page.getByRole("button", { name: "Add material" }).click();
+    await dialog.getByLabel("Kind").selectOption("recording");
+    await dialog.getByLabel("Title").fill("E2E teacher recording");
+    await dialog.getByLabel("Link").fill("https://youtu.be/e2e-teacher");
+    await dialog.getByRole("checkbox", { name: new RegExp(course) }).check();
+    await dialog.getByRole("checkbox", { name: "Publish now" }).uncheck();
+    await dialog.getByRole("button", { name: "Save" }).click();
+    const recording = page.getByRole("listitem", { name: "E2E teacher recording" });
+    await expect(recording.getByText("Draft")).toBeVisible();
+    await recording.getByRole("button", { name: "Edit E2E teacher recording" }).click();
+    await dialog.getByLabel("Description (optional)").fill("Week one");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(recording.getByText("Week one")).toBeVisible();
+    await expect(page.getByText("Demo preview").filter({ visible: true })).toHaveCount(0);
+    await page.screenshot({ path: "report/teacher-materials.png", fullPage: true });
+    await portal.close();
+
+    const pupil = await browser.newContext({ baseURL: WEB, viewport: { width: 390, height: 844 } });
+    const s = await pupil.newPage();
+    await s.goto("/sign-in");
+    await s.getByLabel("Email, username or phone").fill("e2e-pupil");
+    await s.getByLabel("Password", { exact: true }).fill(PASSWORD);
+    await s.getByRole("button", { name: "Sign in", exact: true }).click();
+    await s.waitForURL(/\/portal\/student/);
+    await s.goto("/portal/student/materials");
+    await expect(s.getByText("E2E teacher notes")).toBeVisible();
+    // A draft is not shown.
+    await expect(s.getByText("E2E teacher recording")).toHaveCount(0);
+    const [tab] = await Promise.all([s.waitForEvent("popup"), s.getByRole("button", { name: "Open E2E teacher notes" }).click()]);
+    await tab.close();
+    await pupil.close();
+  });
+  test("a teacher writes a question, runs an online exam and enters paper marks", async ({ browser }) => {
+    const portal = await browser.newContext({ baseURL: WEB, viewport: { width: 390, height: 844 } });
+    const page = await portal.newPage();
+    await page.goto("/sign-in");
+    await page.getByLabel("Email, username or phone").fill("e2e-teacher");
+    await page.getByLabel("Password", { exact: true }).fill(`${PASSWORD}-teacher`);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.waitForURL(/\/portal\/lecturer/);
+    const course = (await first<{ name: string }>(
+      `SELECT c.name FROM enrollment e JOIN course c ON c.id = e.course_id JOIN course_lecturer cl ON cl.course_id = c.id JOIN lecturer l ON l.id = cl.lecturer_id JOIN "user" u ON u.id = l.user_id JOIN student s ON s.id = e.student_id
+       WHERE u.username = 'e2e-teacher' AND s.student_no = 'E2E-001' AND e.status = 'active' ORDER BY c.name LIMIT 1`,
+    ))!.name;
+    const dialog = page.getByRole("dialog");
+
+    await page.goto("/portal/lecturer/questions");
+    await page.getByRole("button", { name: "New question" }).click();
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog.getByText("Enter the question.")).toBeVisible();
+    await dialog.getByLabel("Question").fill("E2E teacher question?");
+    await dialog.getByLabel("Option 1", { exact: true }).fill("Yes");
+    await dialog.getByLabel("Option 2", { exact: true }).fill("No");
+    await dialog.getByLabel("Option 1 is right").check();
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+    await dialog.getByLabel("Picture (optional)").setInputFiles({ name: "q.png", mimeType: "image/png", buffer: png });
+    await dialog.getByRole("button", { name: "Save" }).click();
+    const question = page.getByRole("listitem", { name: "E2E teacher question?" });
+    await expect(question.getByText(/With picture/)).toBeVisible();
+    await question.getByRole("button", { name: "Edit E2E teacher question?" }).click();
+    await expect(dialog.getByRole("img", { name: "The question's picture" })).toBeVisible();
+    await dialog.getByLabel("Marks").fill("4");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(question.getByText(/4 marks/)).toBeVisible();
+    await page.screenshot({ path: "report/teacher-questions.png", fullPage: true });
+
+    await page.goto("/portal/lecturer/exams");
+    await page.getByRole("button", { name: "New exam" }).click();
+    await dialog.getByLabel("Title").fill("E2E teacher quiz");
+    await dialog.getByRole("checkbox", { name: new RegExp(course) }).check();
+    await dialog.getByLabel("Opens").fill(`${day(-1)}T08:00`);
+    await dialog.getByLabel("Closes").fill(`${day(2)}T20:00`);
+    await dialog.getByLabel("Students see their score").selectOption("immediate");
+    await dialog.getByRole("button", { name: "Create draft" }).click();
+    const quiz = page.getByRole("listitem", { name: "E2E teacher quiz" });
+    await quiz.getByRole("button", { name: "Questions of E2E teacher quiz" }).click();
+    await dialog.getByRole("button", { name: "Add E2E teacher question?" }).click();
+    await dialog.getByRole("button", { name: "Save questions" }).click();
+    await expect(quiz.getByText(/1 question$/)).toBeVisible();
+    await quiz.getByRole("button", { name: "Publish E2E teacher quiz" }).click();
+    await quiz.getByRole("button", { name: "Yes, publish" }).click();
+    await expect(quiz.getByText("Published")).toBeVisible();
+
+    await page.getByRole("button", { name: "New exam" }).click();
+    await dialog.getByLabel("Kind").selectOption("paper");
+    await dialog.getByLabel("Title").fill("E2E teacher paper");
+    await dialog.getByRole("checkbox", { name: new RegExp(course) }).check();
+    await dialog.getByLabel("Date").fill(day(-1));
+    await dialog.getByLabel("Total marks").fill("50");
+    await dialog.getByRole("button", { name: "Create draft" }).click();
+    const paper = page.getByRole("listitem", { name: "E2E teacher paper" });
+    await paper.getByRole("button", { name: "Publish E2E teacher paper" }).click();
+    await paper.getByRole("button", { name: "Yes, publish" }).click();
+    await page.screenshot({ path: "report/teacher-exams.png", fullPage: true });
+    await paper.getByRole("link", { name: "Results of E2E teacher paper" }).click();
+    const amaya = page.getByRole("listitem", { name: "Amaya Silva" });
+    await amaya.getByLabel("Marks for Amaya Silva", { exact: true }).fill("60");
+    await page.getByRole("button", { name: "Save marks" }).click();
+    await expect(page.getByText("must be from 0 to 50", { exact: false })).toBeVisible();
+    await amaya.getByLabel("Marks for Amaya Silva", { exact: true }).fill("42");
+    await page.getByRole("button", { name: "Save marks" }).click();
+    await expect(page.getByText("Marks saved.")).toBeVisible();
+    await expect(amaya.getByLabel("Marks for Amaya Silva", { exact: true })).toHaveValue("42");
+    await expect(page.getByText("Demo preview").filter({ visible: true })).toHaveCount(0);
+    await page.screenshot({ path: "report/teacher-results.png", fullPage: true });
+
+    // The student takes the quiz, and the teacher sees what was chosen.
+    const pupil = await browser.newContext({ baseURL: WEB, viewport: { width: 390, height: 844 } });
+    const s = await pupil.newPage();
+    await s.goto("/sign-in");
+    await s.getByLabel("Email, username or phone").fill("e2e-pupil");
+    await s.getByLabel("Password", { exact: true }).fill(PASSWORD);
+    await s.getByRole("button", { name: "Sign in", exact: true }).click();
+    await s.waitForURL(/\/portal\/student/);
+    const quizId = (await first<{ id: string }>(`SELECT id FROM exam WHERE title = 'E2E teacher quiz'`))!.id;
+    const attempt = await s.request.post(`${WEB}/api/v1/student/exams/${quizId}/attempts`, { headers: { origin: WEB } });
+    expect(attempt.ok()).toBe(true);
+    const sitting = ((await attempt.json()) as { paper: { attemptId: string; questions: { examQuestionId: string }[] } }).paper;
+    const base = `${WEB}/api/v1/student/attempts/${sitting.attemptId}`;
+    expect((await s.request.put(`${base}/answers`, { headers: { origin: WEB }, data: { answers: [{ examQuestionId: sitting.questions[0]!.examQuestionId, selectedOptionKey: "A" }] } })).ok()).toBe(true);
+    expect((await s.request.post(`${base}/submit`, { headers: { origin: WEB } })).ok()).toBe(true);
+    await pupil.close();
+
+    await page.goto(`/portal/lecturer/results?exam=${quizId}`);
+    await page.getByRole("button", { name: "Answers of Amaya Silva" }).click();
+    await expect(dialog.getByText("A. Yes — right answer — chosen")).toBeVisible();
+    await expect(dialog.getByText("4 of 4")).toBeVisible();
+    await portal.close();
+  });
+
+  test("a teacher posts a notice the student sees, and reads their payouts", async ({ browser }) => {
+    const teacher = (await first<{ id: string }>(`SELECT l.id FROM lecturer l JOIN "user" u ON u.id = l.user_id WHERE u.username = 'e2e-teacher'`))!.id;
+    const root = (await first<{ id: string }>(`SELECT approved.id FROM "user" approved ORDER BY created_at LIMIT 1`))!.id;
+    const course = (await first<{ id: string; name: string }>(
+      `SELECT c.id, c.name FROM course c JOIN course_lecturer cl ON cl.course_id = c.id JOIN enrollment e ON e.course_id = c.id JOIN student st ON st.id = e.student_id
+       WHERE cl.lecturer_id = $1 AND st.student_no = 'E2E-001' ORDER BY c.name LIMIT 1`,
+      [teacher],
+    ))!;
+    const office = (await first<{ id: string }>(`INSERT INTO notice (author_id, title, body, published_at) VALUES ($1, 'E2E staff meeting', 'Friday at four.', now()) RETURNING id`, [root]))!.id;
+    await rows(`INSERT INTO notice_target (notice_id, target_type, target_id) SELECT $1, 'role', id FROM role WHERE name = 'lecturer'`, [office]);
+    const payout = (await first<{ id: string }>(
+      `INSERT INTO teacher_payout (lecturer_id, period_start, period_end, gross_collected, commission_total, net_payable, status) VALUES ($1, '2026-11-01', '2026-12-01', '10000', '1000', '9000', 'draft') RETURNING id`,
+      [teacher],
+    ))!.id;
+    // One line on the payout: a verified fee payment behind it, as the database insists.
+    const bill = (await first<{ student_id: string; branch_id: string; enrollment_id: string }>(
+      `SELECT e.student_id, c.branch_id, e.id AS enrollment_id FROM enrollment e JOIN course c ON c.id = e.course_id JOIN student st ON st.id = e.student_id WHERE st.student_no = 'E2E-001' AND c.id = $1`,
+      [course.id],
+    ))!;
+    const invoice = (await first<{ id: string }>(
+      `INSERT INTO invoice (student_id, branch_id, issued_on, due_date, subtotal, total) VALUES ($1, $2, '2026-11-02', '2026-11-20', 10000, 10000) RETURNING id`,
+      [bill.student_id, bill.branch_id],
+    ))!.id;
+    const feeStructure = (await first<{ id: string }>(
+      `INSERT INTO fee_structure (branch_id, course_id, name, is_default, billing_type) VALUES ($1, $2, 'E2E payout package', false, 'one_time_package') RETURNING id`,
+      [bill.branch_id, course.id],
+    ))!.id;
+    const item = (await first<{ id: string }>(
+      `INSERT INTO invoice_item (invoice_id, kind, enrollment_id, fee_structure_id, amount, description) VALUES ($1, 'package_fee', $2, $3, 10000, 'November fee') RETURNING id`,
+      [invoice, bill.enrollment_id, feeStructure],
+    ))!.id;
+    // Payment and allocation in one statement: the database checks that a verified payment is fully allocated as soon as it commits.
+    const allocation = (await first<{ id: string }>(
+      `WITH paid AS (
+         INSERT INTO payment (student_id, branch_id, payment_method_id, amount, submitted_by, status, verified_by, verified_at)
+         SELECT $1, $2, id, 10000, $5, 'verified', $5, now() FROM payment_method WHERE type = 'cash' RETURNING id
+       )
+       INSERT INTO payment_allocation (payment_id, student_id, invoice_id, invoice_item_id, amount) SELECT id, $1, $3, $4, 10000 FROM paid RETURNING id`,
+      [bill.student_id, bill.branch_id, invoice, item, root],
+    ))!.id;
+    const rule = (await first<{ id: string }>(
+      `INSERT INTO commission_rule (lecturer_id, calc_type, commission_rate, effective_from) VALUES ($1, 'percent', 10, '2026-01-01') RETURNING id`,
+      [teacher],
+    ))!.id;
+    await rows(
+      `INSERT INTO commission_entry (payment_allocation_id, rule_id, lecturer_id, entry_type, calc_type_applied, rate_applied, share_percent_applied, basis_applied, base_amount, commission_amount, teacher_amount, status, payout_id)
+       VALUES ($1, $4, $2, 'accrual', 'percent', 10, 100, 'paid', 10000, 1000, 9000, 'settled', $3)`,
+      [allocation, teacher, payout, rule],
+    );
+    await rows(`UPDATE teacher_payout SET status = 'approved', approved_by = $2 WHERE id = $1`, [payout, root]);
+
+    const portal = await browser.newContext({ baseURL: WEB, viewport: { width: 390, height: 844 } });
+    const page = await portal.newPage();
+    await page.goto("/sign-in");
+    await page.getByLabel("Email, username or phone").fill("e2e-teacher");
+    await page.getByLabel("Password", { exact: true }).fill(`${PASSWORD}-teacher`);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.waitForURL(/\/portal\/lecturer/);
+
+    await page.goto("/portal/lecturer/notices");
+    await expect(page.getByRole("listitem", { name: "E2E staff meeting" })).toBeVisible();
+    const dialog = page.getByRole("dialog");
+    await page.getByRole("button", { name: "New notice" }).click();
+    await dialog.getByRole("button", { name: "Post" }).click();
+    await expect(dialog.getByRole("alert")).toHaveText("Enter a title.");
+    await dialog.getByLabel("Course").selectOption(course.id);
+    await dialog.getByLabel("Title").fill("E2E bring calculators");
+    await dialog.getByLabel("Notice", { exact: true }).fill("For the next class.");
+    await dialog.getByLabel("Show until (optional)").fill(day(7));
+    await dialog.getByRole("button", { name: "Post" }).click();
+    await expect(dialog).toHaveCount(0);
+    const mine = page.getByRole("listitem", { name: "E2E bring calculators" });
+    await expect(mine).toContainText(course.name);
+    await mine.getByRole("button", { name: "Edit E2E bring calculators" }).click();
+    await dialog.getByLabel("Notice", { exact: true }).fill("For Monday's class.");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(mine).toContainText("For Monday's class.");
+    await expect(page.getByText("Demo preview").filter({ visible: true })).toHaveCount(0);
+    await page.screenshot({ path: "report/teacher-notices.png", fullPage: true });
+
+    const pupil = await browser.newContext({ baseURL: WEB, viewport: { width: 390, height: 844 } });
+    const s = await pupil.newPage();
+    await s.goto("/sign-in");
+    await s.getByLabel("Email, username or phone").fill("e2e-pupil");
+    await s.getByLabel("Password", { exact: true }).fill(PASSWORD);
+    await s.getByRole("button", { name: "Sign in", exact: true }).click();
+    await s.waitForURL(/\/portal\/student/);
+    await s.goto("/portal/student/notices");
+    await expect(s.getByText("E2E bring calculators")).toBeVisible();
+    await expect(s.getByText("E2E staff meeting")).toHaveCount(0);
+    await pupil.close();
+
+    await page.goto("/portal/lecturer/earnings");
+    const month = page.getByRole("listitem", { name: "01 Nov 2026 to 30 Nov 2026" });
+    await expect(month).toContainText("LKR 9,000.00");
+    await expect(month).toContainText("Approved");
+    await month.getByRole("button", { name: /Show details/ }).click();
+    await expect(month).toContainText("of LKR 10,000.00");
+    await expect(page.getByText("Demo preview").filter({ visible: true })).toHaveCount(0);
+    await page.screenshot({ path: "report/teacher-earnings.png", fullPage: true });
+
+    await page.goto("/portal/lecturer/notices");
+    await mine.getByRole("button", { name: "Remove E2E bring calculators" }).click();
+    await mine.getByRole("button", { name: "Yes, remove it" }).click();
+    await expect(mine).toHaveCount(0);
+    await portal.close();
+  });
+
+  test("a switched-off feature leaves the teacher's menu, and its page says so", async ({ browser }) => {
+    const set = (key: string, on: boolean) => rows(`UPDATE organization SET enabled_modules = enabled_modules || jsonb_build_object($1::text, $2::boolean)`, [key, on]);
+    const portal = await browser.newContext({ baseURL: WEB, viewport: { width: 1280, height: 900 } });
+    const page = await portal.newPage();
+    await page.goto("/sign-in");
+    await page.getByLabel("Email, username or phone").fill("e2e-teacher");
+    await page.getByLabel("Password", { exact: true }).fill(`${PASSWORD}-teacher`);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.waitForURL(/\/portal\/lecturer/);
+    const menu = page.getByRole("navigation", { name: "Lecturer portal" });
+    await expect(menu.getByRole("link", { name: "My Earnings" })).toBeVisible();
+    await expect(menu.getByRole("link", { name: "Question Bank" })).toBeVisible();
+    try {
+      await set("commissions", false);
+      await set("online_exams", false);
+      await page.goto("/portal/lecturer/earnings");
+      await expect(page.getByRole("heading", { name: "Not available" })).toBeVisible();
+      await expect(menu.getByRole("link", { name: "My Courses" })).toBeVisible();
+      for (const name of ["My Earnings", "Exams", "Question Bank", "Results"]) await expect(menu.getByRole("link", { name })).toHaveCount(0);
+      await page.screenshot({ path: "report/teacher-switched-off.png" });
+      await page.goto("/portal/lecturer/results");
+      await expect(page.getByRole("heading", { name: "Not available" })).toBeVisible();
+      await page.getByRole("link", { name: "Back to the dashboard" }).click();
+      await page.waitForURL(/\/portal\/lecturer$/);
+    } finally {
+      await set("commissions", true);
+      await set("online_exams", true);
+    }
+    await page.goto("/portal/lecturer/earnings");
+    await expect(menu.getByRole("link", { name: "My Earnings" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "My Earnings" })).toBeVisible();
+    await portal.close();
+  });
+
+  test("a student reads their profile and changes their password", async ({ browser }) => {
+    const portal = await browser.newContext({ baseURL: WEB, viewport: { width: 390, height: 844 } });
+    const page = await portal.newPage();
+    const signIn = async (password: string) => {
+      await page.goto("/sign-in");
+      await page.getByLabel("Email, username or phone").fill("e2e-pupil");
+      await page.getByLabel("Password", { exact: true }).fill(password);
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    };
+    await signIn(PASSWORD);
+    await page.waitForURL(/\/portal\/student/);
+
+    await page.goto("/portal/student/profile");
+    await expect(page.getByRole("button", { name: "Account menu for Amaya Silva" })).toBeVisible();
+    await expect(page.getByRole("main")).toContainText("E2E-001");
+    await expect(page.getByText("To change anything here, contact the office.")).toBeVisible();
+    await expect(page.getByRole("main").getByRole("textbox")).toHaveCount(0);
+    await expect(page.getByText("Demo preview")).toHaveCount(0);
+    await page.screenshot({ path: "report/student-profile.png", fullPage: true });
+
+    const change = async (current: string, next: string, again = next) => {
+      await page.getByLabel("Current password").fill(current);
+      await page.getByLabel("New password", { exact: true }).fill(next);
+      await page.getByLabel("New password again").fill(again);
+      await page.getByRole("button", { name: "Change password" }).click();
+    };
+    await page.goto("/portal/account/settings?role=student");
+    await change(PASSWORD, `${PASSWORD}-new`, `${PASSWORD}-other`);
+    await expect(page.getByRole("main").getByRole("alert")).toHaveText("The two new passwords are not the same.");
+    await change("not the password", `${PASSWORD}-new`);
+    await expect(page.getByRole("main").getByRole("alert")).toBeVisible();
+    await change(PASSWORD, `${PASSWORD}-new`);
+    await expect(page.getByRole("main").getByRole("status")).toContainText("Password changed.");
+    await page.screenshot({ path: "report/student-settings.png", fullPage: true });
+    // This device stays signed in; signing in again takes the new password.
+    await page.goto("/portal/student/profile");
+    await expect(page.getByRole("main")).toContainText("E2E-001");
+    await portal.clearCookies();
+    await signIn(`${PASSWORD}-new`);
+    await page.waitForURL(/\/portal\/student/);
+    // Put it back for anything that runs afterwards.
+    await page.goto("/portal/account/settings?role=student");
+    await change(`${PASSWORD}-new`, PASSWORD);
+    await expect(page.getByRole("main").getByRole("status")).toContainText("Password changed.");
     await portal.close();
   });
 });

@@ -2,7 +2,6 @@ import type { Metadata } from "next"
 import { cookies } from "next/headers"
 
 import { AccountSettings } from "@/components/account-settings"
-import { ParentChildProvider } from "@/components/parent-child-context"
 import { PortalShell } from "@/components/portal-shell"
 import { PORTAL_ROLE_COOKIE, resolvePortalRole } from "@/lib/portal-role"
 
@@ -10,11 +9,7 @@ export const metadata: Metadata = {
   title: "Account Settings",
 }
 
-/**
- * Account settings is shared by every role. It sits outside the proxied role
- * tree (`/portal/account/...` is excluded from the rewrite), so it resolves the
- * active role from the demo cookie, with a `?role=` fallback for direct links.
- */
+/** One page for every role. The role only chooses the menu around it; what the page does is decided by who is signed in. */
 export default async function AccountSettingsPage({
   searchParams,
 }: {
@@ -22,23 +17,10 @@ export default async function AccountSettingsPage({
 }) {
   const [params, cookieStore] = await Promise.all([searchParams, cookies()])
   const queryRole = Array.isArray(params.role) ? params.role[0] : params.role
-  const role = resolvePortalRole(
-    cookieStore.get(PORTAL_ROLE_COOKIE)?.value ?? queryRole
-  )
-
-  if (role === "parent") {
-    return (
-      <ParentChildProvider>
-        <PortalShell role="parent">
-          <AccountSettings role="parent" />
-        </PortalShell>
-      </ParentChildProvider>
-    )
-  }
 
   return (
-    <PortalShell role={role}>
-      <AccountSettings role={role} />
+    <PortalShell role={resolvePortalRole(queryRole ?? cookieStore.get(PORTAL_ROLE_COOKIE)?.value)}>
+      <AccountSettings />
     </PortalShell>
   )
 }

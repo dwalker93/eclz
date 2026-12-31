@@ -25,11 +25,12 @@ function fakeFetch(...answers: (number | Error)[]) {
 }
 
 describe("schedules", () => {
-  test("every minute dispatches, 00:30 UTC runs the daily jobs, anything else is an error", () => {
+  test("every minute dispatches, every five minutes ends exam attempts, 00:30 UTC runs the daily jobs, anything else is an error", () => {
     expect(jobFor("* * * * *")).toBe("dispatch");
     expect(jobFor("30 0 * * *")).toBe("daily");
+    expect(jobFor("*/5 * * * *")).toBe("exams");
     expect(() => jobFor("5 4 * * *")).toThrow(/no job is set/);
-    expect(Object.keys(SCHEDULES).sort()).toEqual(["* * * * *", "30 0 * * *"]);
+    expect(Object.keys(SCHEDULES).sort()).toEqual(["* * * * *", "*/5 * * * *", "30 0 * * *"]);
   });
 
   test("wrangler.jsonc lists exactly the cron strings the Worker knows", async () => {
@@ -120,7 +121,7 @@ describe("runJob", () => {
     const spy = spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => ((seen[current] = ms), real(ms)));
     let current = "";
     try {
-      for (const job of ["dispatch", "daily"] as const) {
+      for (const job of ["dispatch", "exams", "daily"] as const) {
         current = job;
         await runJob(job, env, { fetch: (async () => new Response("{}")) as unknown as typeof fetch, sleep: noWait });
       }
@@ -129,6 +130,7 @@ describe("runJob", () => {
     }
     expect(seen.dispatch).toBeGreaterThan(45_000);
     expect(seen.daily).toBe(25_000);
+    expect(seen.exams).toBe(55_000);
   });
 
   test("the error never contains the secret", async () => {

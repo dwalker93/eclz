@@ -358,6 +358,35 @@ describe("grading and results (G5, G7)", () => {
     eq((await q(`SELECT marks FROM exam_result WHERE exam_id = $1`, [p.exam.id]))[0]!.marks, "2.00", "counts toward the result");
   });
 
+  test("finalizeExpiredAttempts leaves attempts that are still in time alone, and one failure does not stop the rest", async () => {
+    const p = await publishedExam();
+    const [s1, s2] = [await newStudent(p.courses), await newStudent(p.courses)];
+    at("09:00");
+    const a1 = (await ex.startAttempt({ examId: p.exam.id, studentId: s1.studentId })).paper.attemptId;
+    const a2 = (await ex.startAttempt({ examId: p.exam.id, studentId: s2.studentId })).paper.attemptId;
+    const state = async () => (await q(`SELECT status FROM exam_attempt WHERE id = ANY($1::uuid[]) ORDER BY id`, [[a1, a2]])).map((r) => r.status);
+    await ex.finalizeExpiredAttempts();
+    eq(await state(), ["in_progress", "in_progress"], "still in time");
+
+    // The first one to be looked at cannot be written.
+    const [first, second] = [a1, a2].sort() as [string, string];
+    await q(`CREATE FUNCTION e2e_refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''refused''; END'`);
+    await q(`CREATE TRIGGER e2e_refuse BEFORE UPDATE ON exam_attempt FOR EACH ROW WHEN (OLD.id = '${first}') EXECUTE FUNCTION e2e_refuse()`);
+    at("12:30");
+    let said = "";
+    try {
+      await ex.finalizeExpiredAttempts();
+    } catch (e) {
+      said = (e as Error).message;
+    } finally {
+      await q(`DROP TRIGGER e2e_refuse ON exam_attempt`);
+      await q(`DROP FUNCTION e2e_refuse`);
+    }
+    eq(said.startsWith("1 overdue exam attempts could not be finished"), true, said);
+    eq((await q(`SELECT status FROM exam_attempt WHERE id = $1`, [second]))[0]!.status, "expired", "the other was still ended");
+    eq(await ex.finalizeExpiredAttempts(), 1, "the next run ends it");
+  });
+
   test("closing the exam ends running attempts; finalizeExpiredAttempts handles the overdue ones", async () => {
     const p = await publishedExam();
     const s1 = await newStudent(p.courses);

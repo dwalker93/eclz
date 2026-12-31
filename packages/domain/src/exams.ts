@@ -569,22 +569,37 @@ function buildExamService(db: Db, opts: { now?: () => Date } = {}) {
       });
     },
 
-    /** Ends every running attempt that is past its deadline. Run it every few minutes; the student calls above do the same on demand. */
+    /**
+     * Ends every running attempt that is past its deadline or whose exam is closed, and returns how many. Run it every few minutes; the student calls above
+     * do the same on demand. Attempts still in time are not locked. One that cannot be finished does not stop the rest, and the job fails afterwards.
+     */
     async finalizeExpiredAttempts() {
-      const running = await db.select({ id: examAttempt.id }).from(examAttempt).where(eq(examAttempt.status, "in_progress")).orderBy(asc(examAttempt.id));
+      const running = await db
+        .select({ a: examAttempt, ex: exam })
+        .from(examAttempt)
+        .innerJoin(exam, eq(exam.id, examAttempt.examId))
+        .where(eq(examAttempt.status, "in_progress"))
+        .orderBy(asc(examAttempt.id));
       let done = 0;
-      for (const r of running) {
-        await finalizeLate(r.id);
-        const [a] = await db.select({ status: examAttempt.status }).from(examAttempt).where(eq(examAttempt.id, r.id));
-        if (a?.status !== "in_progress") done++;
+      const failed: unknown[] = [];
+      for (const { a: seen, ex } of running) {
+        if (!endOf(seen, ex)) continue;
+        try {
+          await finalizeLate(seen.id);
+          const [a] = await db.select({ status: examAttempt.status }).from(examAttempt).where(eq(examAttempt.id, seen.id));
+          if (a?.status !== "in_progress") done++;
+        } catch (e) {
+          failed.push(e);
+        }
       }
+      if (failed.length) throw new AggregateError(failed, `${failed.length} overdue exam attempts could not be finished (${done} were)`);
       return done;
     },
 
     // ---- results
 
     /** Paper exams (G7): enters or corrects marks. Marks cannot exceed the total. After release a reason is required and the change is audited (G8, J3). */
-    async enterMarks(input: { examId: string; entries: { studentId: string; marks: string | number; grade?: string; remarks?: string }[]; actor: string | null; reason?: string; branchIds?: string[] }) {
+    async enterMarks(input: { examId: string; entries: { studentId: string; marks: string | number; grade?: string; remarks?: string }[]; actor: string | null; reason?: string; branchIds?: string[]; unreleasedOnly?: boolean }) {
       // `branchIds` limits the batch to results recorded in courses of those branches (a manager of one branch of a shared exam). Any entry outside it
       // fails the whole batch, which rolls back, so no marks are written.
       if (input.entries.length === 0) throw new ServiceError("invalid_input", "Nothing to enter.");
@@ -612,6 +627,8 @@ function buildExamService(db: Db, opts: { now?: () => Date } = {}) {
           if (input.branchIds && existing?.courseId && !inScope!.includes(existing.courseId)) throw new ServiceError("forbidden", "A student's result is in a branch you may not manage.");
           const values = { marks: fromCents(cents), grade: e.grade ?? null, remarks: e.remarks ?? null, source: "manual", enrollmentId: existing?.enrollmentId ?? enr.id, courseId: existing?.courseId ?? enr.courseId, updatedAt: now() };
           if (existing?.releasedAt) {
+            // Asked for by the lecturer portal: what students already see is the office's to change. Checked under the exam lock, so a release cannot slip in.
+            if (input.unreleasedOnly) throw new ServiceError("forbidden", "A released result can only be changed by the office.");
             if (!input.reason?.trim()) throw new ServiceError("reason_required", "A reason is required to change a released result.");
             await tx.update(examResult).set(values).where(eq(examResult.id, existing.id));
             await writeAudit(tx, { actor: input.actor, action: "exam_result.edit_after_release", entityType: "exam_result", entityId: existing.id, before: { marks: existing.marks, grade: existing.grade, remarks: existing.remarks }, after: { marks: values.marks, grade: values.grade, remarks: values.remarks }, reason: input.reason });

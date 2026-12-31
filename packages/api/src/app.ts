@@ -81,8 +81,8 @@ export function createApi(deps: ApiDeps) {
   }
   app.route("/auth", createAuthRoutes(deps.auth, session));
   app.route("/admin", createAdminRoutes({ ...deps, session }));
-  app.route("/lecturer/content", createContentRoutes({ db: deps.db, auth: deps.auth, content: deps.content, session }, "lecturer"));
-  app.route("/lecturer", createExamRoutes({ db: deps.db, auth: deps.auth, exams: deps.exams, session }, "lecturer"));
+  app.route("/lecturer/content", createContentRoutes({ db: deps.db, auth: deps.auth, content: deps.content, session, storage: deps.storage }, "lecturer"));
+  app.route("/lecturer", createExamRoutes({ db: deps.db, auth: deps.auth, exams: deps.exams, session, reads: deps.examReads, storage: deps.storage }, "lecturer"));
   const portals = createPortalRoutes({ ...deps, session });
   app.route("/student", portals.student);
   app.route("/parent", portals.parent);

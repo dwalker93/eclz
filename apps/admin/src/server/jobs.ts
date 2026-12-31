@@ -1,6 +1,6 @@
 import { createJobApp, MIN_JOB_SECRET_LENGTH } from "@workspace/api/jobs"
 import { getDb } from "@/server/db"
-import { createAccessService, createNotificationService, createTextLkSms, type Providers } from "@workspace/domain"
+import { createAccessService, createExamService, createNotificationService, createTextLkSms, type Providers } from "@workspace/domain"
 
 export const JOB_BASE_PATH = "/api/internal/jobs"
 
@@ -21,11 +21,13 @@ export function createJobHandler(env: Record<string, string | undefined> = proce
   }
   const access = createAccessService(db)
   const notifications = createNotificationService(db, { providers })
+  const exams = createExamService(db)
   const app = createJobApp({
     jobs: {
       dispatchQueued: (input) => notifications.dispatchQueued(input),
       runOverdueJob: () => access.runOverdueJob(),
       runDueSoonJob: () => notifications.runDueSoonJob(),
+      finalizeExpiredAttempts: () => exams.finalizeExpiredAttempts(),
     },
     secret,
     basePath: JOB_BASE_PATH,

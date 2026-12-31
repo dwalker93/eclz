@@ -1,7 +1,7 @@
 import type { AuthService } from "@workspace/auth";
 import { guardian, student, studentGuardian } from "@workspace/db/schema";
 import { contentPurchase } from "@workspace/db/schema";
-import { isCalendarDay, ServiceError, type AttendanceService, type ContentService, type Db, type ExamService, type FamilyMessageService, type TeacherMessageService, type NoticeService, type NotificationService, type PaymentService, type PayoutService } from "@workspace/domain";
+import { createPortalProfileService, isCalendarDay, ServiceError, type AttendanceService, type ContentService, type Db, type ExamService, type FamilyMessageService, type TeacherMessageService, type NoticeService, type NotificationService, type PaymentService, type PayoutService } from "@workspace/domain";
 import { and, asc, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { addTeachingRoutes } from "./portal-teaching";
@@ -48,6 +48,11 @@ export function createPortalRoutes({ db, auth, content, notices, notifications, 
   const day = z.string().refine(isCalendarDay, "Use a real calendar date like 2027-03-31.");
   const range = z.object({ courseId: z.string().uuid().optional(), from: day.optional(), to: day.optional() });
 
+  const profiles = createPortalProfileService(db);
+  student_.get("/profile", async (c) => {
+    c.header("cache-control", "no-store");
+    return c.json(await profiles.student(me(c)));
+  });
   student_.get("/attendance", async (c) => c.json(await attendance.studentSummary({ studentId: me(c), ...range.parse(c.req.query()) })));
 
   // exams: the student is always the signed-in student, so no one can sit or read another student's attempt
@@ -79,6 +84,10 @@ export function createPortalRoutes({ db, auth, content, notices, notifications, 
       .where(eq(guardian.id, guardianId))
       // One order everywhere, so "the first child" is the same child on every page.
       .orderBy(asc(student.fullName), asc(student.id));
+  parent.get("/profile", async (c) => {
+    c.header("cache-control", "no-store");
+    return c.json(await profiles.guardian(c.get("principal").identity.guardianId!));
+  });
   parent.get("/children", async (c) => c.json({ children: await childrenOf(c.get("principal").identity.guardianId!) }));
   /**
    * The child must be linked to the signed-in guardian, exactly as /children lists them. Staff scope does not count here: a guardian who is
@@ -115,6 +124,26 @@ export function createPortalRoutes({ db, auth, content, notices, notifications, 
     const r = await payouts.getPayout({ payoutId: z.string().uuid().parse(c.req.param("id")) });
     if (r.payout.lecturerId !== lecturerId || r.payout.status === "draft") throw new ServiceError("not_found", "Payout not found.");
     return c.json(r);
+  });
+  /** The same payout with where each amount came from, and nothing the screen does not show (no payment references, no approver). */
+  lecturerPayouts.get("/:id/statement", async (c) => {
+    const r = await payouts.payoutDetail({ payoutId: z.string().uuid().parse(c.req.param("id")) });
+    if (r.payout.lecturerId !== c.get("principal").identity.lecturerId || r.payout.status === "draft") throw new ServiceError("not_found", "Payout not found.");
+    c.header("cache-control", "no-store");
+    return c.json({
+      entries: r.entries.map((e) => ({
+        id: e.id,
+        type: e.entryType,
+        courseName: e.courseName,
+        itemDescription: e.itemDescription,
+        studentNo: e.studentNo,
+        studentName: e.studentName,
+        paidOn: e.paymentPaidOn,
+        collected: e.baseAmount,
+        commission: e.commissionAmount,
+        yours: e.teacherAmount,
+      })),
+    });
   });
   const lecturerMessages = new Hono<Env>();
   lecturerMessages.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "lecturer"));

@@ -8,6 +8,8 @@ export interface JobServices {
   dispatchQueued(input: { limit?: number; budgetMs?: number }): Promise<unknown>;
   runOverdueJob(): Promise<unknown>;
   runDueSoonJob(): Promise<unknown>;
+  /** Ends exam attempts that are out of time; resolves to how many. */
+  finalizeExpiredAttempts(): Promise<number>;
 }
 
 export const MIN_JOB_SECRET_LENGTH = 32;
@@ -36,8 +38,8 @@ export function summarize(result: unknown): Record<string, unknown> {
 }
 
 /**
- * Endpoints for a scheduler (Cloudflare Cron Triggers, say), not for browsers or sessions: `POST /dispatch` sends queued notifications and
- * `POST /daily` runs the overdue job and the due-soon reminders. Both need `Authorization: Bearer <secret>`; anything else is 401 with no detail.
+ * Endpoints for a scheduler (Cloudflare Cron Triggers, say), not for browsers or sessions: `POST /dispatch` sends queued notifications,
+ * `POST /exams` ends exam attempts that are out of time, and `POST /daily` runs the overdue job and the due-soon reminders. Both need `Authorization: Bearer <secret>`; anything else is 401 with no detail.
  * Every job is safe to run twice or at the same time as itself (rows are leased, reminders are unique per item), so a retry or an overlap is harmless.
  * The secret must be at least 32 characters, or this throws at start-up rather than guarding the routes with a guessable one.
  */
@@ -61,6 +63,8 @@ export function createJobRoutes(deps: { jobs: JobServices; secret: string }) {
     const result = await deps.jobs.dispatchQueued({ limit: b.limit ?? DEFAULT_DISPATCH_LIMIT, budgetMs: DISPATCH_BUDGET_MS });
     return c.json({ ok: true, dispatch: summarize(result) });
   });
+
+  app.post("/exams", async (c) => c.json({ ok: true, finalized: await deps.jobs.finalizeExpiredAttempts() }));
 
   app.post("/daily", async (c) => {
     // One failing job must not stop the other: run both, report each, and answer 500 if either failed so the scheduler records a failure.

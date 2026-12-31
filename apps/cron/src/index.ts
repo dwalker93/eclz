@@ -16,6 +16,7 @@ export interface Env {
 /** The cron strings in wrangler.jsonc and the job each one runs. */
 export const SCHEDULES = {
   "* * * * *": "dispatch",
+  "*/5 * * * *": "exams",
   "30 0 * * *": "daily",
 } as const;
 export type JobName = (typeof SCHEDULES)[keyof typeof SCHEDULES];
@@ -24,7 +25,7 @@ export const JOB_PATH = "/api/internal/jobs";
 const ATTEMPTS = 3;
 const TIMEOUT_MS = 25_000;
 /** Longer for dispatch: the admin app works for up to 45 s (its dispatch budget), and abandoning the call earlier could cut a send between the provider's acceptance and the recording of its result. */
-const TIMEOUT_BY_JOB: Record<JobName, number> = { dispatch: 55_000, daily: TIMEOUT_MS };
+const TIMEOUT_BY_JOB: Record<JobName, number> = { dispatch: 55_000, exams: 55_000, daily: TIMEOUT_MS };
 const RETRY_DELAYS_MS = [1000, 3000];
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 

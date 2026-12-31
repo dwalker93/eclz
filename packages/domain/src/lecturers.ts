@@ -1,8 +1,9 @@
-import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
-import { branch, course, courseLecturer, lecturer, lecturerBranch } from "@workspace/db/schema";
+import { and, asc, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { baAccount, branch, course, courseLecturer, lecturer, lecturerBranch, user } from "@workspace/db/schema";
 import { writeAudit } from "./audit";
 import { authorize, canonicalUuid, requirePermission, resolveIdentity } from "./authorization";
 import { ServiceError } from "./errors";
+import { assertStudentUsername, isUserIdentityConflict } from "./students";
 import type { Db, Tx } from "./types";
 
 const NAME_MAX = 100;
@@ -14,7 +15,7 @@ export type LecturerRecord = {
   fullName: string;
   qualification: string | null;
   bio: string | null;
-  /** Read only here: switching the portal on needs a linked login, which is made elsewhere. */
+  /** Switched on the lecturer's own screen, once they have a login. */
   portalEnabled: boolean;
   hasAccount: boolean;
   createdAt: Date;
@@ -49,7 +50,7 @@ function branchList(raw: string[]): string[] {
  * Lecturer profiles and the branches they teach at. Reading is open to every staff member, limited to lecturers who teach at a branch of their own
  * assignments unless one covers all branches (the built-in lecturer role grants nothing here, as everywhere else, A5); the branches and course counts
  * shown are limited the same way. Changing needs `lecturers.manage` as an all-branches role. A lecturer is never deleted (commissions and payouts refer
- * to the row). The portal flag and the linked login are not changed here: nothing creates a lecturer's login yet, so a switch would promise too much.
+ * to the row). `grantLogin` gives a lecturer their login; the portal switch itself is `setLecturerPortal` (access control), which needs that login.
  * A branch cannot be taken away while the lecturer has a course there that is not archived. (Nothing else reads `lecturer_branch` yet; assigning a
  * lecturer to a course should check it, and take the lecturer row lock first, when courses are connected.)
  */
@@ -129,6 +130,47 @@ export function createLecturerService(db: Db) {
         await writeAudit(tx, { actor: input.actor, action: "lecturer.create", entityType: "lecturer", entityId: row!.id, after: { fullName: n, qualification, bio, branchIds: [...branchIds].sort() } });
         return (await record(tx, "all", row!.id))[0]!;
       });
+    },
+
+    /** How the lecturer signs in, for whoever may manage lecturers. */
+    async loginOf(input: { actor: string; lecturerId: string }): Promise<{ email: string | null; username: string | null; hasPassword: boolean } | null> {
+      await requirePermission(db, input.actor, "lecturers.manage", { branchId: null });
+      const [l] = await db.select({ userId: lecturer.userId }).from(lecturer).where(eq(lecturer.id, canonicalUuid(input.lecturerId)));
+      if (!l) throw new ServiceError("not_found", "Lecturer not found.");
+      if (!l.userId) return null;
+      const [u] = await db.select({ email: user.email, username: user.username }).from(user).where(eq(user.id, l.userId));
+      const [cred] = await db.select({ id: baAccount.id }).from(baAccount).where(and(eq(baAccount.userId, l.userId), eq(baAccount.providerId, "credential")));
+      return { email: u!.email, username: u!.username, hasPassword: !!cred };
+    },
+
+    /**
+     * Gives a lecturer their own login (an email, a username, or both), with no password yet. The same rules as a student's login. Refused when the
+     * lecturer already has one or the email or username belongs to any other account: an existing account is never attached here.
+     */
+    async grantLogin(input: { actor: string; lecturerId: string; email?: string; username?: string }): Promise<void> {
+      await requirePermission(db, input.actor, "lecturers.manage", { branchId: null });
+      const email = input.email?.trim().toLowerCase() || null;
+      const username = input.username?.trim() || null;
+      if (!email && !username) throw new ServiceError("invalid_input", "Give an email or a username for the login.");
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ServiceError("invalid_input", "Enter a valid email address.");
+      if (username && username.length < 3) throw new ServiceError("invalid_input", "A username is at least 3 characters.");
+      assertStudentUsername(username);
+      const taken = () => new ServiceError("invalid_input", "That email or username is already used.");
+      try {
+        await db.transaction(async (tx) => {
+          const [l] = await tx.select().from(lecturer).where(eq(lecturer.id, canonicalUuid(input.lecturerId))).for("update");
+          if (!l) throw new ServiceError("not_found", "Lecturer not found.");
+          if (l.userId) throw new ServiceError("invalid_input", "This lecturer already has a login.");
+          const [clash] = await tx.select({ id: user.id }).from(user).where(or(email ? eq(user.email, email) : undefined, username ? eq(user.username, username) : undefined)).limit(1);
+          if (clash) throw taken();
+          const [u] = await tx.insert(user).values({ name: l.fullName, email, username }).returning({ id: user.id });
+          await tx.update(lecturer).set({ userId: u!.id }).where(eq(lecturer.id, l.id));
+          await writeAudit(tx, { actor: input.actor, action: "lecturer.grant_login", entityType: "lecturer", entityId: l.id, after: { userId: u!.id, email, username } });
+        });
+      } catch (e) {
+        if (isUserIdentityConflict(e)) throw taken();
+        throw e;
+      }
     },
 
     /** Changes the profile or the branches. A field left out stays; blank clears a qualification or bio; `branchIds` replaces the set. */

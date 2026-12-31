@@ -1134,3 +1134,38 @@ describe("first administrator", async () => {
     eq(await fresh.q(`SELECT count(*)::int AS c FROM "user"`), before, "nothing written");
   });
 });
+
+describe("staff issue a lecturer a temporary password", () => {
+  let k = 0;
+  async function lecturerWithLogin() {
+    const email = `lect-tmp${++k}@example.com`;
+    const u = await newUser({ email, password: null });
+    const lid = await id(`INSERT INTO lecturer (full_name, user_id) VALUES ('Temp Lecturer', $1)`, [u]);
+    return { u, lid, email };
+  }
+
+  test("the lecturer can sign in with it, also once their portal is on; a new one replaces the old", async () => {
+    const l = await lecturerWithLogin();
+    const first = await auth.issueLecturerPassword({ lecturerId: l.lid, actor: root });
+    const signed = await session(l.email, first.password);
+    await q(`INSERT INTO staff_role_assignment (user_id, role_id) SELECT $1, id FROM role WHERE name = 'lecturer'`, [l.u]);
+    const second = await auth.issueLecturerPassword({ lecturerId: l.lid, actor: root });
+    await fails("unauthenticated", () => auth.authenticate(signed.token));
+    await fails("invalid_credentials", () => auth.signIn({ identifier: l.email, password: first.password }));
+    await session(l.email, second.password);
+  });
+
+  test("only with lecturers.manage, and never for an account that is also other staff, a student or a parent", async () => {
+    const nobody = await newUser();
+    const l = await lecturerWithLogin();
+    await fails("forbidden", () => auth.issueLecturerPassword({ lecturerId: l.lid, actor: nobody }));
+    const admin = await lecturerWithLogin();
+    await acl.assignRole({ userId: admin.u, roleName: "root_admin", actor: root });
+    await fails("forbidden", () => auth.issueLecturerPassword({ lecturerId: admin.lid, actor: root }));
+    const pupil = await lecturerWithLogin();
+    await q(`INSERT INTO student (student_no, full_name, date_of_birth, user_id) VALUES ('LTMP1','Also Student','2005-01-01',$1)`, [pupil.u]);
+    await fails("forbidden", () => auth.issueLecturerPassword({ lecturerId: pupil.lid, actor: root }));
+    const none = await id(`INSERT INTO lecturer (full_name) VALUES ('No Login')`);
+    await fails("not_found", () => auth.issueLecturerPassword({ lecturerId: none, actor: root }));
+  });
+});

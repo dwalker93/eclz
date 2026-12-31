@@ -4,7 +4,7 @@ export type LecturerRow = {
   fullName: string
   qualification: string | null
   bio: string | null
-  /** Read only: the portal switch and the login come with the Users flow. */
+  /** Set up from the lecturer's details: login, temporary password, then the switch. */
   portalEnabled: boolean
   hasAccount: boolean
   createdAt: string
