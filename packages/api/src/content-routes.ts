@@ -1,6 +1,6 @@
 import type { AuthService } from "@workspace/auth";
 import { contentItem, contentPurchase, course, courseLecturer, file } from "@workspace/db/schema";
-import { branchScope, createContentAdminService, createPurchaseAdminService, createTeachingMaterialsService, requireContentWide, requireLecturerPermission, requirePermission, requireResource, isCalendarDay, ServiceError, type ContentService, type Db } from "@workspace/domain";
+import { branchScope, createContentAdminService, createPurchaseAdminService, createTeachingMaterialsService, requireContentWide, requireLecturerPermission, requirePermission, requireResource, isCalendarDay, ServiceError, type ContentService, type Db, requireModule } from "@workspace/domain";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -154,8 +154,9 @@ export function createContentRoutes({ db, auth, content, session, storage }: Con
     app.get("/items/:id/file", async (c) => {
       const contentId = id(c);
       await requireResource(db, c.get("principal").userId, "content.manage", { type: "content", id: contentId });
-      const [row] = await db.select({ key: file.storageKey }).from(contentItem).innerJoin(file, eq(file.id, contentItem.fileId)).where(eq(contentItem.id, contentId));
+      const [row] = await db.select({ key: file.storageKey, accessType: contentItem.accessType }).from(contentItem).innerJoin(file, eq(file.id, contentItem.fileId)).where(eq(contentItem.id, contentId));
       if (!row) throw new ServiceError("not_found", "There is no file here.");
+      if (row.accessType === "paid") await requireModule(db, "content_store");
       if (!storage) throw new ServiceError("module_disabled", "File storage is not set up yet.");
       c.header("cache-control", "no-store");
       return c.json({ url: await storage.store.getUrl(row.key) });

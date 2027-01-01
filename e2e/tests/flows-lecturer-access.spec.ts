@@ -32,7 +32,10 @@ test("staff give a teacher a login and portal access, and the teacher gets in", 
 
   await sheet.getByRole("button", { name: "Turn portal access off" }).click();
   await expect(sheet.getByRole("button", { name: "Turn portal access on" })).toBeVisible();
+  // Wait for the server's refusal first: a page still loading also shows no name.
+  const refused = teacher.waitForResponse((r) => r.url().endsWith("/lecturer/teaching/dashboard"));
   await teacher.reload();
+  expect([401, 403]).toContain((await refused).status());
   await expect(teacher.getByText("Access Teacher")).toHaveCount(0);
   await portal.close();
 });

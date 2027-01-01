@@ -19,6 +19,7 @@ const MODULE_OF = { sms: "sms", email: "email", push: "web_push" } as const;
 /** The events something in the app queues today, with the placeholders their payloads fill. */
 export const SENT_EVENTS = {
   attendance_marked: ["studentName", "courseName", "sessionDate"],
+  class_cancelled: ["studentName", "courseName", "sessionDate", "startsAt"],
   exam_published: ["examTitle", "opensAt", "closesAt", "examDate"],
   installment_due: ["studentName", "amountDue", "dueDate"],
   installment_overdue: ["studentName", "amountDue", "dueDate"],

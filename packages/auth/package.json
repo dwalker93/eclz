@@ -19,14 +19,14 @@
   "dependencies": {
     "@workspace/db": "workspace:*",
     "@workspace/domain": "workspace:*",
-    "better-auth": "^1.7.28",
+    "better-auth": "^1.7.32",
     "drizzle-orm": "^0.45.4",
     "server-only": "^0.0.1",
     "zod": "^4.1.0"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.0",
-    "@types/bun": "^1.4.2",
+    "@electric-sql/pglite": "^0.6.4",
+    "@types/bun": "^1.5.0",
     "@types/node": "^26.6.6",
     "typescript": "^7.0.2"
   }

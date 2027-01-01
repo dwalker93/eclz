@@ -97,6 +97,9 @@ const usualTime = (course: AddableCourse, date: string, intakeId: string) => {
   return course.times.find((t) => t.weekday === weekday && (!t.intakeId || !intakeId || t.intakeId === intakeId))
 }
 
+/** The server refuses anything older; this only keeps the date picker to what it will accept. */
+const daysBefore = (day: string, days: number) => new Date(Date.parse(`${day}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10)
+
 function AddClass({ courses, today, onAdded }: { courses: AddableCourse[]; today: string; onAdded: (date: string, id: string) => void }) {
   const [courseId, setCourseId] = useState(courses[0]!.id)
   const course = courses.find((c) => c.id === courseId) ?? courses[0]!
@@ -172,7 +175,7 @@ function AddClass({ courses, today, onAdded }: { courses: AddableCourse[]; today
         </Field>
       ) : null}
       <Field id="class-date" label="Date">
-        <Input id="class-date" type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
+        <Input id="class-date" type="date" required min={daysBefore(today, 7)} value={date} onChange={(e) => setDate(e.target.value)} />
       </Field>
       <Field id="class-mode" label="How it is held">
         <select id="class-mode" className={selectClass} value={delivery} onChange={(e) => setMode(e.target.value)}>
@@ -373,7 +376,7 @@ function Marks({ data, path, onSaved }: { data: Register; path: string; onSaved:
             </span>
             <span className="flex gap-2">
               {hybrid && r.came ? (
-                <select aria-label={`Where ${r.name} attended`} className={selectClass} value={r.via} onChange={(e) => set(r.studentId, { via: e.target.value as "physical" | "online" })}>
+                <select aria-label={`Where ${r.name} attended`} className={selectClass} value={r.via} disabled={busy} onChange={(e) => set(r.studentId, { via: e.target.value as "physical" | "online" })}>
                   <option value="" disabled>
                     Where?
                   </option>
@@ -381,7 +384,7 @@ function Marks({ data, path, onSaved }: { data: Register; path: string; onSaved:
                   <option value="online">Online</option>
                 </select>
               ) : null}
-              <select aria-label={`Attendance of ${r.name}`} className={selectClass} value={r.mark} onChange={(e) => set(r.studentId, { status: e.target.value as Mark })}>
+              <select aria-label={`Attendance of ${r.name}`} className={selectClass} value={r.mark} disabled={busy} onChange={(e) => set(r.studentId, { status: e.target.value as Mark })}>
                 <option value="" disabled>
                   Not marked
                 </option>

@@ -3,7 +3,7 @@ import { attendance, branch, classSession, course, enrollment, intake, student }
 import { canonicalUuid, requireModule } from "./authorization";
 import { isCalendarDay, normalizeClockTime } from "./dates";
 import { loadOrganization, todayFor } from "./lookups";
-import { queueNotifications, resolveGuardianRecipients } from "./notifications";
+import { queueNotifications, resolveGuardianRecipients, resolveRecipients } from "./notifications";
 import { ServiceError } from "./errors";
 import { type Db, type Tx } from "./types";
 
@@ -91,7 +91,24 @@ export function createAttendanceService(db: Db, opts: { now?: () => Date } = {})
           studentIds ? inArray(enrollment.studentId, studentIds) : undefined,
         ),
       )
-      .orderBy(asc(student.fullName), asc(student.id));
+      .orderBy(asc(student.fullName), asc(student.id), asc(enrollment.id));
+  }
+
+  /**
+   * The roster as people: one row per student, however many intakes of the course they are enrolled in (a session with no intake takes them
+   * all). Their usual way of attending stands only when those enrolments agree, and fee restriction on any of them shows.
+   */
+  async function roster(tx: Tx, s: SessionRow, studentIds?: string[]) {
+    const byStudent = new Map<string, Awaited<ReturnType<typeof enrolled>>>();
+    for (const r of await enrolled(tx, s, studentIds)) byStudent.set(r.enr.studentId, [...(byStudent.get(r.enr.studentId) ?? []), r]);
+    return [...byStudent.values()].map((rows) => {
+      const usual = new Set(rows.map((r) => r.enr.preferredMode).filter((m) => m === "physical" || m === "online"));
+      return {
+        ...rows[0]!,
+        usualMode: (usual.size === 1 ? [...usual][0]! : null) as "physical" | "online" | null,
+        restricted: rows.some((r) => r.enr.accessStatus === "restricted"),
+      };
+    });
   }
 
   function openForMarking(s: SessionRow, today: string) {
@@ -117,6 +134,21 @@ export function createAttendanceService(db: Db, opts: { now?: () => Date } = {})
     });
   }
 
+  async function tellCancelled(tx: Tx, s: SessionRow) {
+    const org = await loadOrganization(tx);
+    const [c] = await tx.select({ name: course.name }).from(course).where(eq(course.id, s.courseId));
+    for (const r of await roster(tx, s)) {
+      const { userIds, studentName } = await resolveRecipients(tx, org, r.enr.studentId);
+      await queueNotifications(tx, org, {
+        event: "class_cancelled",
+        userIds,
+        // One message for each child, so a parent of two in the class is told about both.
+        items: [{ eventKey: `cancel:${s.id}:${r.enr.studentId}`, payload: { studentName, courseName: c!.name, sessionDate: s.sessionDate, startsAt: s.startsAt.slice(0, 5), sessionId: s.id } }],
+        at: now(),
+      });
+    }
+  }
+
   async function upsertMark(tx: Tx, org: OrgRow, s: SessionRow, courseName: string, e: MarkEntry, via: "physical" | "online" | null, markedVia: "manual" | "qr", actor: string | null) {
     const [before] = await tx.select().from(attendance).where(and(eq(attendance.sessionId, s.id), eq(attendance.studentId, e.studentId)));
     await tx
@@ -139,13 +171,13 @@ export function createAttendanceService(db: Db, opts: { now?: () => Date } = {})
     const ids = entries.map((e) => e.studentId);
     const org = await loadOrganization(tx);
     const [c] = await tx.select().from(course).where(eq(course.id, s.courseId));
-    const roster = new Map((await enrolled(tx, s, ids)).map((r) => [r.enr.studentId, r.enr]));
+    const people = new Map((await roster(tx, s, ids)).map((r) => [r.enr.studentId, r]));
     let changed = 0;
     let notified = 0;
     for (const e of entries) {
-      const enr = roster.get(e.studentId);
-      if (!enr) throw new ServiceError("student_not_enrolled", "A student is not enrolled for this session.");
-      const r = await upsertMark(tx, org, s, c!.name, e, resolveVia(s, e, enr.preferredMode), "manual", actor);
+      const person = people.get(e.studentId);
+      if (!person) throw new ServiceError("student_not_enrolled", "A student is not enrolled for this session.");
+      const r = await upsertMark(tx, org, s, c!.name, e, resolveVia(s, e, person.usualMode), "manual", actor);
       if (r.changed) changed++;
       notified += r.notified;
     }
@@ -210,7 +242,10 @@ export function createAttendanceService(db: Db, opts: { now?: () => Date } = {})
       });
     },
 
-    /** Cancels a session. A session that already has attendance marked cannot be cancelled. */
+    /**
+     * Cancels a session. A session that already has attendance marked cannot be cancelled. Cancelling a class of today or later tells the
+     * students on its register and their parents (`class_cancelled`); tidying away an old one tells nobody.
+     */
     async cancelSession(input: { sessionId: string }) {
       return db.transaction(async (tx) => {
         const s = await loadSession(tx, input.sessionId, true);
@@ -218,6 +253,7 @@ export function createAttendanceService(db: Db, opts: { now?: () => Date } = {})
         const [m] = await tx.select({ id: attendance.id }).from(attendance).where(eq(attendance.sessionId, s.id)).limit(1);
         if (m) throw new ServiceError("session_has_attendance", "Attendance is already marked for this session.");
         const [row] = await tx.update(classSession).set({ status: "cancelled" }).where(eq(classSession.id, s.id)).returning();
+        if (s.sessionDate >= (await todayFor(tx, now()))) await tellCancelled(tx, s);
         return row!;
       });
     },
@@ -226,7 +262,7 @@ export function createAttendanceService(db: Db, opts: { now?: () => Date } = {})
     async getRoster(input: { sessionId: string }) {
       return db.transaction(async (tx) => {
         const s = await loadSession(tx, input.sessionId);
-        const list = await enrolled(tx, s);
+        const list = await roster(tx, s);
         const marks = await tx.select().from(attendance).where(eq(attendance.sessionId, s.id));
         const byStudent = new Map(marks.map((m) => [m.studentId, m]));
         return {
@@ -238,7 +274,8 @@ export function createAttendanceService(db: Db, opts: { now?: () => Date } = {})
               studentNo: r.studentNo,
               name: r.name,
               enrollmentId: r.enr.id,
-              restricted: r.enr.accessStatus === "restricted",
+              restricted: r.restricted,
+              usualMode: r.usualMode,
               status: (m?.status ?? null) as AttendanceStatus | null,
               attendedVia: m?.attendedVia ?? null,
               note: m?.note ?? null,
@@ -277,7 +314,7 @@ export function createAttendanceService(db: Db, opts: { now?: () => Date } = {})
       return db.transaction(async (tx) => {
         const s = await loadSession(tx, input.sessionId, true);
         openForMarking(s, await todayFor(tx, now()));
-        const list = await enrolled(tx, s);
+        const list = await roster(tx, s);
         const marked = new Set((await tx.select({ studentId: attendance.studentId }).from(attendance).where(eq(attendance.sessionId, s.id))).map((m) => m.studentId));
         const rest = list.filter((r) => !marked.has(r.enr.studentId)).map((r) => ({ studentId: r.enr.studentId, status: "absent" as const }));
         if (rest.length === 0) return { marked: 0, changed: 0, notifications: 0 };

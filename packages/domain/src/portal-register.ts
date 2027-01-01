@@ -2,7 +2,7 @@ import { attendance, classSession, course, courseLecturer, enrollment, intake, s
 import { and, asc, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
 import { createAttendanceService, type MarkEntry } from "./attendance";
 import { requireLecturerPermission, type PermissionCode } from "./authorization";
-import { addMonths, isCalendarDay } from "./dates";
+import { addDays, addMonths, isCalendarDay } from "./dates";
 import { ServiceError } from "./errors";
 import { todayFor } from "./lookups";
 import type { Db, Tx } from "./types";
@@ -11,6 +11,9 @@ const SNAPSHOT = { isolationLevel: "repeatable read", accessMode: "read only" } 
 
 /** The person signed in: their lecturer record, and the account that record belongs to. */
 export type Teacher = { lecturerId: string; userId: string };
+
+/** How far back a teacher may date a new class. */
+export const TEACHER_BACKDATE_DAYS = 7;
 
 /**
  * A teacher's own classes: adding and cancelling dated classes and taking their attendance. The rules of a register are the office's
@@ -106,7 +109,7 @@ export function createPortalRegisterService(db: Db, opts: { now?: () => Date } =
               cancelled: s.status === "cancelled",
               students: roster.size,
               unmarked: [...roster].filter((id) => !mineMarks.some((m) => m.studentId === id)).length,
-              attended: mineMarks.filter((m) => m.status === "present" || m.status === "late").length,
+              attended: mineMarks.filter((m) => roster.has(m.studentId) && (m.status === "present" || m.status === "late")).length,
               // A class with any mark cannot be cancelled.
               hasMarks: mineMarks.length > 0,
             };
@@ -122,6 +125,11 @@ export function createPortalRegisterService(db: Db, opts: { now?: () => Date } =
       await ownCourse(db, t, input.courseId, "attendance.mark");
       const [c] = await db.select({ status: course.status }).from(course).where(eq(course.id, input.courseId));
       if (c!.status !== "draft" && c!.status !== "active") throw new ServiceError("session_invalid", "This course is closed.");
+      // A teacher may enter a class they forgot, but not fill in history. The office has no such limit.
+      const earliest = addDays(await todayFor(db, now()), -TEACHER_BACKDATE_DAYS);
+      if (isCalendarDay(input.sessionDate) && input.sessionDate < earliest) {
+        throw new ServiceError("session_invalid", `You can add a class up to ${TEACHER_BACKDATE_DAYS} days back. Ask the office to add an older one.`);
+      }
       const url = input.meetingUrl?.trim();
       if (url && !/^https?:\/\/\S+$/i.test(url)) throw new ServiceError("invalid_input", "The online link must start with http:// or https://.");
       const { meetingUrl: _, ...rest } = input;
@@ -139,7 +147,6 @@ export function createPortalRegisterService(db: Db, opts: { now?: () => Date } =
     async register(t: Teacher, sessionId: string) {
       const own = await ownSession(t, sessionId, "attendance.read");
       const { session, students } = await register.getRoster({ sessionId });
-      const modes = students.length ? await db.select({ id: enrollment.id, mode: enrollment.preferredMode }).from(enrollment).where(inArray(enrollment.id, students.map((s) => s.enrollmentId))) : [];
       return {
         id: session.id,
         courseName: own.courseName,
@@ -156,7 +163,7 @@ export function createPortalRegisterService(db: Db, opts: { now?: () => Date } =
           name: s.name,
           status: s.status,
           attendedVia: s.attendedVia,
-          usualMode: modes.find((m) => m.id === s.enrollmentId)?.mode ?? null,
+          usualMode: s.usualMode,
           note: s.note,
         })),
       };

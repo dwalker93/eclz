@@ -28,6 +28,7 @@ export const NOTIFICATION_EVENTS = [
   "installment_overdue",
   "attendance_marked",
   "class_reminder",
+  "class_cancelled",
   "exam_published",
   "notice",
 ] as const;

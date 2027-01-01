@@ -13,6 +13,8 @@ export interface FileStore {
   /** False when there is nothing at `from`. */
   copy(from: string, to: string): Promise<boolean>;
   remove(key: string): Promise<void>;
+  /** Asks the bucket to list at most one object, changing nothing. Null when it answers, else what it said. */
+  check(): Promise<string | null>;
 }
 
 export type R2Settings = {
@@ -69,6 +71,18 @@ export function createR2Store(o: R2Settings): FileStore {
     async remove(key) {
       const res = await client.fetch(url(key), { method: "DELETE" });
       if (!res.ok && res.status !== 404) throw failed("remove a file", res.status);
+    },
+    async check() {
+      try {
+        const res = await client.fetch(`${base}?list-type=2&max-keys=1`, { signal: AbortSignal.timeout(8000) });
+        await res.body?.cancel();
+        if (res.ok) return null;
+        if (res.status === 401 || res.status === 403) return "The storage service refused the access key.";
+        if (res.status === 404) return "The storage service has no bucket with that name.";
+        return `The storage service answered with an error (${res.status}).`;
+      } catch {
+        return "The storage service could not be reached.";
+      }
     },
   };
 }

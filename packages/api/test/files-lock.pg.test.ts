@@ -56,6 +56,7 @@ describe.skipIf(!url)("upload completions that overlap (real PostgreSQL)", () =>
     },
     size: async () => pdf.length,
     read: async () => pdf,
+    check: async () => null,
     remove: async (key) => void kept.delete(key),
   };
 

@@ -1,7 +1,7 @@
 export type ExternalChannel = "sms" | "email" | "push"
 export type Channel = "in_app" | ExternalChannel
 export type Status = "queued" | "sending" | "sent" | "failed" | "unconfirmed"
-export type SentEvent = "attendance_marked" | "exam_published" | "installment_due" | "installment_overdue"
+export type SentEvent = "attendance_marked" | "class_cancelled" | "exam_published" | "installment_due" | "installment_overdue"
 
 export type DeliveryRow = {
   id: string

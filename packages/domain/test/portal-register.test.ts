@@ -2,7 +2,7 @@
  * A teacher's classes and registers: only their own courses, the office's marking rules, and a list whose counts match the register.
  */
 import { afterAll, describe, test } from "bun:test";
-import { createPortalRegisterService } from "../src";
+import { createAttendanceService, createPortalRegisterService } from "../src";
 import { eq, fails } from "./helpers";
 import { createScenarioDb } from "./setup";
 
@@ -58,6 +58,15 @@ describe("adding and cancelling", () => {
     await fails("invalid_input", () => add({ deliveryMode: "online", meetingUrl: "javascript:alert(1)" }));
   });
 
+  test("a teacher can date a class up to seven days back; the office further", async () => {
+    await fails("session_invalid", () => add({ sessionDate: "2027-03-02", startsAt: "06:00", endsAt: "07:00" }));
+    const edge = await add({ sessionDate: "2027-03-03", startsAt: "06:00", endsAt: "07:00" });
+    await service.cancelClass(me, edge.id);
+    await createAttendanceService(db).createSession({ courseId: algebra, sessionDate: "2027-01-05", startsAt: "06:00", endsAt: "07:00" });
+    // Taken out again so the month lists below are unchanged.
+    await q(`DELETE FROM class_session WHERE course_id = $1 AND starts_at = '06:00'`, [algebra]);
+  });
+
   test("an added class is listed, and can be cancelled while nothing is marked", async () => {
     const made = await add({ startsAt: "08:00", endsAt: "09:00", topic: "  Sets ", deliveryMode: "online", meetingUrl: "https://meet.example.test/x" });
     const [row] = await q(`SELECT topic, meeting_provider, meeting_url, delivery_mode FROM class_session WHERE id = $1`, [made.id]);
@@ -102,12 +111,52 @@ describe("the register", () => {
   });
 });
 
+describe("a student in two intakes of one course", () => {
+  test("is listed once on a class for the whole course, with a usual way of attending only when both agree", async () => {
+    // Only a course run in intakes can hold one student twice.
+    const course = await id(`INSERT INTO course (subject_id, branch_id, name, kind, learning_mode, attendance_enabled, status, delivery_mode) VALUES ($1,$2,'Two intakes','program','scheduled',true,'active','hybrid')`, [subject, branchId]);
+    await q(`INSERT INTO course_lecturer (course_id, lecturer_id) VALUES ($1,$2)`, [course, lecturerId]);
+    const intake = (name: string) => id(`INSERT INTO intake (course_id, name, starts_on, capacity) VALUES ($1,$2,'2027-01-01',10)`, [course, name]);
+    const [a, b] = [await intake("A"), await intake("B")];
+    const join = async (name: string, first: string, second: string) => {
+      const student = await id(`INSERT INTO student (student_no, full_name, date_of_birth) VALUES ($1,$2,'2014-05-01')`, [`R${++n}`, name]);
+      for (const [i, preferred] of [[a, first], [b, second]])
+        await q(`INSERT INTO enrollment (course_id, student_id, intake_id, status, access_starts_on, preferred_mode) VALUES ($1,$2,$3,'active','2027-01-01',$4)`, [course, student, i, preferred]);
+      return student;
+    };
+    const same = await join("Same", "online", "online");
+    await join("Differs", "online", "physical");
+    const made = await add({ courseId: course });
+    eq((await service.register(me, made.id)).students.map((s) => [s.name, s.usualMode]), [["Differs", null], ["Same", "online"]]);
+
+    // The office's register is the same list, and fee restriction on either enrolment shows there.
+    await q(`UPDATE enrollment SET access_status = 'restricted' WHERE student_id = $1 AND intake_id = $2`, [same, b]);
+    const office = createAttendanceService(db, { now: () => new Date("2027-03-10T09:00:00Z") });
+    eq((await office.getRoster({ sessionId: made.id })).students.map((s) => [s.name, s.usualMode, s.restricted]), [["Differs", null, false], ["Same", "online", true]]);
+    // Where the enrolments disagree, the way of attending has to be said.
+    const differs = (await office.getRoster({ sessionId: made.id })).students[0]!.studentId;
+    await fails("invalid_input", () => office.mark({ sessionId: made.id, entries: [{ studentId: differs, status: "present" }], actor: userId }));
+
+    await service.mark(me, made.id, [{ studentId: same, status: "present" }]);
+    eq((await q(`SELECT attended_via FROM attendance WHERE session_id = $1 AND student_id = $2`, [made.id, same]))[0]!.attended_via, "online");
+    const count = async () => (await service.classes(me, {})).classes.find((c) => c.id === made.id)!;
+    eq([(await count()).students, (await count()).attended, (await count()).unmarked], [2, 1, 1]);
+    // Someone marked and then taken off the course no longer counts as having come, but the class still has a register.
+    await q(`UPDATE enrollment SET status = 'dropped', access_ends_on = '2027-03-01' WHERE student_id = $1`, [same]);
+    const after = await count();
+    eq([after.students, after.attended, after.hasMarks], [1, 0, true]);
+    // The rest absent: each person once.
+    const rest = await office.markRemainingAbsent({ sessionId: made.id, actor: userId });
+    eq(rest.marked, 1);
+  });
+});
+
 describe("the month list", () => {
   test("holds the teacher's own classes of the month asked for", async () => {
     const march = await service.classes(me, {});
     eq([march.month, march.previous, march.next], ["2027-03", "2027-02", "2027-04"]);
     eq(march.classes.some((c) => c.id === theirClass), false);
-    eq(march.courses.map((c) => [c.name, c.canAdd]), [["Algebra", true], ["Closed", false], ["No register", false]]);
+    eq(march.courses.map((c) => [c.name, c.canAdd]), [["Algebra", true], ["Closed", false], ["No register", false], ["Two intakes", true]]);
     eq((await service.classes(me, { month: "2027-04" })).classes, []);
     eq((await service.classes(me, { courseId: theirs })).classes, []);
     await fails("invalid_input", () => service.classes(me, { month: "2027-13" }));

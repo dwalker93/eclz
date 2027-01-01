@@ -1,6 +1,8 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { branch, payment, paymentAllocation, receipt, receiptCounter } from "@workspace/db/schema";
+import { branch, payment, paymentAllocation, receipt, receiptCounter, student } from "@workspace/db/schema";
+import { localDate } from "./dates";
+import { loadOrganization } from "./lookups";
 import type { Db, Tx } from "./types";
 
 /** Signs and checks receipt hashes (v1 signing). Keys stay in the secret store, never in the database. */
@@ -49,9 +51,11 @@ export function canonicalize(p: ReceiptPayload): string {
 
 export const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
+const NOT_VERIFIED = "payment is not verified";
+
 async function buildPayload(tx: Tx | Db, paymentId: string, receiptNo: string): Promise<ReceiptPayload> {
   const [p] = await tx.select().from(payment).where(eq(payment.id, paymentId));
-  if (!p || !p.verifiedAt) throw new Error("payment is not verified");
+  if (!p || !p.verifiedAt) throw new Error(NOT_VERIFIED);
   const rows = await tx
     .select()
     .from(paymentAllocation)
@@ -113,7 +117,7 @@ export type ReceiptCheck =
  * The public verify page: rebuilds the receipt data from the database, compares the hash with the stored one,
  * and checks the signature. A voided receipt is reported as void.
  */
-export async function verifyReceipt(db: Db, verificationCode: string, signer: ReceiptSigner): Promise<ReceiptCheck> {
+export async function verifyReceipt(db: Db | Tx, verificationCode: string, signer: ReceiptSigner): Promise<ReceiptCheck> {
   const [r] = await db.select().from(receipt).where(eq(receipt.verificationCode, verificationCode));
   if (!r) return { valid: false, reason: "not_found" };
   if (r.status !== "issued") return { valid: false, reason: "void" };
@@ -123,4 +127,52 @@ export async function verifyReceipt(db: Db, verificationCode: string, signer: Re
   // The branch on the receipt row is not part of the signed data unless it matches the payload's, which comes from the payment.
   if (r.branchId !== payload.branchId) return { valid: false, reason: "tampered" };
   return { valid: true, receiptNo: r.receiptNo, branchId: r.branchId, amount: payload.amount, verifiedAt: payload.verifiedAt, issuedAt: r.issuedAt };
+}
+
+/** "Amaya Silva" as "A. S.": enough to notice a receipt passed off as someone else's, without naming a child to whoever holds the paper. */
+export function initials(fullName: string): string {
+  return fullName
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => `${Array.from(word)[0]!.toUpperCase()}.`)
+    .join(" ");
+}
+
+export type PublicReceipt =
+  | { status: "genuine"; organizationName: string; branchName: string; receiptNo: string; amount: string; date: string; student: string }
+  | { status: "cancelled" | "not_found" | "unconfirmed" };
+
+/**
+ * What anyone holding a verification code is told. Only a receipt that passes every check is described; anything else is one word, so a changed
+ * record is never repeated back as fact. One snapshot, so a void that lands while this reads cannot look like tampering.
+ */
+export async function checkReceiptPublicly(db: Db, verificationCode: string, signer: ReceiptSigner): Promise<PublicReceipt> {
+  return db.transaction(
+    async (tx): Promise<PublicReceipt> => {
+      // A receipt whose payment no longer says it was verified cannot even be rebuilt: that is an answer for the reader, not a server error.
+      const check = await verifyReceipt(tx, verificationCode, signer).catch((e: unknown): ReceiptCheck => {
+        if (e instanceof Error && e.message === NOT_VERIFIED) return { valid: false, reason: "tampered" };
+        throw e;
+      });
+      if (!check.valid) return { status: check.reason === "not_found" ? "not_found" : check.reason === "void" ? "cancelled" : "unconfirmed" };
+      const [who] = await tx
+        .select({ name: student.fullName })
+        .from(receipt)
+        .innerJoin(payment, eq(payment.id, receipt.paymentId))
+        .innerJoin(student, eq(student.id, payment.studentId))
+        .where(eq(receipt.verificationCode, verificationCode));
+      const [b] = await tx.select({ name: branch.name }).from(branch).where(eq(branch.id, check.branchId));
+      const org = await loadOrganization(tx);
+      return {
+        status: "genuine",
+        organizationName: org.name,
+        branchName: b!.name,
+        receiptNo: check.receiptNo,
+        amount: check.amount,
+        date: localDate(new Date(check.verifiedAt), org.timezone),
+        student: initials(who!.name),
+      };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
 }

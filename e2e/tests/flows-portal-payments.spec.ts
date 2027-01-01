@@ -111,6 +111,8 @@ test.describe.serial("portal payments", () => {
     const [receipt] = await Promise.all([portal.waitForEvent("page"), page.getByRole("link", { name: /^Open/ }).first().click()]);
     await expect(receipt.getByRole("heading", { name: "Payment receipt" })).toBeVisible();
     await expect(receipt.getByText("LKR 500.00").first()).toBeVisible();
+    await expect(receipt.getByRole("img", { name: "Scan to check this receipt" })).toBeVisible();
+    await expect(receipt.locator("article")).toContainText("/verify/");
     await receipt.screenshot({ path: "report/portal-receipt.png" });
     await receipt.evaluate(() => {
       const w = window as unknown as { prints: number };
