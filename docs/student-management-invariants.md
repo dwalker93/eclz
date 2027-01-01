@@ -1918,3 +1918,53 @@ No migration. New routes: `GET /student/profile`, `GET /parent/profile`.
 - The header shows the signed-in person's name. The demo wording and sample people are gone from the portal shell, so these files are no longer
   used and can be deleted: `apps/web/src/components/{empty-state,parent-child-context,parent-child-switcher,portal-status-badge}.tsx` and
   `apps/web/src/lib/{lecturer,parent,student}-portal-data.ts`.
+
+## 2026-12-31: public receipt verification
+
+No migration. New route `GET /public/receipts/:code` (no sign-in) and portal pages `/verify` and `/verify/<code>`. New dependency
+`qrcode-generator` in `packages/ui` (`bun install`).
+
+- Answers are `genuine`, `cancelled` (voided), `not_found` and `unconfirmed` (the records no longer match what was signed, or the signing secret
+  differs). Only `genuine` describes the receipt: institute, branch, number, amount, payment confirmation date and the student's initials. Never a
+  full name.
+- 60 checks per address in 10 minutes; when no address is known, 1,000 shared.
+- Printed receipts carry the link and a QR code. The portal uses its own address. The admin app needs `NEXT_PUBLIC_PORTAL_URL` (the portal's
+  address, read at build time); without it the admin receipt prints the code only, as before.
+
+## 2026-12-31: Integrations on real data
+
+No migration. New routes: `GET /admin/integrations`, `POST /admin/integrations/storage/test` (both `organization.update`, all branches).
+
+- A status page only: SMS (settings present, switch, last message sent, failures in 7 days, unknown outcomes), file storage (settings present,
+  and a test that lists at most one object in the bucket), scheduled jobs (whether `JOB_SECRET` is set; whether the Worker runs is not known
+  here). The payment gateway, email and push are shown as not available. No setting's value is ever sent.
+- The mock screen (PayHere, masked keys) is gone. Delete `components/integrations/{connection-configure-dialog,integration-state-badge}.tsx`,
+  `lib/integrations-data.ts` and `lib/audit-log-data.ts` in `apps/admin/src`.
+
+## 2027-01-01: review fixes 20
+
+No migration, no new settings. **Deploy** `apps/admin` and `apps/web`.
+
+- Admin, lecturer login: a created login is not offered again if reading it back fails; the confirmed portal switch shows at once.
+- Teacher portal: a class with no intake lists a student once, with a usual way of attending only when their enrolments agree; "came" counts only
+  students on the register; attendance selectors are locked while saving; removing the right option clears the answer; the exam cannot be changed
+  over unsaved marks, and marks are locked until the saved roster is read again.
+- A teacher's priced file is not handed out while the content store is off.
+
+## 2027-01-01: one row per student on a class register
+
+No migration. **Deploy** `apps/admin` and `apps/web`.
+
+- A session with no intake takes every intake of the course, so a student in two of them was listed twice on the office register. The register
+  now lists each student once (`getRoster`), for the office and the teacher alike; marking and "mark the rest absent" use the same list.
+- Their usual way of attending applies only when their enrolments agree; fee restriction on any of them shows.
+
+## 2027-01-01: paid items, cancelled classes, backdated classes
+
+**Migration `0011_class_cancelled`** (two check constraints). **Deploy** `apps/admin` and `apps/web`.
+
+- **Content store off (K, changes the earlier rule).** It stops selling only. A student keeps seeing and opening what they paid for; unpaid
+  orders and paid items they did not buy stay hidden, including paid items inside their course. Teachers' priced files stay blocked.
+- **`class_cancelled` (new notification).** Cancelling a class dated today or later tells the students on its register, and their parents when
+  the parent portal is on. One message per child. Staff can change the wording under Notifications. A past class tells nobody.
+- **Backdating.** A teacher can date a new class at most 7 days back (`TEACHER_BACKDATE_DAYS`). The office is not limited.

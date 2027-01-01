@@ -91,6 +91,52 @@ describe("the list", () => {
   });
 });
 
+describe("what was paid for, with the store switched off", () => {
+  test("stays listed and openable for the buyer only, and an unpaid order is put away", async () => {
+    const buyer = await student();
+    const other = await student();
+    await portal.buy({ studentId: buyer, contentId: paid, actor });
+    await portal.buy({ studentId: buyer, contentId: book, actor });
+    await q(`UPDATE content_purchase SET status = 'paid' WHERE student_id = $1`, [buyer]);
+    await portal.buy({ studentId: other, contentId: paid, actor });
+    await store(false);
+    try {
+      const l = await portal.list(buyer);
+      eq(l.available.filter((a) => a.contentId === paid).map((a) => a.via), ["purchase"]);
+      eq(l.orders.map((o) => [o.title, o.status, o.cancellable]), [["Workbook", "paid", false]]);
+      eq(l.store, []);
+      eq((await content.openContent({ studentId: buyer, contentId: paid })).via, "purchase");
+      eq((await content.canViewContent({ studentId: buyer, contentId: paid })).allowed, true);
+      const o = await portal.list(other);
+      eq([o.available.some((a) => a.contentId === paid), o.orders], [false, []]);
+      await fails("module_disabled", () => content.openContent({ studentId: other, contentId: paid }));
+      await fails("module_disabled", () => portal.buy({ studentId: buyer, contentId: away, actor }));
+    } finally {
+      await store(true);
+    }
+  });
+
+  test("in a course's own list the buyer keeps it too", async () => {
+    const buyer = await student();
+    const other = await student();
+    const kept = await item("Kept pack", { access: "paid", price: 50, branches: [b1] });
+    await attach(maths, kept, null, 9);
+    // In a course they study it is already open to them, so the sale is made at the desk.
+    await content.purchase({ studentId: buyer, contentId: kept, actor });
+    await q(`UPDATE content_purchase SET status = 'paid' WHERE student_id = $1`, [buyer]);
+    await store(false);
+    try {
+      const has = async (studentId: string) => (await content.listCourseContent({ courseId: maths, studentId })).some((i) => i.contentId === kept);
+      eq([await has(buyer), await has(other)], [true, false]);
+      // Being in the course does not get a paid item past the switch.
+      await fails("module_disabled", () => content.openContent({ studentId: other, contentId: kept }));
+    } finally {
+      await store(true);
+      await q(`UPDATE content_item SET status = 'draft' WHERE id = $1`, [kept]);
+    }
+  });
+});
+
 describe("buying", () => {
   test("only what the student is offered, from their own branch", async () => {
     const s = await student();

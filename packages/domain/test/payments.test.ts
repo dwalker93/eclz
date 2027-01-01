@@ -9,6 +9,7 @@ import {
   linkedTotals,
   verifyReceipt,
 } from "../src";
+import { initials } from "../src/receipts";
 import { lockInvoice, lockStudent } from "../src/lookups";
 import { eq, fails } from "./helpers";
 import { createScenarioDb } from "./setup";
@@ -509,5 +510,72 @@ describe("Hooks join the transaction", () => {
     eq((await q(`SELECT count(*)::int n FROM payment_allocation WHERE payment_id = $1`, [p.id]))[0]!.n, 0);
     eq((await q(`SELECT last_number FROM receipt_counter WHERE branch_id = $1`, [b1]))[0]!.last_number, before);
     eq((await invoiceRow(inv)).status, "pending");
+  });
+});
+
+describe("What the public receipt page is told", () => {
+  const signer = hmacSigner("test-secret");
+  let code = "";
+  let id = "";
+
+  test("a payment time changed afterwards is not confirmed", async () => {
+    await q(`UPDATE student SET full_name = 'kamal  de Silva' WHERE id = $1`, [st2]);
+    const inv = await mkInvoice(st2, b1, "2027-06-01", 75);
+    await mkItem(inv, enr2, 75);
+    const ev = await svc.recordCashPayment({ studentId: st2, branchId: b1, amount: "75.00", recordedBy: staff, invoiceIds: [inv] });
+    code = ev.receipt.verificationCode;
+    id = ev.receipt.id;
+    // Late evening UTC is the next day in Colombo.
+    await q(`UPDATE payment SET verified_at = '2027-01-01T20:00:00Z' WHERE id = (SELECT payment_id FROM receipt WHERE id = $1)`, [id]);
+    const fresh = await svc.checkReceiptPublicly(code);
+    eq(fresh.status, "unconfirmed", "a changed payment time no longer matches what was signed");
+  });
+
+  test("initials of each part of a name", () => {
+    eq(initials("kamal  de Silva"), "K. D. S.");
+    eq(initials(" Nimal "), "N.");
+  });
+
+  test("an untouched receipt is genuine and dated in the institute's time zone", async () => {
+    const inv = await mkInvoice(st2, b1, "2027-06-02", 80);
+    await mkItem(inv, enr2, 80);
+    const ev = await svc.recordCashPayment({ studentId: st2, branchId: b1, amount: "80.00", recordedBy: staff, invoiceIds: [inv] });
+    code = ev.receipt.verificationCode;
+    id = ev.receipt.id;
+    const got = await svc.checkReceiptPublicly(code);
+    if (got.status !== "genuine") throw new Error(got.status);
+    const [{ d }] = (await q(`SELECT ((SELECT verified_at FROM payment p WHERE p.id = r.payment_id) AT TIME ZONE (SELECT timezone FROM organization))::date::text AS d FROM receipt r WHERE r.id = $1`, [id])) as [{ d: string }];
+    eq(Object.keys(got).sort(), ["amount", "branchName", "date", "organizationName", "receiptNo", "status", "student"]);
+    eq([got.amount, got.receiptNo, got.student, got.date], ["80.00", ev.receipt.receiptNo, "K. D. S.", d]);
+  });
+
+  test("another key, a changed record and an unknown code", async () => {
+    const other = createPaymentService(db, { signer: hmacSigner("other-secret") });
+    eq(await other.checkReceiptPublicly(code), { status: "unconfirmed" });
+    await q(`UPDATE receipt SET branch_id = $2 WHERE id = $1`, [id, b2]);
+    eq(await svc.checkReceiptPublicly(code), { status: "unconfirmed" });
+    await q(`UPDATE receipt SET branch_id = $2 WHERE id = $1`, [id, b1]);
+    eq(await svc.checkReceiptPublicly("AAAAAAAAAAAAAAAAAAAAAAAA"), { status: "not_found" });
+  });
+
+  test("a payment that no longer says it was verified is not confirmed, and is no server error", async () => {
+    // Forced past the database's own rules, which refuse this: the page must still answer if a record is ever damaged this far.
+    const inv = await mkInvoice(st2, b1, "2027-06-03", 60);
+    await mkItem(inv, enr2, 60);
+    const ev = await svc.recordCashPayment({ studentId: st2, branchId: b1, amount: "60.00", recordedBy: staff, invoiceIds: [inv] });
+    await q(`ALTER TABLE payment DISABLE TRIGGER USER`);
+    try {
+      await q(`UPDATE payment SET status = 'pending_verification', verified_by = NULL, verified_at = NULL WHERE id = (SELECT payment_id FROM receipt WHERE id = $1)`, [ev.receipt.id]);
+    } finally {
+      await q(`ALTER TABLE payment ENABLE TRIGGER USER`);
+    }
+    eq(await svc.checkReceiptPublicly(ev.receipt.verificationCode), { status: "unconfirmed" });
+  });
+
+  test("a voided receipt says only that it was cancelled", async () => {
+    eq(await verifyReceipt(db, code, signer), await svc.checkReceipt(code));
+    const [{ payment_id }] = (await q(`SELECT payment_id FROM receipt WHERE id = $1`, [id])) as [{ payment_id: string }];
+    await svc.voidPayment({ paymentId: payment_id, voidedBy: staff, reason: "entered twice" });
+    eq(await svc.checkReceiptPublicly(code), { status: "cancelled" });
   });
 });

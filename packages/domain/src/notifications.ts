@@ -140,6 +140,10 @@ const DEFAULT_TEXT: Partial<Record<NotificationEvent, { subject: string; body: s
     subject: "Absent from class",
     body: "{{studentName}} was marked absent from {{courseName}} on {{sessionDate}}.",
   },
+  class_cancelled: {
+    subject: "Class cancelled",
+    body: "{{studentName}}: the {{courseName}} class on {{sessionDate}} at {{startsAt}} has been cancelled.",
+  },
   exam_published: {
     subject: "New exam",
     body: "{{examTitle}} is open from {{opensAt}} to {{closesAt}}.",

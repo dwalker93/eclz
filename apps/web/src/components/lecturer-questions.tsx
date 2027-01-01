@@ -195,7 +195,12 @@ function Form({ had, uploadsOn, saving, setSaving, onClose, onSaved }: FormProps
             <input type="radio" name="right" checked={right === o.key} onChange={() => setRight(o.key)} aria-label={`Option ${i + 1} is right`} />
             <Input aria-label={`Option ${i + 1}`} maxLength={500} value={o.body} onChange={(e) => setOptions(options.map((x) => (x.key === o.key ? { ...x, body: e.target.value } : x)))} />
             {options.length > 2 ? (
-              <Button type="button" size="sm" variant="ghost" aria-label={`Remove option ${i + 1}`} onClick={() => setOptions(options.filter((x) => x.key !== o.key))}>
+              <Button type="button" size="sm" variant="ghost" aria-label={`Remove option ${i + 1}`} onClick={() => {
+                  setOptions(options.filter((x) => x.key !== o.key))
+                  // A later option reuses the number, and must not arrive already marked right.
+                  if (right === o.key) setRight(null)
+                }}
+              >
                 Remove
               </Button>
             ) : null}

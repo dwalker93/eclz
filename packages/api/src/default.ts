@@ -2,7 +2,7 @@ import { createBetterAuth, createAuthService, type BetterAuthOptions } from "@wo
 import {
   combineHooks, createAccessService, createCommissionService,
   createAccessControlService, createAttendanceService, createBranchService, createOrganizationService, createCommissionRuleService, createContentService, createEnrollmentService, createExamService, createGradeLevelService,
-  createFeeExceptionService, createGuardianService, createNoticeService, createNotificationService, createNoticeAdminService, createNotificationAdminService, createMessageService, createFamilyMessageService, createTeacherMessageService, createPaymentService, createInvoiceAdminService, createExamAdminService, createGuardianAdminService, createAccessAdminService, createPayoutService, createPromotionService,
+  createFeeExceptionService, createGuardianService, createNoticeService, createNotificationService, createNoticeAdminService, createNotificationAdminService, createMessageService, createFamilyMessageService, createTeacherMessageService, createPaymentService, createInvoiceAdminService, createExamAdminService, createGuardianAdminService, createAccessAdminService, createIntegrationService, createPayoutService, createPromotionService,
   createReportService, createStudentService, createSubjectService, createLecturerService, createCourseService, createTermService, createIntakeService, createFeeStructureService, createScheduleSlotService, hmacSigner, type Db,
 } from "@workspace/domain";
 import { createApi, type ApiConfig } from "./app";
@@ -28,6 +28,8 @@ export interface DefaultApiOptions {
   jobs?: { services: JobServices; secret: string };
   /** Whether the jobs have an SMS provider; the Notifications screen offers the SMS switch only then. */
   smsConfigured?: boolean;
+  /** Whether this deployment accepts scheduled jobs (it has a job secret), for the Integrations screen. */
+  jobsConfigured?: boolean;
   /** Sends parents' first sign-in codes (see `firstCodeSms`); without it first sign-in is switched off. */
   sendSms?: BetterAuthOptions["sendSms"];
   defer?: BetterAuthOptions["defer"];
@@ -103,6 +105,7 @@ export function createDefaultApi(o: DefaultApiOptions) {
     examReads: createExamAdminService(db),
     guardianAdmin: createGuardianAdminService(db),
     accessAdmin: createAccessAdminService(db),
+    integrations: createIntegrationService(db, { ...opts, smsConfigured: o.smsConfigured === true, jobsConfigured: o.jobsConfigured === true }),
     // The bucket's secret also signs the upload tickets, so there is no further setting.
     ...(o.storage ? { storage: { store: createR2Store(o.storage), key: o.storage.secretAccessKey } } : {}),
     ...(o.jobs ? { jobs: o.jobs.services } : {}),

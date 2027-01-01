@@ -1,7 +1,7 @@
 "use client"
 
 import { useSearchParams } from "next/navigation"
-import { Suspense, useState } from "react"
+import { Suspense, useEffect, useState } from "react"
 
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
@@ -34,6 +34,7 @@ function Results() {
   // The newest hundred; an older one is reached from its own Results link.
   const { data, error, reload } = useLoad<TeacherExams>("/lecturer/exams?limit=100")
   const [chosen, setChosen] = useState<string | null>(null)
+  const [unsaved, setUnsaved] = useState(false)
   if (!data) return <LoadState error={error} onRetry={reload} />
   const published = data.exams.filter((e) => e.status !== "draft")
   const id = chosen ?? asked ?? published[0]?.id
@@ -43,7 +44,7 @@ function Results() {
     <div className="flex flex-col gap-4">
       <label className="flex flex-wrap items-center gap-2 text-sm">
         Exam
-        <select className={selectClass} value={id} onChange={(e) => setChosen(e.target.value)}>
+        <select className={selectClass} value={id} disabled={unsaved} onChange={(e) => setChosen(e.target.value)}>
           {published.some((e) => e.id === id) ? null : <option value={id}>Chosen exam</option>}
           {published.map((e) => (
             <option key={e.id} value={e.id}>
@@ -51,13 +52,14 @@ function Results() {
             </option>
           ))}
         </select>
+        {unsaved ? <span className="text-muted-foreground">Save or discard your marks to change the exam.</span> : null}
       </label>
-      <Exam key={id} examId={id} />
+      <Exam key={id} examId={id} onUnsaved={setUnsaved} />
     </div>
   )
 }
 
-function Exam({ examId }: { examId: string }) {
+function Exam({ examId, onUnsaved }: { examId: string; onUnsaved: (unsaved: boolean) => void }) {
   const [offset, setOffset] = useState(0)
   const { data, error, reload } = useLoad<Roster>(`/lecturer/exams/${examId}/roster?limit=${PAGE}&offset=${offset}`)
   // Only what has been typed; a row without a draft shows what is saved.
@@ -66,12 +68,19 @@ function Exam({ examId }: { examId: string }) {
   const [message, setMessage] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [viewing, setViewing] = useState<RosterRow | null>(null)
+  // The roster as it was when marks were last saved over it: nothing is typed against it again while the new one is on the way.
+  const [savedOver, setSavedOver] = useState<Roster | null>(null)
+  const dirty = Object.keys(drafts).length > 0
+  useEffect(() => {
+    onUnsaved(dirty)
+    return () => onUnsaved(false)
+  }, [dirty, onUnsaved])
   if (!data) return <LoadState error={error} onRetry={reload} />
 
   const { exam, rows, summary } = data
   const paper = exam.mode === "paper"
   const max = exam.maxMarks ?? "0"
-  const dirty = Object.keys(drafts).length > 0
+  const locked = saving || data === savedOver
 
   async function save() {
     const { entries, problem } = markEntries(rows, drafts, max)
@@ -84,6 +93,7 @@ function Exam({ examId }: { examId: string }) {
       await api(`/lecturer/exams/${examId}/marks`, { method: "POST", body: { entries } })
       setDrafts({})
       setMessage("Marks saved.")
+      setSavedOver(data ?? null)
       reload()
     } catch (e) {
       // What was typed stays, to be sent again.
@@ -124,9 +134,9 @@ function Exam({ examId }: { examId: string }) {
               </div>
               {paper && r.state !== "released" ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  <Input className="w-20" inputMode="decimal" aria-label={`Marks for ${r.name}`} placeholder="Marks" disabled={saving} value={d.marks} onChange={(e) => set({ marks: e.target.value })} />
-                  <Input className="w-20" maxLength={10} aria-label={`Grade for ${r.name}`} placeholder="Grade" disabled={saving} value={d.grade} onChange={(e) => set({ grade: e.target.value })} />
-                  <Input className="w-40" maxLength={300} aria-label={`Remarks for ${r.name}`} placeholder="Remarks" disabled={saving} value={d.remarks} onChange={(e) => set({ remarks: e.target.value })} />
+                  <Input className="w-20" inputMode="decimal" aria-label={`Marks for ${r.name}`} placeholder="Marks" disabled={locked} value={d.marks} onChange={(e) => set({ marks: e.target.value })} />
+                  <Input className="w-20" maxLength={10} aria-label={`Grade for ${r.name}`} placeholder="Grade" disabled={locked} value={d.grade} onChange={(e) => set({ grade: e.target.value })} />
+                  <Input className="w-40" maxLength={300} aria-label={`Remarks for ${r.name}`} placeholder="Remarks" disabled={locked} value={d.remarks} onChange={(e) => set({ remarks: e.target.value })} />
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center gap-2 text-sm">

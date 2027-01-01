@@ -41,6 +41,7 @@ import {
   type PaymentService,
   type StudentService,
 } from "@workspace/domain";
+import type { IntegrationService } from "@workspace/domain";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -68,6 +69,7 @@ import { requireOwnUpload } from "./files";
 import { addMoneyRoutes } from "./admin-money";
 import { addNoticeRoutes } from "./admin-notices";
 import { addNotificationRoutes } from "./admin-notifications";
+import { addIntegrationRoutes } from "./admin-integrations";
 import { addMessageRoutes } from "./admin-messages";
 import { addReportRoutes } from "./admin-reports";
 import { addStudentRoutes } from "./admin-students";
@@ -109,6 +111,7 @@ export interface AdminDeps {
   examReads: ExamAdminService;
   guardianAdmin: GuardianAdminService;
   accessAdmin: AccessAdminService;
+  integrations: IntegrationService;
   /** Where uploaded files are kept; without it the upload routes say that storage is not set up. */
   storage?: Storage;
   session: SessionConfig;
@@ -122,7 +125,7 @@ const allocation = z.object({ invoiceIds: z.array(uuid).optional(), allocations:
  * Admin portal routes, mounted at /admin. Every route needs a fully signed-in staff session, then checks the permission in the branch of the
  * thing it touches (I2): the branch is read from the record, never from the request.
  */
-export function createAdminRoutes({ db, auth, acl, accessAdmin, payments, content, notices, noticeReads, notificationAdmin, messages, reports, guardians, commissionRules, branches, organization, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, invoices, examReads, guardianAdmin, storage, session }: AdminDeps) {
+export function createAdminRoutes({ db, auth, acl, accessAdmin, payments, content, notices, noticeReads, notificationAdmin, messages, reports, guardians, commissionRules, branches, organization, gradeLevels, subjects, lecturers, courses, terms, intakes, feeStructures, scheduleSlots, students, enrollment, attendance, exams, feeExceptions, promotion, payouts, invoices, examReads, guardianAdmin, integrations, storage, session }: AdminDeps) {
   const app = new Hono<Env>();
   app.use("*", withPrincipal(auth, session), requireReady(auth), requirePortalOf(auth, "admin"));
   // A write drafted in a tab under one account must not be committed as another. The tab sends the account it showed the draft to; when the session
@@ -228,6 +231,7 @@ export function createAdminRoutes({ db, auth, acl, accessAdmin, payments, conten
   addDashboardRoutes(app, { db, payments });
   addReceiptRoutes(app, { db, payments });
   addPaymentSettingsRoutes(app, { db });
+  addIntegrationRoutes(app, { integrations, ...(storage ? { storage } : {}) });
   addFileRoutes(app, { db, ...(storage ? { storage } : {}) });
   addNoticeRoutes(app, { notices, noticeReads });
   addNotificationRoutes(app, { notificationAdmin });

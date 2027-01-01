@@ -1,5 +1,5 @@
 import type { AuthService } from "@workspace/auth";
-import type { AccessAdminService, ExamAdminService, GuardianAdminService, InvoiceAdminService, AccessControlService, AttendanceService, BranchService, OrganizationService, CommissionRuleService, ContentService, Db, EnrollmentService, ExamService, FeeExceptionService, GradeLevelService, GuardianService, NoticeService, NoticeAdminService, NotificationAdminService, NotificationService, MessageService, FamilyMessageService, TeacherMessageService, PaymentService, ReportService, PayoutService, PromotionService, StudentService, SubjectService, LecturerService, CourseService, TermService, IntakeService, FeeStructureService, ScheduleSlotService } from "@workspace/domain";
+import type { IntegrationService, AccessAdminService, ExamAdminService, GuardianAdminService, InvoiceAdminService, AccessControlService, AttendanceService, BranchService, OrganizationService, CommissionRuleService, ContentService, Db, EnrollmentService, ExamService, FeeExceptionService, GradeLevelService, GuardianService, NoticeService, NoticeAdminService, NotificationAdminService, NotificationService, MessageService, FamilyMessageService, TeacherMessageService, PaymentService, ReportService, PayoutService, PromotionService, StudentService, SubjectService, LecturerService, CourseService, TermService, IntakeService, FeeStructureService, ScheduleSlotService } from "@workspace/domain";
 import { Hono } from "hono";
 import { createAdminRoutes } from "./admin";
 import type { Storage } from "./admin-files";
@@ -10,6 +10,7 @@ import { onError } from "./http";
 import { createJobRoutes, type JobServices } from "./jobs";
 import { requireTrustedOrigin, trustedCors } from "./origin";
 import { createPortalRoutes } from "./portal";
+import { createPublicRoutes } from "./public-routes";
 import type { SessionConfig } from "./session";
 
 export interface ApiConfig extends Partial<SessionConfig> {
@@ -59,6 +60,7 @@ export interface ApiDeps {
   examReads: ExamAdminService;
   guardianAdmin: GuardianAdminService;
   accessAdmin: AccessAdminService;
+  integrations: IntegrationService;
   /** The scheduled jobs for `/internal/jobs` (see `createJobRoutes`). */
   jobs?: JobServices;
   config: ApiConfig;
@@ -80,6 +82,7 @@ export function createApi(deps: ApiDeps) {
     app.route("/internal/jobs", createJobRoutes({ jobs: deps.jobs, secret: deps.config.jobSecret }));
   }
   app.route("/auth", createAuthRoutes(deps.auth, session));
+  app.route("/public", createPublicRoutes({ db: deps.db, payments: deps.payments, session }));
   app.route("/admin", createAdminRoutes({ ...deps, session }));
   app.route("/lecturer/content", createContentRoutes({ db: deps.db, auth: deps.auth, content: deps.content, session, storage: deps.storage }, "lecturer"));
   app.route("/lecturer", createExamRoutes({ db: deps.db, auth: deps.auth, exams: deps.exams, session, reads: deps.examReads, storage: deps.storage }, "lecturer"));

@@ -3,6 +3,7 @@ import { BASE, stateFile } from "../lib/auth";
 import { first } from "../lib/db";
 
 const headers = { origin: BASE };
+const WEB = process.env.E2E_WEB_URL ?? "http://localhost:3000";
 
 /** Records cash on the Payments screen and leaves the success notice on the page. */
 async function takeCash(page: Page, student: string, amount: string, reference: string) {
@@ -20,7 +21,7 @@ async function takeCash(page: Page, student: string, amount: string, reference: 
 test.describe.serial("receipts", () => {
   test.use({ storageState: stateFile("root") });
 
-  test("prints a receipt after taking cash, lists it, checks it, and marks it VOID once the payment is voided", async ({ page }) => {
+  test("prints a receipt after taking cash, lists it, checks it, and marks it VOID once the payment is voided", async ({ page, browser }) => {
     const branch = (await first<{ id: string }>("SELECT id FROM branch WHERE name = 'Colombo'"))!.id;
     const student = (await first<{ id: string }>("INSERT INTO student (student_no, full_name, date_of_birth) VALUES ('RC-001','Receipt Probe','2010-01-01') RETURNING id"))!.id;
     await first("INSERT INTO student_branch (student_id, branch_id, is_primary) VALUES ($1,$2,true) RETURNING student_id", [student, branch]);
@@ -43,6 +44,30 @@ test.describe.serial("receipts", () => {
     await expect(sheet).toContainText("LKR 1,250.00");
     await expect(sheet).toContainText("Probe fee");
     await expect(sheet).not.toContainText("VOID");
+
+    // The paper carries a link and a QR code to the portal's check, which needs no sign-in and names nobody.
+    await expect(sheet.getByRole("img", { name: "Scan to check this receipt" })).toBeVisible();
+    const code = (await first<{ verification_code: string }>("SELECT verification_code FROM receipt WHERE id = $1", [receipt.id]))!.verification_code;
+    await expect(sheet).toContainText(`${WEB}/verify/${code}`);
+    const stranger = await browser.newContext({ viewport: { width: 390, height: 780 } });
+    const check = await stranger.newPage();
+    await check.goto(`${WEB}/verify/${code}`);
+    const result = check.getByRole("status", { name: "Result" });
+    await expect(result).toContainText("Genuine receipt");
+    for (const fact of [receipt.receipt_no, "E2E Tuition, Colombo", "LKR 1,250.00", "R. P."]) await expect(result).toContainText(fact);
+    await expect(check.locator("body")).not.toContainText("Receipt Probe");
+    await expect(check.locator("meta[name=robots]")).toHaveAttribute("content", /noindex/);
+    await check.screenshot({ path: "report/verify-genuine.png" });
+    // Typing works too, with a whole pasted link; an unknown code says so.
+    await check.goto(`${WEB}/verify`);
+    await check.getByRole("button", { name: "Check" }).click();
+    await expect(check.getByRole("alert").filter({ hasText: "as it is printed" })).toBeVisible();
+    await check.getByLabel("Verification code").fill("nobody-has-this-code-0000");
+    await check.getByRole("button", { name: "Check" }).click();
+    await expect(result).toContainText("Not recognised");
+    await check.getByLabel("Verification code").fill(`${WEB}/verify/${code}`);
+    await check.getByRole("button", { name: "Check" }).click();
+    await expect(result).toContainText("Genuine receipt");
     // Nothing of the app's frame is on the printout.
     await expect(printed.locator("[data-sidebar=sidebar]")).toHaveCount(0);
     await expect(printed.getByRole("button", { name: "Your account" })).toHaveCount(0);
@@ -114,6 +139,12 @@ test.describe.serial("receipts", () => {
     await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
     expect(await page.evaluate(() => (window as unknown as { prints: number }).prints)).toBe(0);
     await page.unroute("**/api/v1/admin/receipts/**");
+
+    await check.reload();
+    await expect(result).toContainText("Cancelled");
+    await expect(result).not.toContainText("1,250.00");
+    await check.screenshot({ path: "report/verify-cancelled.png" });
+    await stranger.close();
 
     await page.goto("/receipts/print");
     await expect(page.getByText("No receipt was asked for.")).toBeVisible();

@@ -3,10 +3,12 @@
 import { useEffect, useState } from "react"
 
 import { Button } from "@workspace/ui/components/button"
+import { QrCode } from "@workspace/ui/components/qr-code"
 
 import { LoadState } from "@/components/billing/billing-screen"
 import { dayText, instantText, itemText, methodText, money } from "@/lib/billing"
 import { api } from "@/lib/api-client"
+import { verifyPath } from "@/lib/receipt-check"
 import { useLoad } from "@/lib/use-load"
 
 type Receipt = {
@@ -150,11 +152,24 @@ export function ReceiptSheet({ path }: { path: string | null }) {
         </table>
         <footer className="mt-8 flex flex-col gap-1 text-xs text-neutral-600">
           {receipt.verifiedByName ? <p>Received and verified by {receipt.verifiedByName}</p> : null}
-          <p className="break-all">
-            Verification code: <span className="font-mono">{receipt.verificationCode}</span>
-          </p>
+          <VerifyNote code={receipt.verificationCode} link={`${window.location.origin}${verifyPath(receipt.verificationCode)}`} />
         </footer>
       </article>
     </main>
+  )
+}
+
+/** How someone holding the paper checks it. The sheet is only drawn once the receipt is read, in the browser, so the address is this portal's own. */
+function VerifyNote({ code, link }: { code: string; link: string }) {
+  return (
+    <div className="mt-2 flex items-center gap-3">
+      <QrCode value={link} label="Scan to check this receipt" className="size-24 shrink-0" />
+      <div className="min-w-0 break-all">
+        <p>
+          Verification code: <span className="font-mono">{code}</span>
+        </p>
+        <p>Check this receipt at {link}</p>
+      </div>
+    </div>
   )
 }

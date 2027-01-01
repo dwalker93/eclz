@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react"
 
 import { Button } from "@workspace/ui/components/button"
+import { QrCode } from "@workspace/ui/components/qr-code"
+import { verifyLink } from "@/lib/verify-link"
 import { PrinterIcon } from "lucide-react"
 
 import { formatInstant, formatMoney, itemText } from "@/hooks/payments/payment-view"
@@ -55,6 +57,8 @@ export function ReceiptPrint({ path }: { path: string | null }) {
     ...(receipt.referenceNo ? ([["Reference", receipt.referenceNo]] as [string, string][]) : []),
     ...(receipt.paidOn ? ([["Paid on", dayLabel(receipt.paidOn)]] as [string, string][]) : []),
   ]
+
+  const checkLink = verifyLink(process.env.NEXT_PUBLIC_PORTAL_URL, receipt.verificationCode)
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 p-4 print:max-w-none print:p-0">
@@ -129,9 +133,15 @@ export function ReceiptPrint({ path }: { path: string | null }) {
 
         <footer className="mt-8 flex flex-col gap-1 text-xs text-neutral-600">
           {receipt.verifiedByName ? <p>Received and verified by {receipt.verifiedByName}</p> : null}
-          <p className="break-all">
-            Verification code: <span className="font-mono">{receipt.verificationCode}</span>
-          </p>
+          <div className="mt-2 flex items-center gap-3">
+            {checkLink ? <QrCode value={checkLink} label="Scan to check this receipt" className="size-24 shrink-0" /> : null}
+            <div className="min-w-0 break-all">
+              <p>
+                Verification code: <span className="font-mono">{receipt.verificationCode}</span>
+              </p>
+              {checkLink ? <p>Check this receipt at {checkLink}</p> : null}
+            </div>
+          </div>
         </footer>
       </article>
     </div>

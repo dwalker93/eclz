@@ -5,6 +5,8 @@
 #   2. components/payments/payment-table.tsx (on the delete list, nothing imports it) fails the type check, so it is moved aside too;
 #   3. layout.tsx loads Geist from Google Fonts, which a sandbox without internet cannot fetch, so the import is pointed at a local stub.
 set -euo pipefail
+# Printed receipts in the admin app link to the portal; the address is fixed into the build.
+export NEXT_PUBLIC_PORTAL_URL="${NEXT_PUBLIC_PORTAL_URL:-http://localhost:3000}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/apps/admin"
 ASIDE="$(mktemp -d)"

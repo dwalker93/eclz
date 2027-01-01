@@ -1165,6 +1165,9 @@ describe("staff issue a lecturer a temporary password", () => {
     const pupil = await lecturerWithLogin();
     await q(`INSERT INTO student (student_no, full_name, date_of_birth, user_id) VALUES ('LTMP1','Also Student','2005-01-01',$1)`, [pupil.u]);
     await fails("forbidden", () => auth.issueLecturerPassword({ lecturerId: pupil.lid, actor: root }));
+    const parent = await lecturerWithLogin();
+    await q(`INSERT INTO guardian (full_name, phone, user_id, portal_enabled) VALUES ('Also Parent', '94771230077', $1, true)`, [parent.u]);
+    await fails("forbidden", () => auth.issueLecturerPassword({ lecturerId: parent.lid, actor: root }));
     const none = await id(`INSERT INTO lecturer (full_name) VALUES ('No Login')`);
     await fails("not_found", () => auth.issueLecturerPassword({ lecturerId: none, actor: root }));
   });

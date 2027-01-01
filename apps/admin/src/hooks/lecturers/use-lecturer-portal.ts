@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { api } from "@/lib/api-client"
 import { lecturerKeys } from "./keys"
+import type { LecturerRow } from "./types"
 
 export type LecturerLogin = { email: string | null; username: string | null; hasPassword: boolean }
 
@@ -35,7 +36,13 @@ export function useIssueLecturerPassword(id: string) {
 export function useSetLecturerPortal(id: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (enabled: boolean) => api(`/admin/lecturers/${id}/portal`, { method: "POST", body: { enabled } }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: lecturerKeys.all }),
+    mutationFn: (enabled: boolean) => api<{ enabled: boolean }>(`/admin/lecturers/${id}/portal`, { method: "POST", body: { enabled } }),
+    onSuccess: ({ enabled }) => {
+      // What the server confirmed shows at once, and stays right if the list cannot be read again.
+      queryClient.setQueryData<{ lecturers: LecturerRow[]; canManage: boolean }>(lecturerKeys.list(), (old) =>
+        old ? { ...old, lecturers: old.lecturers.map((l) => (l.id === id ? { ...l, portalEnabled: enabled } : l)) } : old
+      )
+      return queryClient.invalidateQueries({ queryKey: lecturerKeys.all })
+    },
   })
 }

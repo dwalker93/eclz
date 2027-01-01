@@ -78,6 +78,13 @@
       "when": 1798435629971,
       "tag": "0010_teacher_messages",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798746158434,
+      "tag": "0011_class_cancelled",
+      "breakpoints": true
     }
   ]
 }

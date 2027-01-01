@@ -166,7 +166,7 @@ describe("repairs", () => {
 describe("templates", () => {
   test("lists each sent event per channel, saves, validates and is used by the dispatcher", async () => {
     const before = await admin.templates({ actor: root });
-    eq(before.length, 12);
+    eq(before.length, 15);
     const sms = (list: typeof before) => list.find((t) => t.event === "installment_due" && t.channel === "sms")!;
     eq([sms(before).subject, sms(before).body, sms(before).custom], [null, "Payment of {{amountDue}} for {{studentName}} is due on {{dueDate}}.", false]);
     for (const bad of [{ body: " " }, { body: "x".repeat(1001) }, { body: "Hi {{name}}" }, { body: "{{ amount due }}" }]) {

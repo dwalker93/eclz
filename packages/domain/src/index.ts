@@ -50,6 +50,7 @@ export * from "./reports";
 export * from "./students";
 export * from "./branches";
 export * from "./organization";
+export * from "./integrations";
 export * from "./grade-levels";
 export * from "./intakes";
 export * from "./subjects";

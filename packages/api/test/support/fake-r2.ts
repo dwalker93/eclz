@@ -1,5 +1,5 @@
 /**
- * A stand-in for the part of R2's S3 API the app uses, kept in memory: PUT, PUT with a copy source, GET with a range, HEAD and DELETE, with the
+ * A stand-in for the part of R2's S3 API the app uses, kept in memory: PUT, PUT with a copy source, GET with a range, a listing (empty), HEAD and DELETE, with the
  * CORS answers a browser needs. It checks that a request is signed (in the query or the header), not that the signature is right.
  */
 export function startFakeR2(port = 0) {
@@ -13,6 +13,7 @@ export function startFakeR2(port = 0) {
       if (!url.searchParams.has("X-Amz-Signature") && !req.headers.has("authorization")) return new Response("unsigned", { status: 403, headers: cors });
       const path = url.pathname.slice(1);
       const key = path.slice(path.indexOf("/") + 1);
+      if (req.method === "GET" && url.searchParams.has("list-type")) return new Response("<ListBucketResult/>");
       const found = objects.get(key);
       if (req.method === "PUT") {
         const source = req.headers.get("x-amz-copy-source");

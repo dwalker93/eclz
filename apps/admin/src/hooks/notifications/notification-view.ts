@@ -15,6 +15,7 @@ const eventLabels: Record<string, string> = {
   installment_overdue: "Payment overdue",
   attendance_marked: "Absent from class",
   class_reminder: "Class reminder",
+  class_cancelled: "Class cancelled",
   exam_published: "New exam",
   notice: "Notice",
 }

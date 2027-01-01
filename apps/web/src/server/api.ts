@@ -1,4 +1,9 @@
-import { createDefaultApi, firstCodeSms, MIN_SECRET_LENGTH, r2FromEnv } from "@workspace/api"
+import {
+  createDefaultApi,
+  firstCodeSms,
+  MIN_SECRET_LENGTH,
+  r2FromEnv,
+} from "@workspace/api"
 import { after } from "next/server"
 import { SESSION_COOKIE } from "@/lib/session-cookie"
 import { getDb } from "@/server/db"
@@ -18,20 +23,29 @@ export const API_BASE_PATH = "/api/v1"
  *   R2_ENDPOINT      only for testing against a local stand-in
  * Missing or short settings throw an error that names the setting, never its value.
  */
-export function createAppApi(env: Record<string, string | undefined> = process.env) {
+export function createAppApi(
+  env: Record<string, string | undefined> = process.env
+): ReturnType<typeof createDefaultApi> {
   const production = env.NODE_ENV === "production"
   const missing: string[] = []
   const secret = (name: string) => {
     const v = env[name]
-    if (!v || v.length < MIN_SECRET_LENGTH) missing.push(`${name} (at least ${MIN_SECRET_LENGTH} characters)`)
+    if (!v || v.length < MIN_SECRET_LENGTH)
+      missing.push(`${name} (at least ${MIN_SECRET_LENGTH} characters)`)
     return v ?? ""
   }
   const authSecret = secret("AUTH_SECRET")
   const receiptSecret = secret("RECEIPT_SECRET")
-  const origins = (env.APP_ORIGIN ?? (production ? "" : "http://localhost:3000")).split(",").map((s) => s.trim()).filter(Boolean)
+  const origins = (
+    env.APP_ORIGIN ?? (production ? "" : "http://localhost:3000")
+  )
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
   if (origins.length === 0) missing.push("APP_ORIGIN")
   if (!env.DATABASE_URL) missing.push("DATABASE_URL")
-  if (missing.length > 0) throw new Error(`Not configured: ${missing.join(", ")}`)
+  if (missing.length > 0)
+    throw new Error(`Not configured: ${missing.join(", ")}`)
   const storage = r2FromEnv(env)
   const sendSms = firstCodeSms(env)
   return createDefaultApi({
@@ -52,8 +66,16 @@ export function createAppApi(env: Record<string, string | undefined> = process.e
 /** The request as the API expects it: without the `/api/v1` prefix. */
 export function stripBasePath(request: Request): Request {
   const url = new URL(request.url)
-  if (url.pathname !== API_BASE_PATH && !url.pathname.startsWith(`${API_BASE_PATH}/`)) return request
+  if (
+    url.pathname !== API_BASE_PATH &&
+    !url.pathname.startsWith(`${API_BASE_PATH}/`)
+  )
+    return request
   url.pathname = url.pathname.slice(API_BASE_PATH.length) || "/"
   const hasBody = request.method !== "GET" && request.method !== "HEAD"
-  return new Request(url, { method: request.method, headers: request.headers, ...(hasBody ? { body: request.body, duplex: "half" } : {}) } as RequestInit)
+  return new Request(url, {
+    method: request.method,
+    headers: request.headers,
+    ...(hasBody ? { body: request.body, duplex: "half" } : {}),
+  } as RequestInit)
 }

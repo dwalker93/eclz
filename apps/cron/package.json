@@ -10,7 +10,7 @@
     "deploy": "bunx wrangler deploy"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.2",
+    "@types/bun": "^1.5.0",
     "@workspace/typescript-config": "workspace:*",
     "typescript": "^7.0.2"
   }

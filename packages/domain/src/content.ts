@@ -79,6 +79,11 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
     if (accessType === "paid") await requireModule(tx, "content_store");
   }
 
+  /** Switching the store off stops selling. It does not take back what a student has already paid for. */
+  async function requireStoreUnlessBought(tx: Tx, accessType: string, decision: ReturnType<typeof decideContentAccess>) {
+    if (!(decision.allowed && decision.via === "purchase")) await requireStoreFor(tx, accessType);
+  }
+
   const audit = (tx: Tx, actor: string | null | undefined, action: string, entityId: string, before?: unknown, after?: unknown, entityType = "content") =>
     writeAudit(tx, { actor: actor ?? null, action, entityType, entityId, before, after });
 
@@ -289,8 +294,9 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
     async canViewContent(input: { studentId: string; contentId: string }) {
       return db.transaction(async (tx) => {
         const item = await loadItem(tx, input.contentId);
-        await requireStoreFor(tx, item.accessType);
-        return accessFor(tx, input.studentId, item, await todayFor(tx, now()));
+        const d = await accessFor(tx, input.studentId, item, await todayFor(tx, now()));
+        await requireStoreUnlessBought(tx, item.accessType, d);
+        return d;
       });
     },
 
@@ -298,8 +304,8 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
     async openContent(input: { studentId: string; contentId: string }) {
       return db.transaction(async (tx) => {
         const item = await loadItem(tx, input.contentId);
-        await requireStoreFor(tx, item.accessType);
         const d = await accessFor(tx, input.studentId, item, await todayFor(tx, now()));
+        await requireStoreUnlessBought(tx, item.accessType, d);
         if (!d.allowed) throw new ServiceError("content_not_accessible", "You do not have access to this item.");
         return { id: item.id, kind: item.kind as ContentKind, title: item.title, description: item.description, externalUrl: item.externalUrl, fileId: item.fileId, via: d.via };
       });
@@ -318,9 +324,8 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
         const mine = (await tx.select({ id: studentBranch.branchId }).from(studentBranch).where(eq(studentBranch.studentId, stu.id))).map((b) => b.id);
         const enrols = await tx.select().from(enrollment).where(eq(enrollment.studentId, stu.id));
         const courseIds = enrols.filter((e) => accessState(e, today).allowed).map((e) => e.courseId);
-        const purchases = storeOn
-          ? await tx.select().from(contentPurchase).where(and(eq(contentPurchase.studentId, stu.id), inArray(contentPurchase.status, ["pending", "paid"]))).orderBy(asc(contentPurchase.purchasedAt), asc(contentPurchase.id))
-          : [];
+        // With the store off an unpaid order is put away with the rest of the store; what was paid for stays.
+        const purchases = await tx.select().from(contentPurchase).where(and(eq(contentPurchase.studentId, stu.id), inArray(contentPurchase.status, storeOn ? ["pending", "paid"] : ["paid"]))).orderBy(asc(contentPurchase.purchasedAt), asc(contentPurchase.id));
 
         const candidates = new Map<string, ItemRow>();
         const add = (rows: ItemRow[]) => rows.forEach((r) => candidates.set(r.id, r));
@@ -339,7 +344,7 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
         const store: { contentId: string; title: string; kind: ContentKind; price: string; branchIds: string[] }[] = [];
         const bought = new Set(purchases.map((p) => p.contentId));
         for (const item of [...candidates.values()].sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id))) {
-          if (!storeOn && item.accessType === "paid") continue;
+          if (!storeOn && item.accessType === "paid" && !paidIds.includes(item.id)) continue;
           const d = await accessFor(tx, stu.id, item, today);
           if (d.allowed) available.push({ contentId: item.id, title: item.title, kind: item.kind as ContentKind, via: d.via });
           else if (item.accessType === "paid" && item.status === "published" && !bought.has(item.id)) {
@@ -365,8 +370,9 @@ function buildContentService(db: Db, opts: { now?: () => Date } = {}) {
         const storeOn = await isModuleOn(tx, "content_store");
         const out = [];
         for (const r of rows) {
-          if (r.i.status === "draft" || (!storeOn && r.i.accessType === "paid")) continue;
+          if (r.i.status === "draft") continue;
           const d = await accessFor(tx, input.studentId, r.i, today);
+          if (!storeOn && r.i.accessType === "paid" && !(d.allowed && d.via === "purchase")) continue;
           out.push({ contentId: r.i.id, title: r.i.title, kind: r.i.kind as ContentKind, section: r.sectionTitle, canOpen: d.allowed });
         }
         return out;

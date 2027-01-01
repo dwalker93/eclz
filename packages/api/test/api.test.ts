@@ -38,6 +38,7 @@ import {
   createExamAdminService,
   createGuardianAdminService,
   createAccessAdminService,
+  createIntegrationService,
   createPayoutService,
   createReportService,
   createPromotionService,
@@ -107,6 +108,7 @@ const invoices = createInvoiceAdminService(db, { now })
 const examReads = createExamAdminService(db)
 const guardianAdmin = createGuardianAdminService(db)
 const accessAdmin = createAccessAdminService(db)
+const integrations = createIntegrationService(db, { now, smsConfigured: true })
 const ORIGIN = "https://admin.example.test"
 const fakeR2 = startFakeR2()
 afterAll(() => fakeR2.stop())
@@ -149,6 +151,7 @@ const app = createApi({
   examReads,
   guardianAdmin,
   accessAdmin,
+  integrations,
   config: { trustedOrigins: [ORIGIN], secureCookie: true },
 })
 
@@ -328,6 +331,7 @@ describe("guards and errors", () => {
         examReads,
         guardianAdmin,
         accessAdmin,
+        integrations,
         config: { trustedOrigins: [] },
       })
     } catch (e) {
@@ -2156,6 +2160,15 @@ describe("attendance, lecturer portal and exams", () => {
     eq((await get(`${base}/items`, c)).json.items.length, 3)
     await q(`UPDATE organization SET enabled_modules = enabled_modules - 'content_store'`)
     eq((await get(`${base}/items`, c)).json.items.map((i: { title: string }) => i.title), ["Notes"])
+    // Nor is a priced file of theirs handed out while the store is off; their course file still is.
+    const priced = await id(`INSERT INTO content_item (lecturer_id, kind, title, file_id, access_type, price, status) VALUES ($1,'file','Priced',$2,'paid',500,'published')`, [lec, done.json.fileId])
+    await q(`INSERT INTO content_branch (content_id, branch_id) VALUES ($1,$2)`, [priced, b1])
+    eq((await get(`${base}/items/${priced}/file`, c)).status, 403)
+    eq((await get(`${base}/items/${item}/file`, c)).status, 200)
+    await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"content_store": true}'::jsonb`)
+    eq((await get(`${base}/items/${priced}/file`, c)).status, 200)
+    await q(`DELETE FROM content_branch WHERE content_id = $1`, [priced])
+    await q(`DELETE FROM content_item WHERE id = $1`, [priced])
     await q(`UPDATE organization SET enabled_modules = enabled_modules || '{"content_store": true, "lecturer_portal": true}'::jsonb`)
 
     // Without the portal, none of it answers.
@@ -9207,5 +9220,55 @@ describe("portal billing", () => {
     eq(Number((await q(`SELECT count(*)::int AS n FROM file f LEFT JOIN payment p ON p.slip_file_id = f.id WHERE f.uploaded_by = $1 AND p.id IS NULL`, [studentUser]))[0]!.n), 10)
     await q(`UPDATE file SET created_at = now() - interval '25 hours' WHERE uploaded_by = $1`, [studentUser])
     eq((await post("/student/uploads", { purpose: "payment_slip", type: "application/pdf", size: pdf.length }, me)).status, 200)
+  })
+})
+
+describe("Checking a receipt without signing in", () => {
+  const code = "public-check-unknown-code"
+  const count = async () => (await q(`SELECT key FROM auth_rate_limit WHERE key LIKE 'receipt-check:%' ORDER BY key`)).map((r) => r.key)
+
+  test("needs no session, is never cached, and answers a code that cannot exist like an unknown one", async () => {
+    await q(`DELETE FROM auth_rate_limit WHERE key LIKE 'receipt-check:%'`)
+    for (const path of [code, "short", "bad%20code%20bad%20code", "a".repeat(65)]) {
+      const res = await get(`/public/receipts/${path}`)
+      eq(res.status, 200)
+      eq(res.json, { status: "not_found" })
+    }
+    const res = await appWith({}).request(`http://api.test/public/receipts/${code}`)
+    eq(res.headers.get("cache-control"), "no-store")
+  })
+
+  test("is limited per address", async () => {
+    await q(`DELETE FROM auth_rate_limit WHERE key LIKE 'receipt-check:%'`)
+    const proxied = appWith({ trustProxy: true })
+    const ask = (ip: string) => proxied.request(`http://api.test/public/receipts/${code}`, { headers: { "x-forwarded-for": ip } })
+    for (let i = 0; i < 60; i++) eq((await ask("10.1.1.1")).status, 200)
+    eq((await ask("10.1.1.1")).status, 429)
+    eq((await ask("10.1.1.2")).status, 200, "another address is not affected")
+    eq(await count(), ["receipt-check:10.1.1.1", "receipt-check:10.1.1.2"])
+    await q(`DELETE FROM auth_rate_limit WHERE key LIKE 'receipt-check:%'`)
+  })
+})
+
+describe("Integrations", () => {
+  test("says what is set up and tests storage, only for someone who may update the organization", async () => {
+    const admin = await newUser()
+    await acl.assignRole({ userId: admin, roleName: "root_admin", actor: root })
+    const cookie = await staffCookie(admin)
+    const got = await get("/admin/integrations", cookie)
+    eq(got.status, 200)
+    eq(Object.keys(got.json).sort(), ["jobs", "sms", "storage"])
+    eq([got.json.sms.configured, got.json.storage], [true, { configured: true }])
+    eq(/accountId|bucket|secret|accessKey|token/i.test(JSON.stringify(got.json)), false, "no setting's value or name")
+    const tested = await post("/admin/integrations/storage/test", {}, cookie)
+    eq([tested.status, tested.json], [200, { ok: true, problem: null }])
+
+    // Staff with another job, so the refusal is this route's own and not the door to /admin.
+    const teller = await newUser()
+    await acl.assignRole({ userId: teller, roleName: "student_counselor", branchId: b1, actor: root })
+    const other = await staffCookie(teller)
+    eq((await get("/admin/integrations", other)).status, 403)
+    eq((await post("/admin/integrations/storage/test", {}, other)).status, 403)
+    eq((await get("/admin/integrations")).status, 401)
   })
 })

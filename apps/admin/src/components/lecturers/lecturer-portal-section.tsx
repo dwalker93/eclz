@@ -35,13 +35,29 @@ export function LecturerPortalSection({ lecturerId, portalEnabled }: { lecturerI
       <p className="text-sm text-muted-foreground">Loading…</p>
     )
   }
-  return login.data === null ? <GiveLogin lecturerId={lecturerId} /> : <Access lecturerId={lecturerId} login={login.data} portalEnabled={portalEnabled} />
+  return login.data === null ? (
+    <GiveLogin key={lecturerId} lecturerId={lecturerId} refreshing={login.isFetching} onRefresh={() => void login.refetch()} />
+  ) : (
+    <Access lecturerId={lecturerId} login={login.data} portalEnabled={portalEnabled} />
+  )
 }
 
-function GiveLogin({ lecturerId }: { lecturerId: string }) {
+function GiveLogin({ lecturerId, refreshing, onRefresh }: { lecturerId: string; refreshing: boolean; onRefresh: () => void }) {
   const [email, setEmail] = useState("")
   const [username, setUsername] = useState("")
   const grant = useGrantLecturerLogin(lecturerId)
+  // The login exists from here on, even if reading it back failed: the form must not offer to create it again.
+  if (grant.isSuccess)
+    return (
+      <div className="flex flex-col items-start gap-2 text-sm">
+        <p role="status" className="text-muted-foreground">
+          The login was created. The details have not refreshed yet.
+        </p>
+        <Button variant="outline" size="sm" disabled={refreshing} onClick={onRefresh}>
+          {refreshing ? "Refreshing…" : "Refresh details"}
+        </Button>
+      </div>
+    )
   return (
     <form
       noValidate

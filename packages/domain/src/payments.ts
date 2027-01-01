@@ -20,7 +20,7 @@ import { refreshInvoiceCaches } from "./invoices";
 import { isCalendarDay } from "./dates";
 import { loadOrganization, lockStudent, sqlCount, todayFor } from "./lookups";
 import { fromCents, toCents } from "@workspace/db/money";
-import { issueReceipt, verifyReceipt, type IssueReceiptOptions, type ReceiptSigner } from "./receipts";
+import { checkReceiptPublicly, issueReceipt, verifyReceipt, type IssueReceiptOptions, type ReceiptSigner } from "./receipts";
 import { ServiceError } from "./errors";
 import { type Db, type Tx } from "./types";
 
@@ -358,6 +358,8 @@ export function createPaymentService(db: Db, opts: PaymentServiceOptions) {
 
     /** Whether a receipt still matches what was signed when it was issued. */
     checkReceipt: (verificationCode: string) => verifyReceipt(db, verificationCode, opts.signer),
+    /** The same check for the public page, saying no more than that page may. */
+    checkReceiptPublicly: (verificationCode: string) => checkReceiptPublicly(db, verificationCode, opts.signer),
 
     /** A student or staff member submits a bank transfer (or starts a gateway payment). It waits for verification. */
     async submitPayment(input: SubmitPaymentInput): Promise<PaymentRow> {
