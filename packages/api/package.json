@@ -16,7 +16,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "bun test --timeout 60000"
+    "test": "bun test --timeout 60000",
+    "seed-institute": "bun run scripts/seed-institute.ts"
   },
   "dependencies": {
     "@workspace/auth": "workspace:*",

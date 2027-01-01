@@ -154,6 +154,15 @@ describe("results", () => {
     eq((await listed(s))[0]!.result, { marks: "41.00", grade: "A", remarks: "Well done", provisional: false });
   });
 
+  test("a paper exam still to come stays upcoming while its marks are unreleased", async () => {
+    const s = await newStudent();
+    const c = await newCourse("Early marks");
+    await enrol(c, s);
+    const exam = await paper("Next term paper", [c], "2027-03-12");
+    await ex.enterMarks({ examId: exam, actor: null, entries: [{ studentId: s, marks: 20 }] });
+    eq((await listed(s)).map((e) => [e.state, e.result]), [["upcoming", null]]);
+  });
+
   test("with online exams off, a paper and a shown score stay and nothing can be started", async () => {
     const s = await newStudent();
     const c = await newCourse("Switched off");

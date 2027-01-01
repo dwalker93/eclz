@@ -81,7 +81,7 @@ function Conversation({ id, onBack }: { id: string; onBack: () => void }) {
             <p className="rounded-lg border bg-muted/30 p-3 text-sm text-muted-foreground">This conversation is closed because the course or its teacher has changed.</p>
           ) : (
             <form onSubmit={submit} className="flex flex-col gap-2">
-              <Textarea aria-label="Your reply" placeholder="Write a reply…" value={reply} maxLength={4000} rows={3} onChange={(e) => setReply(e.target.value)} />
+              <Textarea aria-label="Your reply" placeholder="Write a reply…" value={reply} maxLength={4000} rows={3} disabled={send.busy} onChange={(e) => setReply(e.target.value)} />
               <Failure text={send.error} />
               <div className="flex justify-end">
                 <Button type="submit" disabled={send.busy || !reply.trim()}>

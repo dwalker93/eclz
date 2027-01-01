@@ -61,7 +61,7 @@ certificate-signed PDF receipts use `receipt`'s `content_hash`, `signature` and 
 ## Setting up a customer deployment
 
 1. Create the customer's PostgreSQL database and set `DATABASE_URL` in that deployment's environment (never commit it).
-2. `bun run db:migrate` runs the pending migrations, each in its own transaction (`scripts/migrate.ts`, same history table as drizzle). A fresh install applies every pending migration, not only `0000_init`, which is just the baseline. `0000_init` needs the `btree_gist` extension, which the database owner can create. Do not use `drizzle-kit migrate` for a deployment: it puts every pending migration in one transaction (see "Migrations from here on").
+2. `bun run db:migrate` runs the pending migrations, each in its own transaction (`scripts/migrate.ts`, same history table as drizzle). `0000_init` needs the `btree_gist` extension, which the database owner can create. Do not use `drizzle-kit migrate` for a deployment: it puts every pending migration in one transaction (see "Migrations from here on").
 3. `ORG_NAME="..." ORG_TYPE=institution bun run db:seed` creates the one organization, its default branch,
    receipt counter, payment methods (bank transfer is the default), starter permissions, the built-in roles and grades 1 to 13.
 4. Create the first administrator (the seed makes no accounts): from `packages/auth`, run `bun run create-admin` with `DATABASE_URL` and `ADMIN_EMAIL` set and `ADMIN_PASSWORD` supplied from a hidden prompt (`read -rs ADMIN_PASSWORD; export ADMIN_PASSWORD`) or your secret manager, never typed into the command line (it would stay in shell history). It refuses when an administrator already exists.
@@ -69,7 +69,7 @@ certificate-signed PDF receipts use `receipt`'s `content_hash`, `signature` and 
 
 ### Migrations from here on
 
-`drizzle/0000_init.sql` is the whole schema as of the baseline (later migrations such as `0001_better_auth` and `0002_drop_old_sign_in` add to it; apply all of them). It is one migration (tables, constraints, triggers and functions, all validated), generated from the fully migrated database of the design review rounds. It is the baseline only: a new database applies every later migration too (`bun run db:migrate` does), then `bun run db:seed`. It starts with `SET check_function_bodies = false` (some functions name a table's row type before the table exists) and resets it at the end. The seed data (institution, branch, grades, permissions, starter roles) is not in it: run `bun run db:seed`.
+`drizzle/0000_init.sql` is the whole schema: tables, constraints, triggers and functions, squashed on 2027-01-01 for databases created from scratch. It starts with `SET check_function_bodies = false` (some functions name a table's row type before the table exists) and resets it at the end. The seed data (institution, branch, grades, permissions, starter roles) is not in it: run `bun run db:seed`. To fill a test database with a realistic institute, run `bun run --cwd packages/api seed-institute` (the top of `packages/api/scripts/seed-institute.ts` says what it needs).
 
 Change the schema in `src/schema`, run `bun run db:generate` and commit the new `000N_*.sql` with its snapshot; hand-written SQL for what Drizzle cannot express (constraints, triggers, functions) goes in `drizzle-kit generate --custom` migrations. Rules for those, because the runner applies each migration in its own transaction and skips any migration not newer than the last one applied:
 
@@ -86,8 +86,8 @@ Change the schema in `src/schema`, run `bun run db:generate` and commit the new 
 - The app, the seed and the migration all use unqualified table names, so every connection they open must resolve them in `public`. `0000_init` pins its own connection, but the app and `db:seed` do not, so set it on the role, not on each connection: `ALTER ROLE <app_role> IN DATABASE <database> SET search_path = public;` (do the same for the migration role if it is another role). A role setting works through a connection pooler; the other choice, a per-connection `options=-c search_path=public` in the URL, is refused by some poolers, so it is not used here. Before provisioning, look at what the role would get, and connect as that role and run `SHOW search_path;`:
   `SELECT coalesce(r.rolname, '(all roles)') AS role, coalesce(d.datname, '(all databases)') AS database, s.setconfig FROM pg_db_role_setting s LEFT JOIN pg_roles r ON r.oid = s.setrole LEFT JOIN pg_database d ON d.oid = s.setdatabase;`
   Any row for the role or database that sets `search_path` to something other than `public` (or `"$user", public` when no schema has the role's name) is overridden by the `ALTER ROLE` above, which is more specific than a database-wide or server-wide setting.
-- Databases that ran the old 37-migration chain: the squash was made for databases that had never been migrated, so none should exist. If a development, staging or customer database does keep the old history, `bun run db:migrate` would try to apply `0000_init` (its journal time is just after the old last migration, `1795161269844`, so it counts as newer) and fail on tables that exist. Either rebuild it, or baseline it once. First compare its schema with a fresh database migrated from `0000_init`: `scripts/compare-schema.sh <url-of-the-old-database> <url-of-a-fresh-database>` (it dumps both with `pg_dump`, drops the random `\restrict` key lines, stops with status 2 if either dump fails, and prints `IDENTICAL`, `FORMATTING ONLY` or `REAL DIFFERENCE` with the diff). `IDENTICAL` is required to go on, and `FORMATTING ONLY` (for example blank lines inside a function body such as `commission_entry_guard`) is acceptable after you have read the diff; on `REAL DIFFERENCE` stop and resolve the schema difference first, and do not touch the history. Then replace the history with the single row for `0000_init` (`bun -e 'import {readMigrationFiles} from "drizzle-orm/migrator"; const [m]=readMigrationFiles({migrationsFolder:"drizzle"}); console.log(m.hash, m.folderMillis)'` from this folder prints the two values): `BEGIN; DELETE FROM drizzle.__drizzle_migrations; INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('<hash>', <folderMillis>); COMMIT;`. A database whose old chain stopped part way is not baselined this way: finish or rebuild it first.
-- Journal times: a migration's time in `drizzle/meta/_journal.json` must be later than the one before it, because the runner skips anything not newer than the last one applied; a test (`migrate-runner.test.ts`) fails if they do not strictly increase. `0000_init` is dated one millisecond after the old chain's last migration, so that any migration generated later (it carries its own generation time) sorts after it.
+- Older history: a database that ran every migration up to `0011_class_cancelled` already matches `0000_init` and `db:migrate` reports nothing pending. One that stopped part way cannot be upgraded with this folder; rebuild it, or finish it first from an earlier version of the repository.
+- Journal times: a migration's time in `drizzle/meta/_journal.json` must be later than the one before it, because the runner skips anything not newer than the last one applied; a test (`migrate-runner.test.ts`) fails if they do not strictly increase. `0000_init` carries the time of the last migration it replaced, so that any migration generated later (it carries its own generation time) sorts after it.
 - Upgrading a running deployment: stop everything that runs the old code (API, recurring-invoice, overdue and due-soon jobs, the notification dispatcher), run `bun run db:migrate`, then start the new code, when a migration tightens what the data may hold.
 - Add a dated entry to the changelog in `docs/student-management-invariants.md` (repository root).
 
@@ -117,18 +117,18 @@ its purchase's own invoice (one active line per purchase), H4 scope shapes, H12 
 H1 (teacher amount = base minus commission), H2 (one accrual per allocation and lecturer), H7 (an entry is reversed once), H8 (a settled entry has a payout, a payout's net is gross minus commission and never negative,
 and an entry's rule and payout belong to its lecturer).
 
-In `0007_phase4_constraints.sql`: H4 no overlapping rules of one scope per lecturer (`btree_gist`), only paid content items can be purchased,
+Phase 4, by hand-written SQL: H4 no overlapping rules of one scope per lecturer (`btree_gist`), only paid content items can be purchased,
 and triggers: a paid payout is immutable and payout status moves draft, approved, paid only (H8); commission entries are never deleted and only status and payout change (H6),
 an accrual comes from a fee item of a course the lecturer teaches (H11), a reversal is the exact negative of an accrual of the same allocation, lecturer and rule (H12),
 and nothing joins or changes inside a paid payout.
 
-In `0005_phase3_constraints.sql` (triggers): G4 a published exam's questions cannot change and publishing needs every snapshot,
+Phase 3 (triggers): G4 a published exam's questions cannot change and publishing needs every snapshot,
 exam status moves draft to published to closed only, G7 online results come from attempts (or a manual override) while paper results are manual,
 G8 a result is released only after the exam closes.
 
-In `0003_phase2_constraints.sql`: D18, no overlapping fee exceptions of one kind on an enrolment (end-exclusive, `btree_gist`).
+Phase 2: D18, no overlapping fee exceptions of one kind on an enrolment (end-exclusive, `btree_gist`).
 
-In `0001_phase1_constraints.sql`:
+Phase 1:
 - A2 one organization per deployment
 - B4 no overlapping student grade ranges, D5 no overlapping fee rates (end-exclusive ranges, `btree_gist`)
 - C2 intake rule by course kind (trigger)

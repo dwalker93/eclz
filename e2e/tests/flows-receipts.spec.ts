@@ -140,7 +140,8 @@ test.describe.serial("receipts", () => {
     expect(await page.evaluate(() => (window as unknown as { prints: number }).prints)).toBe(0);
     await page.unroute("**/api/v1/admin/receipts/**");
 
-    await check.reload();
+    // Checking the same code again asks again, with no reload of the page.
+    await check.getByRole("button", { name: "Check" }).click();
     await expect(result).toContainText("Cancelled");
     await expect(result).not.toContainText("1,250.00");
     await check.screenshot({ path: "report/verify-cancelled.png" });

@@ -109,7 +109,6 @@ function Openable({ base, item }: { base: string; item: Item }) {
   async function open() {
     setBusy(true)
     setError(null)
-    setLink(null)
     // Opened before the request: a tab opened after waiting is blocked as a pop-up.
     const tab = window.open("", "_blank")
     if (tab) tab.opener = null
@@ -119,7 +118,7 @@ function Openable({ base, item }: { base: string; item: Item }) {
           ? (await api<{ externalUrl: string }>(`${base}/content/${item.contentId}`)).externalUrl
           : (await api<{ url: string }>(`${base}/content/${item.contentId}/file`)).url
       if (tab) tab.location.replace(url)
-      else setLink(url)
+      setLink(tab ? null : url)
     } catch (e) {
       tab?.close()
       setError(said(e))
@@ -139,15 +138,17 @@ function Openable({ base, item }: { base: string; item: Item }) {
           </p>
         ) : null}
       </div>
-      {link ? (
-        <a href={link} target="_blank" rel="noopener noreferrer" className="text-sm font-medium underline underline-offset-4">
-          Open in a new tab
-        </a>
-      ) : (
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void open()} aria-label={`${item.kind === "recording" ? "Watch" : "Open"} ${item.title}`}>
-          {busy ? "Opening…" : item.kind === "recording" ? "Watch" : "Open"}
+      <div className="flex flex-wrap items-center gap-3">
+        {link ? (
+          <a href={link} target="_blank" rel="noopener noreferrer" className="text-sm font-medium underline underline-offset-4">
+            Open in a new tab
+          </a>
+        ) : null}
+        {/* Stays beside the link: a file's address lasts only a few minutes. */}
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => void open()} aria-label={`${link ? "Get a new link for" : item.kind === "recording" ? "Watch" : "Open"} ${item.title}`}>
+          {busy ? "Opening…" : link ? "Get a new link" : item.kind === "recording" ? "Watch" : "Open"}
         </Button>
-      )}
+      </div>
     </div>
   )
 }

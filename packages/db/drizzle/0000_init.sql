@@ -1,4 +1,4 @@
--- Initial schema: the whole database in one migration, as it stands after the design v1.0 review rounds.
+-- Initial schema: the whole database in one migration (squashed again 2027-01-01, for databases created from scratch).
 -- Generated from a fully migrated PostgreSQL 16 database (pg_dump, schema only), so every constraint is already validated and there are no forward fixes.
 -- The data the seed provides (institution, branch, grades, permissions, starter roles) is not here: run `bun run db:seed` after `bun run db:migrate`.
 
@@ -398,6 +398,22 @@ CREATE TABLE academic_term (
     CONSTRAINT academic_term_dates_check CHECK ((ends_on >= starts_on))
 );
 --> statement-breakpoint
+CREATE TABLE account (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    account_id text NOT NULL,
+    provider_id text NOT NULL,
+    user_id uuid NOT NULL,
+    access_token text,
+    refresh_token text,
+    id_token text,
+    access_token_expires_at timestamp with time zone,
+    refresh_token_expires_at timestamp with time zone,
+    scope text,
+    password text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE attempt_answer (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     attempt_id uuid NOT NULL,
@@ -442,18 +458,6 @@ CREATE TABLE auth_rate_limit (
     count integer NOT NULL,
     window_start timestamp with time zone NOT NULL,
     CONSTRAINT auth_rate_limit_count_check CHECK ((count >= 0))
-);
---> statement-breakpoint
-CREATE TABLE auth_session (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    user_id uuid NOT NULL,
-    token_hash text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    expires_at timestamp with time zone NOT NULL,
-    last_seen_at timestamp with time zone DEFAULT now() NOT NULL,
-    mfa_verified_at timestamp with time zone,
-    ip text,
-    user_agent text
 );
 --> statement-breakpoint
 CREATE TABLE bank_account (
@@ -958,8 +962,10 @@ CREATE TABLE invoice_item (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     fee_exception_id uuid,
     content_purchase_id uuid,
+    billing_cycle text,
     CONSTRAINT invoice_item_amount_finite_check CHECK ((amount <> 'NaN'::numeric)),
     CONSTRAINT invoice_item_applies_kind_check CHECK (((applies_to_item_id IS NULL) OR (kind = ANY (ARRAY['discount'::text, 'adjustment'::text])))),
+    CONSTRAINT invoice_item_billing_cycle_check CHECK ((billing_cycle = ANY (ARRAY['monthly'::text, 'per_term'::text]))),
     CONSTRAINT invoice_item_content_fields_check CHECK ((((kind = 'content'::text) AND (content_purchase_id IS NOT NULL)) OR ((kind <> 'content'::text) AND (content_purchase_id IS NULL)))),
     CONSTRAINT invoice_item_discount_applies_check CHECK (((kind <> 'discount'::text) OR (applies_to_item_id IS NOT NULL))),
     CONSTRAINT invoice_item_exception_enrollment_check CHECK (((fee_exception_id IS NULL) OR (enrollment_id IS NOT NULL))),
@@ -1003,7 +1009,13 @@ CREATE TABLE message_thread (
     course_id uuid,
     created_by uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT message_thread_subject_check CHECK ((length(btrim(subject)) > 0))
+    office_branch_id uuid,
+    student_id uuid,
+    lecturer_id uuid,
+    CONSTRAINT message_thread_family_student_check CHECK (((student_id IS NULL) = ((office_branch_id IS NULL) AND (lecturer_id IS NULL)))),
+    CONSTRAINT message_thread_one_family_side_check CHECK (((office_branch_id IS NULL) OR (lecturer_id IS NULL))),
+    CONSTRAINT message_thread_subject_check CHECK ((length(btrim(subject)) > 0)),
+    CONSTRAINT message_thread_teacher_course_check CHECK (((lecturer_id IS NULL) OR (course_id IS NOT NULL)))
 );
 --> statement-breakpoint
 CREATE TABLE notice (
@@ -1040,8 +1052,13 @@ CREATE TABLE notification (
     error text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     claimed_until timestamp with time zone,
+    attempts integer DEFAULT 0 NOT NULL,
+    attempted_at timestamp with time zone,
+    attempted_to text,
+    attempted_subject text,
+    attempted_body text,
     CONSTRAINT notification_channel_value_check CHECK ((channel = ANY (ARRAY['email'::text, 'sms'::text, 'push'::text, 'in_app'::text]))),
-    CONSTRAINT notification_event_check CHECK ((event = ANY (ARRAY['payment_submitted'::text, 'payment_verified'::text, 'payment_rejected'::text, 'receipt_issued'::text, 'installment_due'::text, 'installment_overdue'::text, 'attendance_marked'::text, 'class_reminder'::text, 'exam_published'::text, 'notice'::text]))),
+    CONSTRAINT notification_event_check CHECK ((event = ANY (ARRAY['payment_submitted'::text, 'payment_verified'::text, 'payment_rejected'::text, 'receipt_issued'::text, 'installment_due'::text, 'installment_overdue'::text, 'attendance_marked'::text, 'class_reminder'::text, 'class_cancelled'::text, 'exam_published'::text, 'notice'::text]))),
     CONSTRAINT notification_failed_check CHECK (((status <> 'failed'::text) OR (error IS NOT NULL))),
     CONSTRAINT notification_sending_check CHECK (((status <> 'sending'::text) OR (claimed_until IS NOT NULL))),
     CONSTRAINT notification_sent_check CHECK (((status <> 'sent'::text) OR (sent_at IS NOT NULL))),
@@ -1067,7 +1084,7 @@ CREATE TABLE notification_template (
     subject text,
     body text NOT NULL,
     CONSTRAINT notification_template_channel_check CHECK ((channel = ANY (ARRAY['email'::text, 'sms'::text, 'push'::text, 'in_app'::text]))),
-    CONSTRAINT notification_template_event_check CHECK ((event = ANY (ARRAY['payment_submitted'::text, 'payment_verified'::text, 'payment_rejected'::text, 'receipt_issued'::text, 'installment_due'::text, 'installment_overdue'::text, 'attendance_marked'::text, 'class_reminder'::text, 'exam_published'::text, 'notice'::text])))
+    CONSTRAINT notification_template_event_check CHECK ((event = ANY (ARRAY['payment_submitted'::text, 'payment_verified'::text, 'payment_rejected'::text, 'receipt_issued'::text, 'installment_due'::text, 'installment_overdue'::text, 'attendance_marked'::text, 'class_reminder'::text, 'class_cancelled'::text, 'exam_published'::text, 'notice'::text])))
 );
 --> statement-breakpoint
 CREATE TABLE organization (
@@ -1109,6 +1126,7 @@ CREATE TABLE payment (
     voided_by uuid,
     voided_at timestamp with time zone,
     submitted_at timestamp with time zone DEFAULT now() NOT NULL,
+    operation_id uuid,
     CONSTRAINT payment_amount_check CHECK ((amount > (0)::numeric)),
     CONSTRAINT payment_amount_finite_check CHECK ((amount <> 'NaN'::numeric)),
     CONSTRAINT payment_rejected_fields_check CHECK (((status <> 'rejected'::text) OR (rejection_reason IS NOT NULL))),
@@ -1167,6 +1185,7 @@ CREATE TABLE promotion_run (
     performed_at timestamp with time zone DEFAULT now() NOT NULL,
     confirmed_at timestamp with time zone,
     note text,
+    revision integer DEFAULT 0 NOT NULL,
     CONSTRAINT promotion_run_confirmed_check CHECK (((status <> 'confirmed'::text) OR (confirmed_at IS NOT NULL))),
     CONSTRAINT promotion_run_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'confirmed'::text, 'discarded'::text])))
 );
@@ -1249,6 +1268,17 @@ CREATE TABLE schedule_slot (
     room text,
     CONSTRAINT schedule_slot_time_check CHECK ((ends_at > starts_at)),
     CONSTRAINT schedule_slot_weekday_check CHECK (((weekday >= 1) AND (weekday <= 7)))
+);
+--> statement-breakpoint
+CREATE TABLE session (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    user_id uuid NOT NULL,
+    token text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    ip_address text,
+    user_agent text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE staff_role_assignment (
@@ -1337,30 +1367,48 @@ CREATE TABLE thread_participant (
     last_read_at timestamp with time zone
 );
 --> statement-breakpoint
+CREATE TABLE two_factor (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    secret text NOT NULL,
+    backup_codes text NOT NULL,
+    user_id uuid NOT NULL,
+    verified boolean DEFAULT true,
+    failed_verification_count integer DEFAULT 0,
+    locked_until timestamp with time zone
+);
+--> statement-breakpoint
 CREATE TABLE "user" (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     email text,
     username text,
     phone text,
-    password_hash text,
     status text DEFAULT 'active'::text NOT NULL,
     last_login_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    name text DEFAULT ''::text NOT NULL,
+    email_verified boolean DEFAULT false NOT NULL,
+    image text,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    display_username text,
+    two_factor_enabled boolean DEFAULT false,
     CONSTRAINT user_has_login_check CHECK (((email IS NOT NULL) OR (username IS NOT NULL))),
     CONSTRAINT user_status_check CHECK ((status = ANY (ARRAY['active'::text, 'disabled'::text])))
 );
 --> statement-breakpoint
-CREATE TABLE user_two_factor (
-    user_id uuid NOT NULL,
-    secret_cipher text NOT NULL,
-    enabled_at timestamp with time zone,
-    recovery_hashes jsonb DEFAULT '[]'::jsonb NOT NULL,
+CREATE TABLE verification (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    identifier text NOT NULL,
+    value text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    last_used_step bigint
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 ALTER TABLE ONLY academic_term
     ADD CONSTRAINT academic_term_pkey PRIMARY KEY (id);
+--> statement-breakpoint
+ALTER TABLE ONLY account
+    ADD CONSTRAINT account_pkey PRIMARY KEY (id);
 --> statement-breakpoint
 ALTER TABLE ONLY attempt_answer
     ADD CONSTRAINT attempt_answer_pkey PRIMARY KEY (id);
@@ -1379,12 +1427,6 @@ ALTER TABLE ONLY audit_log
 --> statement-breakpoint
 ALTER TABLE ONLY auth_rate_limit
     ADD CONSTRAINT auth_rate_limit_pkey PRIMARY KEY (key);
---> statement-breakpoint
-ALTER TABLE ONLY auth_session
-    ADD CONSTRAINT auth_session_pkey PRIMARY KEY (id);
---> statement-breakpoint
-ALTER TABLE ONLY auth_session
-    ADD CONSTRAINT auth_session_token_hash_unique UNIQUE (token_hash);
 --> statement-breakpoint
 ALTER TABLE ONLY bank_account
     ADD CONSTRAINT bank_account_id_branch_uq UNIQUE (id, branch_id);
@@ -1406,9 +1448,6 @@ ALTER TABLE ONLY commission_entry
 --> statement-breakpoint
 ALTER TABLE ONLY commission_rule
     ADD CONSTRAINT commission_rule_id_lecturer_uq UNIQUE (id, lecturer_id);
---> statement-breakpoint
-ALTER TABLE ONLY commission_rule
-    ADD CONSTRAINT commission_rule_no_overlap EXCLUDE USING gist (lecturer_id WITH =, COALESCE(subject_id, '00000000-0000-0000-0000-000000000000'::uuid) WITH =, COALESCE(grade_level_id, '00000000-0000-0000-0000-000000000000'::uuid) WITH =, COALESCE(course_id, '00000000-0000-0000-0000-000000000000'::uuid) WITH =, daterange(effective_from, effective_to, '[)'::text) WITH &&);
 --> statement-breakpoint
 ALTER TABLE ONLY commission_rule
     ADD CONSTRAINT commission_rule_pkey PRIMARY KEY (id);
@@ -1507,13 +1546,7 @@ ALTER TABLE ONLY fee_exception
     ADD CONSTRAINT fee_exception_id_enrollment_uq UNIQUE (id, enrollment_id);
 --> statement-breakpoint
 ALTER TABLE ONLY fee_exception
-    ADD CONSTRAINT fee_exception_no_overlap EXCLUDE USING gist (enrollment_id WITH =, kind WITH =, daterange(effective_from, effective_to, '[)'::text) WITH &&);
---> statement-breakpoint
-ALTER TABLE ONLY fee_exception
     ADD CONSTRAINT fee_exception_pkey PRIMARY KEY (id);
---> statement-breakpoint
-ALTER TABLE ONLY fee_rate
-    ADD CONSTRAINT fee_rate_no_overlap EXCLUDE USING gist (fee_structure_id WITH =, COALESCE(grade_level_id, '00000000-0000-0000-0000-000000000000'::uuid) WITH =, daterange(effective_from, effective_to, '[)'::text) WITH &&);
 --> statement-breakpoint
 ALTER TABLE ONLY fee_rate
     ADD CONSTRAINT fee_rate_pkey PRIMARY KEY (id);
@@ -1686,6 +1719,12 @@ ALTER TABLE ONLY role
 ALTER TABLE ONLY schedule_slot
     ADD CONSTRAINT schedule_slot_pkey PRIMARY KEY (id);
 --> statement-breakpoint
+ALTER TABLE ONLY session
+    ADD CONSTRAINT session_pkey PRIMARY KEY (id);
+--> statement-breakpoint
+ALTER TABLE ONLY session
+    ADD CONSTRAINT session_token_unique UNIQUE (token);
+--> statement-breakpoint
 ALTER TABLE ONLY staff_role_assignment
     ADD CONSTRAINT staff_role_assignment_pkey PRIMARY KEY (id);
 --> statement-breakpoint
@@ -1694,12 +1733,6 @@ ALTER TABLE ONLY student_branch
 --> statement-breakpoint
 ALTER TABLE ONLY student_guardian
     ADD CONSTRAINT student_guardian_student_id_guardian_id_pk PRIMARY KEY (student_id, guardian_id);
---> statement-breakpoint
--- Created before the overlap exclusion, so a second current grade row is refused by this index first (PostgreSQL checks unique indexes and exclusion constraints in creation order).
-CREATE UNIQUE INDEX student_level_one_current_uq ON student_level USING btree (student_id) WHERE (to_date IS NULL);
---> statement-breakpoint
-ALTER TABLE ONLY student_level
-    ADD CONSTRAINT student_level_no_overlap EXCLUDE USING gist (student_id WITH =, daterange(from_date, to_date, '[)'::text) WITH &&);
 --> statement-breakpoint
 ALTER TABLE ONLY student_level
     ADD CONSTRAINT student_level_pkey PRIMARY KEY (id);
@@ -1731,19 +1764,26 @@ ALTER TABLE ONLY teacher_payout
 ALTER TABLE ONLY thread_participant
     ADD CONSTRAINT thread_participant_pk PRIMARY KEY (thread_id, user_id);
 --> statement-breakpoint
+ALTER TABLE ONLY two_factor
+    ADD CONSTRAINT two_factor_pkey PRIMARY KEY (id);
+--> statement-breakpoint
 ALTER TABLE ONLY "user"
     ADD CONSTRAINT user_email_unique UNIQUE (email);
 --> statement-breakpoint
 ALTER TABLE ONLY "user"
     ADD CONSTRAINT user_pkey PRIMARY KEY (id);
 --> statement-breakpoint
-ALTER TABLE ONLY user_two_factor
-    ADD CONSTRAINT user_two_factor_pkey PRIMARY KEY (user_id);
---> statement-breakpoint
 ALTER TABLE ONLY "user"
     ADD CONSTRAINT user_username_unique UNIQUE (username);
 --> statement-breakpoint
+ALTER TABLE ONLY verification
+    ADD CONSTRAINT verification_pkey PRIMARY KEY (id);
+--> statement-breakpoint
 CREATE UNIQUE INDEX academic_term_one_current_uq ON academic_term USING btree (is_current) WHERE is_current;
+--> statement-breakpoint
+CREATE UNIQUE INDEX account_provider_account_uq ON account USING btree (provider_id, account_id);
+--> statement-breakpoint
+CREATE INDEX account_user_idx ON account USING btree (user_id);
 --> statement-breakpoint
 CREATE INDEX attendance_student_idx ON attendance USING btree (student_id);
 --> statement-breakpoint
@@ -1752,10 +1792,6 @@ CREATE INDEX audit_log_actor_idx ON audit_log USING btree (actor_user_id);
 CREATE INDEX audit_log_created_idx ON audit_log USING btree (created_at);
 --> statement-breakpoint
 CREATE INDEX audit_log_entity_idx ON audit_log USING btree (entity_type, entity_id);
---> statement-breakpoint
-CREATE INDEX auth_session_expires_idx ON auth_session USING btree (expires_at);
---> statement-breakpoint
-CREATE INDEX auth_session_user_idx ON auth_session USING btree (user_id);
 --> statement-breakpoint
 CREATE UNIQUE INDEX branch_one_default_uq ON branch USING btree (organization_id) WHERE is_default;
 --> statement-breakpoint
@@ -1835,7 +1871,15 @@ CREATE INDEX invoice_status_due_idx ON invoice USING btree (status, due_date);
 --> statement-breakpoint
 CREATE INDEX invoice_student_idx ON invoice USING btree (student_id);
 --> statement-breakpoint
+CREATE INDEX message_thread_creator_idx ON message_thread USING btree (created_by);
+--> statement-breakpoint
 CREATE INDEX message_thread_idx ON message USING btree (thread_id, sent_at);
+--> statement-breakpoint
+CREATE INDEX message_thread_lecturer_idx ON message_thread USING btree (lecturer_id) WHERE (lecturer_id IS NOT NULL);
+--> statement-breakpoint
+CREATE INDEX message_thread_office_idx ON message_thread USING btree (office_branch_id) WHERE (office_branch_id IS NOT NULL);
+--> statement-breakpoint
+CREATE INDEX message_thread_student_idx ON message_thread USING btree (student_id) WHERE (student_id IS NOT NULL);
 --> statement-breakpoint
 CREATE INDEX notice_published_idx ON notice USING btree (published_at);
 --> statement-breakpoint
@@ -1861,6 +1905,8 @@ CREATE UNIQUE INDEX payment_bank_reference_uq ON payment USING btree (bank_accou
 --> statement-breakpoint
 CREATE UNIQUE INDEX payment_method_one_default_uq ON payment_method USING btree (organization_id) WHERE is_default;
 --> statement-breakpoint
+CREATE UNIQUE INDEX payment_operation_uq ON payment USING btree (submitted_by, operation_id) WHERE (operation_id IS NOT NULL);
+--> statement-breakpoint
 CREATE INDEX payment_status_idx ON payment USING btree (status);
 --> statement-breakpoint
 CREATE INDEX payment_student_idx ON payment USING btree (student_id);
@@ -1879,6 +1925,10 @@ CREATE UNIQUE INDEX receipt_one_issued_per_payment_uq ON receipt USING btree (pa
 --> statement-breakpoint
 CREATE INDEX schedule_slot_course_idx ON schedule_slot USING btree (course_id);
 --> statement-breakpoint
+CREATE INDEX session_expires_idx ON session USING btree (expires_at);
+--> statement-breakpoint
+CREATE INDEX session_user_idx ON session USING btree (user_id);
+--> statement-breakpoint
 CREATE UNIQUE INDEX staff_role_all_branches_uq ON staff_role_assignment USING btree (user_id, role_id) WHERE (branch_id IS NULL);
 --> statement-breakpoint
 CREATE UNIQUE INDEX staff_role_one_branch_uq ON staff_role_assignment USING btree (user_id, role_id, branch_id) WHERE (branch_id IS NOT NULL);
@@ -1889,11 +1939,29 @@ CREATE UNIQUE INDEX student_branch_one_primary_uq ON student_branch USING btree 
 --> statement-breakpoint
 CREATE UNIQUE INDEX student_guardian_one_primary_uq ON student_guardian USING btree (student_id) WHERE is_primary;
 --> statement-breakpoint
+CREATE UNIQUE INDEX student_level_one_current_uq ON student_level USING btree (student_id) WHERE (to_date IS NULL);
+--> statement-breakpoint
 CREATE INDEX student_level_student_idx ON student_level USING btree (student_id);
 --> statement-breakpoint
 CREATE INDEX teacher_payout_lecturer_idx ON teacher_payout USING btree (lecturer_id);
 --> statement-breakpoint
 CREATE INDEX thread_participant_user_idx ON thread_participant USING btree (user_id);
+--> statement-breakpoint
+CREATE INDEX two_factor_user_idx ON two_factor USING btree (user_id);
+--> statement-breakpoint
+CREATE INDEX verification_identifier_idx ON verification USING btree (identifier);
+--> statement-breakpoint
+ALTER TABLE ONLY commission_rule
+    ADD CONSTRAINT commission_rule_no_overlap EXCLUDE USING gist (lecturer_id WITH =, COALESCE(subject_id, '00000000-0000-0000-0000-000000000000'::uuid) WITH =, COALESCE(grade_level_id, '00000000-0000-0000-0000-000000000000'::uuid) WITH =, COALESCE(course_id, '00000000-0000-0000-0000-000000000000'::uuid) WITH =, daterange(effective_from, effective_to, '[)'::text) WITH &&);
+--> statement-breakpoint
+ALTER TABLE ONLY fee_exception
+    ADD CONSTRAINT fee_exception_no_overlap EXCLUDE USING gist (enrollment_id WITH =, kind WITH =, daterange(effective_from, effective_to, '[)'::text) WITH &&);
+--> statement-breakpoint
+ALTER TABLE ONLY fee_rate
+    ADD CONSTRAINT fee_rate_no_overlap EXCLUDE USING gist (fee_structure_id WITH =, COALESCE(grade_level_id, '00000000-0000-0000-0000-000000000000'::uuid) WITH =, daterange(effective_from, effective_to, '[)'::text) WITH &&);
+--> statement-breakpoint
+ALTER TABLE ONLY student_level
+    ADD CONSTRAINT student_level_no_overlap EXCLUDE USING gist (student_id WITH =, daterange(from_date, to_date, '[)'::text) WITH &&);
 --> statement-breakpoint
 CREATE CONSTRAINT TRIGGER allocation_payment_integrity AFTER INSERT OR DELETE OR UPDATE ON payment_allocation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION payment_allocation_guard();
 --> statement-breakpoint
@@ -1929,6 +1997,9 @@ CREATE TRIGGER payment_method_gateway_type_guard BEFORE UPDATE OF type ON paymen
 --> statement-breakpoint
 CREATE TRIGGER teacher_payout_guard BEFORE INSERT OR DELETE OR UPDATE ON teacher_payout FOR EACH ROW EXECUTE FUNCTION teacher_payout_guard();
 --> statement-breakpoint
+ALTER TABLE ONLY account
+    ADD CONSTRAINT account_user_id_user_id_fk FOREIGN KEY (user_id) REFERENCES "user"(id) ON DELETE CASCADE;
+--> statement-breakpoint
 ALTER TABLE ONLY attempt_answer
     ADD CONSTRAINT attempt_answer_attempt_exam_fk FOREIGN KEY (attempt_id, exam_id) REFERENCES exam_attempt(id, exam_id);
 --> statement-breakpoint
@@ -1946,9 +2017,6 @@ ALTER TABLE ONLY attendance
 --> statement-breakpoint
 ALTER TABLE ONLY audit_log
     ADD CONSTRAINT audit_log_actor_user_id_user_id_fk FOREIGN KEY (actor_user_id) REFERENCES "user"(id);
---> statement-breakpoint
-ALTER TABLE ONLY auth_session
-    ADD CONSTRAINT auth_session_user_id_user_id_fk FOREIGN KEY (user_id) REFERENCES "user"(id);
 --> statement-breakpoint
 ALTER TABLE ONLY bank_account
     ADD CONSTRAINT bank_account_branch_id_branch_id_fk FOREIGN KEY (branch_id) REFERENCES branch(id);
@@ -2223,6 +2291,15 @@ ALTER TABLE ONLY message_thread
 ALTER TABLE ONLY message
     ADD CONSTRAINT message_thread_id_message_thread_id_fk FOREIGN KEY (thread_id) REFERENCES message_thread(id) ON DELETE CASCADE;
 --> statement-breakpoint
+ALTER TABLE ONLY message_thread
+    ADD CONSTRAINT message_thread_lecturer_id_lecturer_id_fk FOREIGN KEY (lecturer_id) REFERENCES lecturer(id);
+--> statement-breakpoint
+ALTER TABLE ONLY message_thread
+    ADD CONSTRAINT message_thread_office_branch_id_branch_id_fk FOREIGN KEY (office_branch_id) REFERENCES branch(id);
+--> statement-breakpoint
+ALTER TABLE ONLY message_thread
+    ADD CONSTRAINT message_thread_student_id_student_id_fk FOREIGN KEY (student_id) REFERENCES student(id);
+--> statement-breakpoint
 ALTER TABLE ONLY notice
     ADD CONSTRAINT notice_author_id_user_id_fk FOREIGN KEY (author_id) REFERENCES "user"(id);
 --> statement-breakpoint
@@ -2337,6 +2414,9 @@ ALTER TABLE ONLY schedule_slot
 ALTER TABLE ONLY schedule_slot
     ADD CONSTRAINT schedule_slot_intake_course_fk FOREIGN KEY (intake_id, course_id) REFERENCES intake(id, course_id);
 --> statement-breakpoint
+ALTER TABLE ONLY session
+    ADD CONSTRAINT session_user_id_user_id_fk FOREIGN KEY (user_id) REFERENCES "user"(id) ON DELETE CASCADE;
+--> statement-breakpoint
 ALTER TABLE ONLY staff_role_assignment
     ADD CONSTRAINT staff_role_assignment_branch_id_branch_id_fk FOREIGN KEY (branch_id) REFERENCES branch(id);
 --> statement-breakpoint
@@ -2385,8 +2465,8 @@ ALTER TABLE ONLY thread_participant
 ALTER TABLE ONLY thread_participant
     ADD CONSTRAINT thread_participant_user_id_user_id_fk FOREIGN KEY (user_id) REFERENCES "user"(id);
 --> statement-breakpoint
-ALTER TABLE ONLY user_two_factor
-    ADD CONSTRAINT user_two_factor_user_id_user_id_fk FOREIGN KEY (user_id) REFERENCES "user"(id);
+ALTER TABLE ONLY two_factor
+    ADD CONSTRAINT two_factor_user_id_user_id_fk FOREIGN KEY (user_id) REFERENCES "user"(id) ON DELETE CASCADE;
 --> statement-breakpoint
 DO $$
 BEGIN

@@ -105,7 +105,7 @@ export function createDefaultApi(o: DefaultApiOptions) {
     examReads: createExamAdminService(db),
     guardianAdmin: createGuardianAdminService(db),
     accessAdmin: createAccessAdminService(db),
-    integrations: createIntegrationService(db, { ...opts, smsConfigured: o.smsConfigured === true, jobsConfigured: o.jobsConfigured === true }),
+    integrations: createIntegrationService(db, { ...opts, smsConfigured: o.smsConfigured === true, jobsConfigured: o.jobsConfigured === true || o.jobs !== undefined }),
     // The bucket's secret also signs the upload tickets, so there is no further setting.
     ...(o.storage ? { storage: { store: createR2Store(o.storage), key: o.storage.secretAccessKey } } : {}),
     ...(o.jobs ? { jobs: o.jobs.services } : {}),

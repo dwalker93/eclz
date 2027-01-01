@@ -106,6 +106,8 @@ describe("createDefaultApi", () => {
     eq(no.status, 401, "no bearer");
     const yes = await withJobs.request("/internal/jobs/dispatch", { method: "POST", headers: { authorization: `Bearer ${"j".repeat(MIN_SECRET_LENGTH)}` } });
     eq(yes.status, 200, "with the bearer");
+    const shown = async (app: typeof api) => ((await (await app.request("/admin/integrations", { headers: { cookie: admin } })).json()) as { jobs: { configured: boolean } }).jobs.configured;
+    eq([await shown(withJobs), await shown(api), await shown(createDefaultApi({ ...base, jobsConfigured: true }))], [true, false, true], "what Integrations says");
     eq((await api.request("/internal/jobs/dispatch", { method: "POST", headers: { origin: ORIGIN } })).status, 404, "without jobs the route does not exist");
   });
 });

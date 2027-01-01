@@ -12,6 +12,8 @@ export DATABASE_URL_DIRECT="$DATABASE_URL"
 # The app under test is the one this script starts, on this address; an inherited override must not point the browser, or the sign-in helper, elsewhere.
 PORT=3001
 export E2E_BASE_URL="http://localhost:$PORT"
+# No job secret, even if one is inherited or in an .env file: the Integrations screen is tested as "Not set up".
+export JOB_SECRET=""
 export AUTH_SECRET="e2e-auth-secret-0123456789abcdef0123456789"
 export RECEIPT_SECRET="e2e-receipt-secret-0123456789abcdef012345"
 export APP_ORIGIN="$E2E_BASE_URL" NEXT_TELEMETRY_DISABLED=1 TZ=Asia/Colombo

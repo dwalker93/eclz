@@ -1968,3 +1968,19 @@ No migration. **Deploy** `apps/admin` and `apps/web`.
 - **`class_cancelled` (new notification).** Cancelling a class dated today or later tells the students on its register, and their parents when
   the parent portal is on. One message per child. Staff can change the wording under Notifications. A past class tells nobody.
 - **Backdating.** A teacher can date a new class at most 7 days back (`TEACHER_BACKDATE_DAYS`). The office is not limited.
+
+## 2027-01-01: review fixes
+
+No migration.
+
+- Checking the receipt code already on show now asks the server again.
+- Integrations shows scheduled jobs as set up when the API is given the jobs itself, not only the flag.
+- The browser run clears `JOB_SECRET`, so its Integrations test does not depend on your environment.
+- Go-live: the file cleanup lists only what is left, and the one-off `0003` label repair is described.
+- Restores the portal screen and exam fixes of `review-fixes-19`, which were missing from the repository.
+
+## 2027-01-01: fresh database
+
+- The twelve migrations are now one, `drizzle/0000_init.sql`, for a database created from scratch. The resulting schema is the same. A database that already ran the old ones is left as it is.
+- The tests and repair script that only covered upgrading from the old migrations are removed.
+- `seed-institute` (in `packages/api`) fills an empty test database with about 10,500 students, 50 lecturers, their classes, attendance, invoices, payments, receipts, payouts, exams, content, notices and messages.
