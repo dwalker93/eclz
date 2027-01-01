@@ -7,74 +7,24 @@ commit.
 
 - [ ] Reset the `neondb_owner` password in Neon. A live connection string was once pasted into a chat.
 - [ ] Apply every zip in the order delivered, ending `portal-profiles`, `receipt-verify`, `integrations`,
-      `review-fixes-20`, `register-duplicates`, `before-launch`.
+      `review-fixes-20`, `register-duplicates`, `before-launch`, `review-fixes-21`, `fresh-database`.
 - [ ] `bun install`
-- [ ] Delete the unused files (step 2). **The admin build fails until `payment-table.tsx` is gone.**
+- [ ] Delete the remaining unused files (step 2).
 - [ ] `git update-index --chmod=+x e2e/run.sh e2e/build.sh`
 - [ ] Commit.
 
 ## 2. Unused files
 
-Nothing in either app imports these. With all of them removed, both apps built, and the admin and portal type checks and tests passed.
-Run from the repository root:
+Most have been deleted. These five are left and only import each other. Run from the repository root; it is safe to run twice:
 
 ```bash
-(cd apps/admin/src && rm \
-  assets/svg/facebook-icon.tsx \
-  assets/svg/instagram-icon.tsx \
-  assets/svg/linkedin-icon.tsx \
-  assets/svg/twitter-icon.tsx \
-  components/app-footer.tsx \
-  components/attendance/mark-attendance-dialog.tsx \
-  components/blocks/dropdown-language.tsx \
-  components/blocks/product-insights-card.tsx \
-  components/blocks/sales-metrics-card.tsx \
-  components/blocks/statistics-card.tsx \
-  components/blocks/summary-card.tsx \
-  components/blocks/total-earning-card.tsx \
-  components/courses/course-create-dialog.tsx \
-  components/guardians/guardian-form-dialog.tsx \
-  components/guardians/guardian-portal-badge.tsx \
-  components/payments/payment-filters.tsx \
-  components/payments/payment-summary.tsx \
-  components/payments/payment-table.tsx \
-  components/purchases/purchase-handover-dialog.tsx \
-  components/users-roles/assignment-dialog.tsx \
-  components/users-roles/user-form-dialog.tsx \
-  lib/attendance-data.ts \
-  lib/audit-log-data.ts \
-  lib/branches-data.ts \
-  lib/commissions-data.ts \
-  lib/content-data.ts \
-  lib/dashboard-data.ts \
-  lib/exams-data.ts \
-  lib/grade-levels-data.ts \
-  lib/guardians-data.ts \
-  lib/messages-data.ts \
-  lib/notices-data.ts \
-  lib/notifications-data.ts \
-  lib/payment-methods-data.ts \
-  lib/promotions-data.ts \
-  lib/purchases-data.ts \
-  lib/questions-data.ts \
-  lib/receipts-data.ts \
-  lib/results-data.ts \
-  lib/subjects-data.ts \
-  lib/teacher-payouts-data.ts \
-  lib/terms-intakes-data.ts \
-  lib/timetable-data.ts \
-  lib/users-roles-data.ts)
-(cd apps/web/src && rm \
-  components/empty-state.tsx \
-  components/parent-child-context.tsx \
-  components/parent-child-switcher.tsx \
-  components/portal-status-badge.tsx \
-  lib/lecturer-portal-data.ts \
-  lib/parent-portal-data.ts \
-  lib/student-portal-data.ts)
+(cd apps/admin/src && rm -f \
+  components/integrations/connection-configure-dialog.tsx \
+  components/integrations/integration-state-badge.tsx \
+  lib/integrations-data.ts \
+  lib/users-roles-data.ts \
+  lib/guardians-data.ts)
 ```
-
-If `apps/admin/src/app/demo` exists in your copy, delete it too: it imports a component that does not exist.
 
 ## 3. Database
 

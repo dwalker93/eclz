@@ -88,7 +88,8 @@ export function createPortalExamService(db: Db, opts: { now?: () => Date } = {})
                   : online && ex.status === "published" && at < ex.opensAt!
                     ? "upcoming"
                     : "past"
-              : ex.status === "published" && ex.examDate! >= today && !r
+              : // Marks not yet released change nothing: saying "past" for them would give away that they exist.
+                ex.status === "published" && ex.examDate! >= today && !result
                 ? "upcoming"
                 : "past";
 

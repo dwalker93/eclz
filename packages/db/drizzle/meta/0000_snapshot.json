@@ -1,5 +1,5 @@
 {
-  "id": "8a0b20cb-bf60-47d5-9501-342322d83057",
+  "id": "af871230-f3a0-4733-9c67-7d2f19583a6b",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -359,12 +359,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "password_hash": {
-          "name": "password_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "status": {
           "name": "status",
           "type": "text",
@@ -384,6 +378,46 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
+        "email_verified": {
+          "name": "email_verified",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "image": {
+          "name": "image",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "display_username": {
+          "name": "display_username",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "two_factor_enabled": {
+          "name": "two_factor_enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false,
+          "default": false
         }
       },
       "indexes": {},
@@ -3121,6 +3155,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
         }
       },
       "indexes": {},
@@ -4434,6 +4475,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "billing_cycle": {
+          "name": "billing_cycle",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -4660,6 +4707,10 @@
           "name": "invoice_item_kind_check",
           "value": "\"invoice_item\".\"kind\" IN ('recurring_fee', 'package_fee', 'content', 'adjustment', 'discount')"
         },
+        "invoice_item_billing_cycle_check": {
+          "name": "invoice_item_billing_cycle_check",
+          "value": "\"invoice_item\".\"billing_cycle\" IN ('monthly', 'per_term')"
+        },
         "invoice_item_content_fields_check": {
           "name": "invoice_item_content_fields_check",
           "value": "(\"invoice_item\".\"kind\" = 'content' AND \"invoice_item\".\"content_purchase_id\" IS NOT NULL) OR (\"invoice_item\".\"kind\" <> 'content' AND \"invoice_item\".\"content_purchase_id\" IS NULL)"
@@ -4813,9 +4864,37 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "operation_id": {
+          "name": "operation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
+        "payment_operation_uq": {
+          "name": "payment_operation_uq",
+          "columns": [
+            {
+              "expression": "submitted_by",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "operation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"payment\".\"operation_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "payment_bank_reference_uq": {
           "name": "payment_bank_reference_uq",
           "columns": [
@@ -6430,6 +6509,24 @@
           "primaryKey": false,
           "notNull": false
         },
+        "office_branch_id": {
+          "name": "office_branch_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lecturer_id": {
+          "name": "lecturer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "student_id": {
+          "name": "student_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_by": {
           "name": "created_by",
           "type": "uuid",
@@ -6444,7 +6541,71 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "message_thread_lecturer_idx": {
+          "name": "message_thread_lecturer_idx",
+          "columns": [
+            {
+              "expression": "lecturer_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"message_thread\".\"lecturer_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "message_thread_student_idx": {
+          "name": "message_thread_student_idx",
+          "columns": [
+            {
+              "expression": "student_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"message_thread\".\"student_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "message_thread_office_idx": {
+          "name": "message_thread_office_idx",
+          "columns": [
+            {
+              "expression": "office_branch_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"message_thread\".\"office_branch_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "message_thread_creator_idx": {
+          "name": "message_thread_creator_idx",
+          "columns": [
+            {
+              "expression": "created_by",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "message_thread_course_id_course_id_fk": {
           "name": "message_thread_course_id_course_id_fk",
@@ -6452,6 +6613,45 @@
           "tableTo": "course",
           "columnsFrom": [
             "course_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "message_thread_office_branch_id_branch_id_fk": {
+          "name": "message_thread_office_branch_id_branch_id_fk",
+          "tableFrom": "message_thread",
+          "tableTo": "branch",
+          "columnsFrom": [
+            "office_branch_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "message_thread_lecturer_id_lecturer_id_fk": {
+          "name": "message_thread_lecturer_id_lecturer_id_fk",
+          "tableFrom": "message_thread",
+          "tableTo": "lecturer",
+          "columnsFrom": [
+            "lecturer_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "message_thread_student_id_student_id_fk": {
+          "name": "message_thread_student_id_student_id_fk",
+          "tableFrom": "message_thread",
+          "tableTo": "student",
+          "columnsFrom": [
+            "student_id"
           ],
           "columnsTo": [
             "id"
@@ -6480,6 +6680,18 @@
         "message_thread_subject_check": {
           "name": "message_thread_subject_check",
           "value": "length(btrim(\"message_thread\".\"subject\")) > 0"
+        },
+        "message_thread_one_family_side_check": {
+          "name": "message_thread_one_family_side_check",
+          "value": "\"message_thread\".\"office_branch_id\" IS NULL OR \"message_thread\".\"lecturer_id\" IS NULL"
+        },
+        "message_thread_family_student_check": {
+          "name": "message_thread_family_student_check",
+          "value": "(\"message_thread\".\"student_id\" IS NULL) = (\"message_thread\".\"office_branch_id\" IS NULL AND \"message_thread\".\"lecturer_id\" IS NULL)"
+        },
+        "message_thread_teacher_course_check": {
+          "name": "message_thread_teacher_course_check",
+          "value": "\"message_thread\".\"lecturer_id\" IS NULL OR \"message_thread\".\"course_id\" IS NOT NULL"
         }
       },
       "isRLSEnabled": false
@@ -6541,6 +6753,37 @@
         "claimed_until": {
           "name": "claimed_until",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "attempted_at": {
+          "name": "attempted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "attempted_to": {
+          "name": "attempted_to",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "attempted_subject": {
+          "name": "attempted_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "attempted_body": {
+          "name": "attempted_body",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
@@ -6690,7 +6933,7 @@
         },
         "notification_event_check": {
           "name": "notification_event_check",
-          "value": "\"notification\".\"event\" IN ('payment_submitted', 'payment_verified', 'payment_rejected', 'receipt_issued', 'installment_due', 'installment_overdue', 'attendance_marked', 'class_reminder', 'exam_published', 'notice')"
+          "value": "\"notification\".\"event\" IN ('payment_submitted', 'payment_verified', 'payment_rejected', 'receipt_issued', 'installment_due', 'installment_overdue', 'attendance_marked', 'class_reminder', 'class_cancelled', 'exam_published', 'notice')"
         },
         "notification_status_check": {
           "name": "notification_status_check",
@@ -6868,7 +7111,7 @@
       "checkConstraints": {
         "notification_template_event_check": {
           "name": "notification_template_event_check",
-          "value": "\"notification_template\".\"event\" IN ('payment_submitted', 'payment_verified', 'payment_rejected', 'receipt_issued', 'installment_due', 'installment_overdue', 'attendance_marked', 'class_reminder', 'exam_published', 'notice')"
+          "value": "\"notification_template\".\"event\" IN ('payment_submitted', 'payment_verified', 'payment_rejected', 'receipt_issued', 'installment_due', 'installment_overdue', 'attendance_marked', 'class_reminder', 'class_cancelled', 'exam_published', 'notice')"
         },
         "notification_template_channel_check": {
           "name": "notification_template_channel_check",
@@ -8947,8 +9190,153 @@
       },
       "isRLSEnabled": false
     },
-    "public.auth_session": {
-      "name": "auth_session",
+    "public.account": {
+      "name": "account",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_id": {
+          "name": "provider_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "access_token": {
+          "name": "access_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "refresh_token": {
+          "name": "refresh_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "id_token": {
+          "name": "id_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "access_token_expires_at": {
+          "name": "access_token_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "refresh_token_expires_at": {
+          "name": "refresh_token_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "password": {
+          "name": "password",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "account_provider_account_uq": {
+          "name": "account_provider_account_uq",
+          "columns": [
+            {
+              "expression": "provider_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "account_user_idx": {
+          "name": "account_user_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "account_user_id_user_id_fk": {
+          "name": "account_user_id_user_id_fk",
+          "tableFrom": "account",
+          "tableTo": "user",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.session": {
+      "name": "session",
       "schema": "",
       "columns": {
         "id": {
@@ -8964,18 +9352,11 @@
           "primaryKey": false,
           "notNull": true
         },
-        "token_hash": {
-          "name": "token_hash",
+        "token": {
+          "name": "token",
           "type": "text",
           "primaryKey": false,
           "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
         },
         "expires_at": {
           "name": "expires_at",
@@ -8983,21 +9364,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "last_seen_at": {
-          "name": "last_seen_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "mfa_verified_at": {
-          "name": "mfa_verified_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "ip": {
-          "name": "ip",
+        "ip_address": {
+          "name": "ip_address",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -9007,11 +9375,25 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         }
       },
       "indexes": {
-        "auth_session_user_idx": {
-          "name": "auth_session_user_idx",
+        "session_user_idx": {
+          "name": "session_user_idx",
           "columns": [
             {
               "expression": "user_id",
@@ -9025,8 +9407,8 @@
           "method": "btree",
           "with": {}
         },
-        "auth_session_expires_idx": {
-          "name": "auth_session_expires_idx",
+        "session_expires_idx": {
+          "name": "session_expires_idx",
           "columns": [
             {
               "expression": "expires_at",
@@ -9042,9 +9424,9 @@
         }
       },
       "foreignKeys": {
-        "auth_session_user_id_user_id_fk": {
-          "name": "auth_session_user_id_user_id_fk",
-          "tableFrom": "auth_session",
+        "session_user_id_user_id_fk": {
+          "name": "session_user_id_user_id_fk",
+          "tableFrom": "session",
           "tableTo": "user",
           "columnsFrom": [
             "user_id"
@@ -9052,17 +9434,17 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
+          "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "auth_session_token_hash_unique": {
-          "name": "auth_session_token_hash_unique",
+        "session_token_unique": {
+          "name": "session_token_unique",
           "nullsNotDistinct": false,
           "columns": [
-            "token_hash"
+            "token"
           ]
         }
       },
@@ -9070,54 +9452,77 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.user_two_factor": {
-      "name": "user_two_factor",
+    "public.two_factor": {
+      "name": "two_factor",
       "schema": "",
       "columns": {
-        "user_id": {
-          "name": "user_id",
+        "id": {
+          "name": "id",
           "type": "uuid",
           "primaryKey": true,
-          "notNull": true
+          "notNull": true,
+          "default": "gen_random_uuid()"
         },
-        "secret_cipher": {
-          "name": "secret_cipher",
+        "secret": {
+          "name": "secret",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "enabled_at": {
-          "name": "enabled_at",
+        "backup_codes": {
+          "name": "backup_codes",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "verified": {
+          "name": "verified",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false,
+          "default": true
+        },
+        "failed_verification_count": {
+          "name": "failed_verification_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "default": 0
+        },
+        "locked_until": {
+          "name": "locked_until",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
-        },
-        "recovery_hashes": {
-          "name": "recovery_hashes",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'[]'::jsonb"
-        },
-        "last_used_step": {
-          "name": "last_used_step",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "two_factor_user_idx": {
+          "name": "two_factor_user_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
-        "user_two_factor_user_id_user_id_fk": {
-          "name": "user_two_factor_user_id_user_id_fk",
-          "tableFrom": "user_two_factor",
+        "two_factor_user_id_user_id_fk": {
+          "name": "two_factor_user_id_user_id_fk",
+          "tableFrom": "two_factor",
           "tableTo": "user",
           "columnsFrom": [
             "user_id"
@@ -9125,10 +9530,78 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
+          "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.verification": {
+      "name": "verification",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "identifier": {
+          "name": "identifier",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "value": {
+          "name": "value",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "verification_identifier_idx": {
+          "name": "verification_identifier_idx",
+          "columns": [
+            {
+              "expression": "identifier",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},

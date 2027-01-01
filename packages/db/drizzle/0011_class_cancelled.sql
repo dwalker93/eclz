@@ -1,4 +1,0 @@
-ALTER TABLE "notification" DROP CONSTRAINT "notification_event_check";--> statement-breakpoint
-ALTER TABLE "notification_template" DROP CONSTRAINT "notification_template_event_check";--> statement-breakpoint
-ALTER TABLE "notification" ADD CONSTRAINT "notification_event_check" CHECK ("notification"."event" IN ('payment_submitted', 'payment_verified', 'payment_rejected', 'receipt_issued', 'installment_due', 'installment_overdue', 'attendance_marked', 'class_reminder', 'class_cancelled', 'exam_published', 'notice'));--> statement-breakpoint
-ALTER TABLE "notification_template" ADD CONSTRAINT "notification_template_event_check" CHECK ("notification_template"."event" IN ('payment_submitted', 'payment_verified', 'payment_rejected', 'receipt_issued', 'installment_due', 'installment_overdue', 'attendance_marked', 'class_reminder', 'class_cancelled', 'exam_published', 'notice'));

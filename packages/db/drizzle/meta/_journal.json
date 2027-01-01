@@ -5,85 +5,8 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1795161269845,
-      "tag": "0000_init",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1795878732662,
-      "tag": "0001_better_auth",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1795939775507,
-      "tag": "0002_drop_old_sign_in",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1796788843158,
-      "tag": "0003_invoice_item_billing_cycle",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1796875243158,
-      "tag": "0004_invoice_item_billing_cycle_repair",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "7",
-      "when": 1796961643158,
-      "tag": "0005_organization_update_permission",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "7",
-      "when": 1797500470086,
-      "tag": "0006_payment_operation_id",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "7",
-      "when": 1797876214569,
-      "tag": "0007_promotion_run_revision",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "7",
-      "when": 1798007514002,
-      "tag": "0008_notification_attempt",
-      "breakpoints": true
-    },
-    {
-      "idx": 9,
-      "version": "7",
-      "when": 1798425251728,
-      "tag": "0009_family_messages",
-      "breakpoints": true
-    },
-    {
-      "idx": 10,
-      "version": "7",
-      "when": 1798435629971,
-      "tag": "0010_teacher_messages",
-      "breakpoints": true
-    },
-    {
-      "idx": 11,
-      "version": "7",
       "when": 1798746158434,
-      "tag": "0011_class_cancelled",
+      "tag": "0000_init",
       "breakpoints": true
     }
   ]

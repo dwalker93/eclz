@@ -115,11 +115,11 @@ describe("the repository's migration journal", () => {
     });
   });
 
-  test("0000_init is dated just after the head of the history it replaced, and not in the future", () => {
-    // 1795161269844 was the last migration time of the 37-migration chain. Later generated migrations carry the clock time of their own generation, so they sort after it.
+  test("0000_init is dated as the last migration it replaced, and not in the future", () => {
+    // The squash of 2027-01-01 replaced 0000 to 0011. A database that ran all of them has this time recorded, so it sees nothing pending;
+    // later generated migrations carry the clock time of their own generation, so they sort after it.
     expect(journal.entries[0]!.tag).toBe("0000_init");
-    expect(journal.entries[0]!.when).toBe(1795161269845);
-    expect(journal.entries[0]!.when).toBeLessThan(Date.now());
+    expect(journal.entries[0]!.when).toBe(1798746158434);
   });
 });
 

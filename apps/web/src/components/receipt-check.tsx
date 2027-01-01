@@ -14,19 +14,22 @@ import { codeFrom, verifyPath, type PublicReceipt } from "@/lib/receipt-check"
 import { useLoad } from "@/lib/use-load"
 
 export function ReceiptCheck({ code }: { code?: string }) {
+  // Counts repeat checks of the code on show: a receipt can be cancelled between two of them.
+  const [again, setAgain] = useState(0)
+
   return (
     <>
       <header className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold">Check a receipt</h1>
         <p className="text-sm text-muted-foreground">Enter the verification code printed at the bottom of a payment receipt.</p>
       </header>
-      <CodeForm code={code} />
-      {code ? <Result code={code} /> : null}
+      <CodeForm code={code} onSame={() => setAgain((n) => n + 1)} />
+      {code ? <Result key={again} code={code} /> : null}
     </>
   )
 }
 
-function CodeForm({ code }: { code?: string }) {
+function CodeForm({ code, onSame }: { code?: string; onSame: () => void }) {
   const router = useRouter()
   const [value, setValue] = useState(code ?? "")
   const [problem, setProblem] = useState<string | null>(null)
@@ -36,6 +39,8 @@ function CodeForm({ code }: { code?: string }) {
     const found = codeFrom(value)
     if (!found) return setProblem("Enter the code as it is printed.")
     setProblem(null)
+    // Going to the page already open would read nothing new. A fresh result starts from loading and asks the server again.
+    if (found === code) return onSame()
     router.push(verifyPath(found))
   }
 
